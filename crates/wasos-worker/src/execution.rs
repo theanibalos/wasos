@@ -15,7 +15,14 @@ pub struct Worker {
 
 impl Worker {
     pub fn new() -> Result<Self> {
-        let engine = Engine::new(Config::new().consume_fuel(true).epoch_interruption(true))?;
+        let mut config = Config::new();
+        config
+            .consume_fuel(true)
+            .epoch_interruption(true)
+            .memory_reservation(16 * 65536)
+            .memory_reservation_for_growth(0)
+            .memory_guard_size(64 * 1024);
+        let engine = Engine::new(&config)?;
         Ok(Self {
             engine,
             cancelled: AtomicBool::new(false),

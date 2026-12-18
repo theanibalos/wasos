@@ -8,6 +8,8 @@ El host determina el origen efectivo y presenta sus propios permisos e indicador
 
 **Experimento** · Compartir un artículo, abrirlo en frío en otro equipo, recargar, volver atrás y avanzar. Probar intento de simular otro origen, rutas ambiguas, historial inundado y una petición tardía de la pestaña anterior. No exponer métodos que permitan escribir la identidad confiable como texto libre.
 
+**Decisión adoptada (M10)** · Una aplicación solo puede solicitar cambios en `path`, `query` y `fragment` dentro del mismo origen (`Push` o `Replace` sobre historial acotado). `VerifiedOrigin` permanece bajo control exclusivo del host y solo cambia mediante navegación explícita del host, avanzando la generación monotónica de navegación e invalidando solicitudes tardías de generaciones previas.
+
 ## ¿Cómo descubrir contenido sin ejecutar el binario?
 
 Explorar un manifiesto público opcional con título, idioma, resumen, URL canónica y enlaces a recursos indexables por ruta. Para un blog, permitir una representación pública de cada artículo accesible sin ejecutar Wasm. Separar estos metadatos de permisos y de la tabla de bloques. Un buscador necesita entender el formato para aprovecharlo. Publicarlo por sí solo no garantiza indexación.

@@ -4,12 +4,16 @@ use std::{
     io::{self, Read, Write},
     path::PathBuf,
     process::{Child, Command, ExitCode, ExitStatus, Stdio},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
 use wasmtime::Trap;
-use wasos_protocol::{MAX_FRAME, WorkerError, WorkerReply};
+use wasos_protocol::{Executor, MAX_FRAME, Provider, WorkerError, WorkerReply};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -35,6 +39,9 @@ pub(crate) fn serve_stdio(input: impl Read, mut output: impl Write) -> io::Resul
 
 /// Ejecuta un único módulo recibido por entrada estándar y escribe una trama WorkerReply.
 pub fn run_child_stdio() -> ExitCode {
+    if crate::apply_sandbox().is_err() {
+        return ExitCode::FAILURE;
+    }
     let stdin = io::stdin().lock();
     let stdout = io::stdout().lock();
     if serve_stdio(stdin, stdout).is_ok() {
@@ -73,6 +80,7 @@ impl Drop for ChildGuard {
 }
 
 /// Supervisa la ejecución de un módulo en un proceso hijo desechable.
+#[derive(Clone)]
 pub struct ChildRunner {
     program: PathBuf,
     args: Vec<OsString>,
@@ -97,6 +105,17 @@ impl ChildRunner {
     }
 
     pub fn run(&self, bytes: &[u8]) -> Result<i32, WorkerError> {
+        self.run_cancellable(bytes, &AtomicBool::new(false))
+    }
+
+    pub fn run_cancellable(
+        &self,
+        bytes: &[u8],
+        cancelled: &AtomicBool,
+    ) -> Result<i32, WorkerError> {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(WorkerError::Cancelled);
+        }
         if bytes.len() > MAX_BYTES {
             return Err(WorkerError::InvalidModule);
         }
@@ -169,6 +188,11 @@ impl ChildRunner {
                     return Err(WorkerError::ExecutionFailed);
                 }
 
+                if cancelled.load(Ordering::Acquire) {
+                    guard.kill_and_wait();
+                    return Err(WorkerError::Cancelled);
+                }
+
                 thread::sleep(Duration::from_millis(5));
             }
 
@@ -180,11 +204,47 @@ impl ChildRunner {
                 return Err(WorkerError::ExecutionFailed);
             }
 
+            if cancelled.load(Ordering::Acquire) {
+                return Err(WorkerError::Cancelled);
+            }
+
             let buf = reply.ok_or(WorkerError::ExecutionFailed)?;
             WorkerReply::decode(&buf)
                 .ok_or(WorkerError::ExecutionFailed)?
                 .0
         })
+    }
+}
+
+/// Proveedor de ejecución aislada por proceso, cancelable al cerrar o retirar.
+#[derive(Clone)]
+pub struct ProcessWorker {
+    runner: ChildRunner,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl ProcessWorker {
+    pub fn new(runner: ChildRunner) -> Self {
+        Self {
+            runner,
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl Provider for ProcessWorker {
+    fn id(&self) -> u64 {
+        4
+    }
+
+    fn stop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+
+impl Executor for ProcessWorker {
+    fn execute(&self, bytes: &[u8]) -> Result<i32, WorkerError> {
+        self.runner.run_cancellable(bytes, &self.cancelled)
     }
 }
 

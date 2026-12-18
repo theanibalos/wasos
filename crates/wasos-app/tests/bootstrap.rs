@@ -157,7 +157,7 @@ fn worker_feature() {
 fn worker_unavailable() {
     let host = wasos_app::boot().unwrap();
     let empty = wasos_app::Host::default();
-    let absent = if cfg!(feature = "worker-local") {
+    let absent = if cfg!(any(feature = "worker-local", feature = "worker-process")) {
         &empty
     } else {
         &host
