@@ -1,0 +1,20 @@
+[package]
+name = "wasos-app"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+wasos-worker = { path = "../wasos-worker", optional = true }
+wasos-protocol = { path = "../wasos-protocol" }
+wasos-alpha = { path = "../../fixtures/alpha", optional = true }
+wasos-beta = { path = "../../fixtures/beta", optional = true }
+wasos-kernel = { path = "../wasos-kernel" }
+
+[dev-dependencies]
+serde_json = "1"
+
+[features]
+worker-local = ["dep:wasos-worker"]
+alpha = ["dep:wasos-alpha"]
+beta = ["dep:wasos-beta"]
