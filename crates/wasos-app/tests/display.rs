@@ -273,3 +273,124 @@ fn desktop_demo_app() {
 fn desktop_demo_isolation() {
     desktop_suite::run_demo_isolation();
 }
+
+#[cfg(all(
+    feature = "display",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "abi"
+))]
+#[test]
+fn desktop_tab_open_close_lifecycle() {
+    use std::path::Path;
+    use wasos_protocol::{Rect, VerifiedOrigin};
+
+    let host = wasos_app::boot().unwrap();
+    let bytes =
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../www/canvas.wasm")).unwrap();
+
+    let tab1 = host
+        .open_tab(VerifiedOrigin::https("one.wasos.local", None).unwrap())
+        .unwrap();
+    let s1 = host.tab_session(tab1).unwrap();
+    let surf1 = host
+        .create_tab_surface(tab1, Rect::new(0, 48, 160, 100).unwrap())
+        .unwrap();
+    let inst1 = host.spawn_abi_app(s1, &bytes, 160, 100).unwrap();
+
+    let tab2 = host
+        .open_tab(VerifiedOrigin::https("two.wasos.local", None).unwrap())
+        .unwrap();
+    let s2 = host.tab_session(tab2).unwrap();
+    let surf2 = host
+        .create_tab_surface(tab2, Rect::new(0, 48, 160, 100).unwrap())
+        .unwrap();
+    let inst2 = host.spawn_abi_app(s2, &bytes, 160, 100).unwrap();
+
+    let tab3 = host
+        .open_tab(VerifiedOrigin::https("three.wasos.local", None).unwrap())
+        .unwrap();
+    let s3 = host.tab_session(tab3).unwrap();
+    let _surf3 = host
+        .create_tab_surface(tab3, Rect::new(0, 48, 160, 100).unwrap())
+        .unwrap();
+    let _inst3 = host.spawn_abi_app(s3, &bytes, 160, 100).unwrap();
+
+    assert_eq!(host.active_tab_id(), Ok(Some(tab3)));
+    host.activate_tab(tab2).unwrap();
+    assert_eq!(host.active_tab_id(), Ok(Some(tab2)));
+
+    // Cerrar la pestaña activa (tab2) libera su instancia y permite reasignar foco a tab1
+    assert_eq!(host.close_tab(tab2), Ok(true));
+    assert_eq!(host.abi_session_instances(s2), Ok(0));
+    assert!(
+        host.step_interactive_session(s2, inst2, surf2, 16, 100)
+            .is_err()
+    );
+    host.activate_tab(tab1).unwrap();
+    assert_eq!(host.active_tab_id(), Ok(Some(tab1)));
+    assert!(
+        host.step_interactive_session(s1, inst1, surf1, 16, 116)
+            .is_ok()
+    );
+
+    assert_eq!(host.close_tab(tab3), Ok(true));
+    assert_eq!(host.abi_session_instances(s3), Ok(0));
+    assert_eq!(
+        host.abi_stats(),
+        Ok(wasos_app::AbiStats {
+            active_instances: 1
+        })
+    );
+    assert_eq!(host.close_tab(tab1), Ok(true));
+    assert_eq!(host.active_tab_id(), Ok(None));
+    assert_eq!(
+        host.abi_stats(),
+        Ok(wasos_app::AbiStats {
+            active_instances: 0
+        })
+    );
+}
+
+#[cfg(all(
+    feature = "display",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "abi"
+))]
+#[test]
+fn desktop_tab_limit_and_stale_close_attack() {
+    use wasos_protocol::{ShellError, VerifiedOrigin};
+
+    let host = wasos_app::boot().unwrap();
+    let mut tabs = Vec::new();
+    for i in 0..16 {
+        let origin = VerifiedOrigin::https(&format!("tab{i}.wasos.local"), None).unwrap();
+        tabs.push(host.open_tab(origin).unwrap());
+    }
+    assert_eq!(
+        host.open_tab(VerifiedOrigin::https("overflow.wasos.local", None).unwrap()),
+        Err(ShellError::TabLimitReached)
+    );
+
+    let victim = tabs.pop().unwrap();
+    assert_eq!(host.close_tab(victim), Ok(true));
+    // Doble cierre y activación de pestaña cerrada fallan de forma segura
+    assert_eq!(host.close_tab(victim), Ok(false));
+    assert_eq!(host.activate_tab(victim), Err(ShellError::TabClosed));
+
+    // Tras cerrar una, se puede volver a abrir dentro del límite
+    let fresh = host
+        .open_tab(VerifiedOrigin::https("reused.wasos.local", None).unwrap())
+        .unwrap();
+    assert_ne!(fresh, victim);
+    tabs.push(fresh);
+
+    for t in tabs {
+        assert_eq!(host.close_tab(t), Ok(true));
+    }
+    assert_eq!(host.active_tab_id(), Ok(None));
+    assert_eq!(host.active_sessions(), 0);
+}

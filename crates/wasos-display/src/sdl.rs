@@ -1,7 +1,9 @@
 use crate::layout::{
+    CHROME_NEW_TAB_WIDTH, CHROME_TAB_CLOSE_MIN_TAB_WIDTH, CHROME_TAB_CLOSE_WIDTH,
     CHROME_TABS_START_X, ChromeHit, chrome_tab_slot_width, content_viewport,
     format_address_with_cursor, hit_test_chrome, map_address_scancode, map_confirm_scancode,
-    map_pointer_in_window, map_scancode, map_wheel, sanitize_address_text, validate_sized_buffer,
+    map_pointer_in_window, map_shortcut_scancode, map_wheel, new_tab_button_x,
+    sanitize_address_text, validate_sized_buffer,
 };
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr;
@@ -26,6 +28,7 @@ const SDL_EVENT_MOUSE_BUTTON_DOWN: u32 = 0x401;
 const SDL_EVENT_MOUSE_BUTTON_UP: u32 = 0x402;
 const SDL_EVENT_MOUSE_WHEEL: u32 = 0x403;
 const SDL_BUTTON_LEFT: u8 = 1;
+const SDL_KMOD_CTRL: u16 = 0x00C0;
 
 enum SdlWindowRaw {}
 enum SdlRendererRaw {}
@@ -478,7 +481,11 @@ impl SdlWindow {
                             out.push(mapped);
                         }
                     } else if !k.repeat
-                        && let Some(mapped) = map_scancode(k.scancode, k.down)
+                        && let Some(mapped) = map_shortcut_scancode(
+                            k.scancode,
+                            k.down,
+                            (k.r#mod & SDL_KMOD_CTRL) != 0,
+                        )
                     {
                         out.push(mapped);
                     }
@@ -513,6 +520,8 @@ impl SdlWindow {
                     {
                         out.push(match hit {
                             ChromeHit::Tab(idx) => DisplayEvent::SwitchTab(idx),
+                            ChromeHit::CloseTab(idx) => DisplayEvent::CloseTab(idx),
+                            ChromeHit::NewTab => DisplayEvent::NewTab,
                             ChromeHit::Back => DisplayEvent::NavBack,
                             ChromeHit::Forward => DisplayEvent::NavForward,
                             ChromeHit::Reload => DisplayEvent::NavReload,
@@ -773,10 +782,11 @@ impl SdlWindow {
 
             let slot_w = chrome_tab_slot_width(win_w_u32, tabs.len()) as f32;
             for (idx, item) in tabs.iter().enumerate() {
+                let tw = (slot_w - 4.0).max(8.0);
                 let tab_rect = SdlFRect {
                     x: CHROME_TABS_START_X as f32 + idx as f32 * slot_w,
                     y: 4.0,
-                    w: (slot_w - 4.0).max(8.0),
+                    w: tw,
                     h: 20.0,
                 };
                 if item.active {
@@ -785,9 +795,55 @@ impl SdlWindow {
                     ok &= SDL_SetRenderDrawColor(self.renderer, 40, 48, 60, 255);
                 }
                 ok &= SDL_RenderFillRect(self.renderer, &tab_rect);
-                ok &= SDL_SetRenderDrawColor(self.renderer, 238, 244, 250, 255);
-                let lbl = c_text(&item.label);
-                ok &= SDL_RenderDebugText(self.renderer, tab_rect.x + 6.0, 10.0, lbl.as_ptr());
+                let show_close = tw >= CHROME_TAB_CLOSE_MIN_TAB_WIDTH as f32;
+                let label_avail = if show_close {
+                    (tw - CHROME_TAB_CLOSE_WIDTH as f32 - 8.0).max(0.0)
+                } else {
+                    (tw - 8.0).max(0.0)
+                };
+                let max_chars = (label_avail / 8.0).max(0.0) as usize;
+                if max_chars > 0 {
+                    let clipped: String = item.label.chars().take(max_chars).collect();
+                    ok &= SDL_SetRenderDrawColor(self.renderer, 238, 244, 250, 255);
+                    let lbl = c_text(&clipped);
+                    ok &= SDL_RenderDebugText(self.renderer, tab_rect.x + 6.0, 10.0, lbl.as_ptr());
+                }
+                if show_close {
+                    let close_rect = SdlFRect {
+                        x: tab_rect.x + tw - CHROME_TAB_CLOSE_WIDTH as f32,
+                        y: 6.0,
+                        w: CHROME_TAB_CLOSE_WIDTH as f32 - 2.0,
+                        h: 16.0,
+                    };
+                    if item.active {
+                        ok &= SDL_SetRenderDrawColor(self.renderer, 76, 128, 186, 255);
+                    } else {
+                        ok &= SDL_SetRenderDrawColor(self.renderer, 56, 66, 80, 255);
+                    }
+                    ok &= SDL_RenderFillRect(self.renderer, &close_rect);
+                    ok &= SDL_SetRenderDrawColor(self.renderer, 240, 246, 252, 255);
+                    let x_txt = c_text("x");
+                    ok &= SDL_RenderDebugText(
+                        self.renderer,
+                        close_rect.x + 4.0,
+                        10.0,
+                        x_txt.as_ptr(),
+                    );
+                }
+            }
+            if let Some(plus_x) = new_tab_button_x(win_w_u32, tabs.len()) {
+                let plus_rect = SdlFRect {
+                    x: plus_x as f32,
+                    y: 4.0,
+                    w: CHROME_NEW_TAB_WIDTH as f32,
+                    h: 20.0,
+                };
+                ok &= SDL_SetRenderDrawColor(self.renderer, 44, 54, 68, 255);
+                ok &= SDL_RenderFillRect(self.renderer, &plus_rect);
+                ok &= SDL_SetRenderDrawColor(self.renderer, 225, 236, 248, 255);
+                let plus_txt = c_text("+");
+                ok &=
+                    SDL_RenderDebugText(self.renderer, plus_rect.x + 8.0, 10.0, plus_txt.as_ptr());
             }
 
             let addr_box = SdlFRect {

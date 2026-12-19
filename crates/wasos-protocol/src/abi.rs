@@ -1,5 +1,5 @@
 use crate::blocks::{BlockError, ByteRange, ReadPoll, ReadRequestId, ResourceId};
-use crate::input::{ImeEvent, InputEvent, KeyAction, PointerAction};
+use crate::input::{GamepadEvent, ImeEvent, InputEvent, KeyAction, PointerAction};
 use crate::kernel::SessionId;
 use crate::nav::{AppRoute, NavMode};
 use crate::net::NetUrl;
@@ -30,6 +30,8 @@ pub enum AbiEventKind {
     Resize = 8,
     ImePreedit = 9,
     ImeCancel = 10,
+    GamepadButton = 11,
+    GamepadAxis = 12,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +67,8 @@ impl AbiEvent {
             8 => AbiEventKind::Resize,
             9 => AbiEventKind::ImePreedit,
             10 => AbiEventKind::ImeCancel,
+            11 => AbiEventKind::GamepadButton,
+            12 => AbiEventKind::GamepadAxis,
             _ => return Err(AbiError::InvalidEvent),
         };
         let a = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
@@ -144,6 +148,22 @@ impl AbiEvent {
                 a: *dy as u32,
                 b: 0,
                 c: 0,
+            }],
+            InputEvent::Gamepad(GamepadEvent::Button {
+                pad,
+                button,
+                pressed,
+            }) => vec![Self {
+                kind: AbiEventKind::GamepadButton,
+                a: *pad as u32,
+                b: *button as u32,
+                c: u32::from(*pressed),
+            }],
+            InputEvent::Gamepad(GamepadEvent::Axis { pad, axis, value }) => vec![Self {
+                kind: AbiEventKind::GamepadAxis,
+                a: *pad as u32,
+                b: *axis as u32,
+                c: (*value as i32) as u32,
             }],
         }
     }

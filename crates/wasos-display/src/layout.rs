@@ -6,6 +6,7 @@ pub const SCANCODE_H: u32 = 11;
 pub const SCANCODE_L: u32 = 15;
 pub const SCANCODE_R: u32 = 21;
 pub const SCANCODE_S: u32 = 22;
+pub const SCANCODE_T: u32 = 23;
 pub const SCANCODE_W: u32 = 26;
 pub const SCANCODE_1: u32 = 30;
 pub const SCANCODE_2: u32 = 31;
@@ -25,10 +26,15 @@ pub const SCANCODE_UP: u32 = 82;
 pub const TAB_MAX_SLOT_WIDTH: u32 = 220;
 pub const CHROME_TABS_START_X: u32 = 92;
 pub const CHROME_TAB_MAX_SLOT_WIDTH: u32 = 180;
+pub const CHROME_NEW_TAB_WIDTH: u32 = 24;
+pub const CHROME_TAB_CLOSE_WIDTH: u32 = 18;
+pub const CHROME_TAB_CLOSE_MIN_TAB_WIDTH: u32 = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChromeHit {
     Tab(usize),
+    CloseTab(usize),
+    NewTab,
     Back,
     Forward,
     Reload,
@@ -78,12 +84,29 @@ pub fn tab_slot_width(cfg: DisplayConfig, tab_count: usize) -> u32 {
 }
 
 pub fn chrome_tab_slot_width(win_w: u32, tab_count: usize) -> u32 {
-    if tab_count == 0 || win_w <= CHROME_TABS_START_X + 4 {
+    let reserve = CHROME_TABS_START_X + CHROME_NEW_TAB_WIDTH + 8;
+    if tab_count == 0 || win_w <= reserve {
         return 0;
     }
-    ((win_w - CHROME_TABS_START_X - 4) / tab_count as u32)
+    ((win_w - reserve) / tab_count as u32)
         .min(CHROME_TAB_MAX_SLOT_WIDTH)
         .max(1)
+}
+
+pub fn new_tab_button_x(win_w: u32, tab_count: usize) -> Option<u32> {
+    if win_w < CHROME_TABS_START_X + CHROME_NEW_TAB_WIDTH + 4 {
+        return None;
+    }
+    if tab_count == 0 {
+        return Some(CHROME_TABS_START_X);
+    }
+    let slot = chrome_tab_slot_width(win_w, tab_count);
+    if slot == 0 {
+        return None;
+    }
+    let offset = slot.checked_mul(tab_count as u32)?;
+    let x = CHROME_TABS_START_X.checked_add(offset)?;
+    (x.checked_add(CHROME_NEW_TAB_WIDTH)? <= win_w).then_some(x)
 }
 
 pub fn hit_test_chrome(
@@ -112,6 +135,12 @@ pub fn hit_test_chrome(
         if (60.0..84.0).contains(&win_x) {
             return Some(ChromeHit::Reload);
         }
+        if let Some(plus_x) = new_tab_button_x(win_w, tab_count) {
+            let plus_end = plus_x + CHROME_NEW_TAB_WIDTH;
+            if win_x >= plus_x as f32 && win_x < plus_end as f32 {
+                return Some(ChromeHit::NewTab);
+            }
+        }
         if win_x >= CHROME_TABS_START_X as f32 && tab_count > 0 {
             let slot = chrome_tab_slot_width(win_w, tab_count);
             if slot == 0 {
@@ -119,7 +148,18 @@ pub fn hit_test_chrome(
             }
             let rel = (win_x as u32) - CHROME_TABS_START_X;
             let idx = (rel / slot) as usize;
-            return (idx < tab_count).then_some(ChromeHit::Tab(idx));
+            if idx >= tab_count {
+                return None;
+            }
+            let tab_w = slot.saturating_sub(4).max(8);
+            let local_x = rel % slot;
+            if tab_w >= CHROME_TAB_CLOSE_MIN_TAB_WIDTH
+                && local_x >= tab_w - CHROME_TAB_CLOSE_WIDTH
+                && local_x < tab_w
+            {
+                return Some(ChromeHit::CloseTab(idx));
+            }
+            return Some(ChromeHit::Tab(idx));
         }
         return None;
     }
@@ -243,6 +283,21 @@ pub fn hit_test_tab_in_window(
 
 pub fn hit_test_tab(cfg: DisplayConfig, tab_count: usize, win_x: f32, win_y: f32) -> Option<usize> {
     hit_test_tab_in_window(cfg, cfg.window_width(), tab_count, win_x, win_y)
+}
+
+pub fn map_shortcut_scancode(scancode: u32, down: bool, ctrl_held: bool) -> Option<DisplayEvent> {
+    if ctrl_held {
+        if !down {
+            return None;
+        }
+        return match scancode {
+            SCANCODE_T => Some(DisplayEvent::NewTab),
+            SCANCODE_W => Some(DisplayEvent::CloseActiveTab),
+            SCANCODE_L => Some(DisplayEvent::FocusAddressBar),
+            _ => None,
+        };
+    }
+    map_scancode(scancode, down)
 }
 
 pub fn map_scancode(scancode: u32, down: bool) -> Option<DisplayEvent> {

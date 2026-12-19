@@ -109,7 +109,8 @@ impl Host {
                 ShellError::TabNotFound | ShellError::TabClosed => SurfaceError::SurfaceNotFound,
                 ShellError::Unavailable
                 | ShellError::TabLimitReached
-                | ShellError::InvalidOrigin => SurfaceError::Unavailable,
+                | ShellError::InvalidOrigin
+                | ShellError::InvalidPolicy => SurfaceError::Unavailable,
             };
             backend.request_surface(tab, bounds).map_err(map_err)?;
             backend.session_of(tab).map_err(map_err)?

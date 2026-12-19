@@ -389,3 +389,154 @@ fn display_chrome_rgba() {
     assert_eq!(empty.len(), 400 * 300 * 4);
     assert!(empty.chunks_exact(4).any(|px| px != &empty[0..4]));
 }
+
+#[test]
+fn display_tab_controls() {
+    use wasos_display::{
+        CHROME_NEW_TAB_WIDTH, CHROME_TAB_CLOSE_WIDTH, CHROME_TABS_START_X, SCANCODE_T,
+        chrome_tab_slot_width, map_shortcut_scancode, new_tab_button_x,
+    };
+
+    let cfg = DisplayConfig::new(160, 100, 56, 4).unwrap();
+    let slot = chrome_tab_slot_width(640, 2);
+    assert_eq!(slot, 180);
+
+    // Zona principal de cada pestaña sigue siendo Tab(idx)
+    assert_eq!(
+        hit_test_chrome(cfg, 640, 2, (CHROME_TABS_START_X + 8) as f32, 12.0),
+        Some(ChromeHit::Tab(0))
+    );
+    assert_eq!(
+        hit_test_chrome(cfg, 640, 2, (CHROME_TABS_START_X + slot + 8) as f32, 12.0),
+        Some(ChromeHit::Tab(1))
+    );
+
+    // Botón 'x' en el extremo derecho de cada pestaña
+    let close0_x = CHROME_TABS_START_X + slot - 4 - CHROME_TAB_CLOSE_WIDTH + 2;
+    let close1_x = CHROME_TABS_START_X + 2 * slot - 4 - CHROME_TAB_CLOSE_WIDTH + 2;
+    assert_eq!(
+        hit_test_chrome(cfg, 640, 2, close0_x as f32, 12.0),
+        Some(ChromeHit::CloseTab(0))
+    );
+    assert_eq!(
+        hit_test_chrome(cfg, 640, 2, close1_x as f32, 12.0),
+        Some(ChromeHit::CloseTab(1))
+    );
+
+    // Botón '+' inmediatamente después de la última pestaña
+    let plus_x = new_tab_button_x(640, 2).unwrap();
+    assert_eq!(plus_x, CHROME_TABS_START_X + 2 * slot);
+    assert_eq!(
+        hit_test_chrome(
+            cfg,
+            640,
+            2,
+            (plus_x + CHROME_NEW_TAB_WIDTH / 2) as f32,
+            12.0
+        ),
+        Some(ChromeHit::NewTab)
+    );
+
+    // Atajos con Ctrl: no roban la tecla W de los juegos sin Ctrl
+    assert_eq!(
+        map_shortcut_scancode(SCANCODE_T, true, true),
+        Some(DisplayEvent::NewTab)
+    );
+    assert_eq!(
+        map_shortcut_scancode(SCANCODE_W, true, true),
+        Some(DisplayEvent::CloseActiveTab)
+    );
+    assert_eq!(
+        map_shortcut_scancode(SCANCODE_L, true, true),
+        Some(DisplayEvent::FocusAddressBar)
+    );
+    assert_eq!(
+        map_shortcut_scancode(SCANCODE_W, true, false),
+        Some(DisplayEvent::Input(
+            InputEvent::key(3, KeyAction::Down).unwrap()
+        ))
+    );
+    assert_eq!(map_shortcut_scancode(SCANCODE_T, true, false), None);
+
+    // Renderizado RGBA con dos pestañas no falla y pinta '+' y 'x'
+    let tabs = [
+        wasos_protocol::ChromeTabBarItem {
+            label: "[1] AppA muy larga para recortar".to_owned(),
+            active: true,
+        },
+        wasos_protocol::ChromeTabBarItem {
+            label: "[2] AppB".to_owned(),
+            active: false,
+        },
+    ];
+    let bar = wasos_protocol::ChromeBarState {
+        address_text: "http://localhost:8080/index.wasm".to_owned(),
+        address_editing: false,
+        address_cursor: 0,
+        host_dialog: false,
+        badge: "DEV".to_owned(),
+        alert: None,
+        confirm_prompt: None,
+    };
+    let chrome = wasos_display::render_chrome_rgba(640, 56, &tabs, &bar);
+    assert_eq!(chrome.len(), 640 * 56 * 4);
+}
+
+#[test]
+fn display_tab_controls_guard() {
+    use wasos_display::{
+        CHROME_NEW_TAB_WIDTH, CHROME_TABS_START_X, SCANCODE_T, chrome_tab_slot_width,
+        map_shortcut_scancode, new_tab_button_x,
+    };
+
+    let cfg = DisplayConfig::new(160, 100, 56, 4).unwrap();
+
+    // Sin pestañas todavía se puede abrir una con '+' en x inicial
+    assert_eq!(new_tab_button_x(640, 0), Some(CHROME_TABS_START_X));
+    assert_eq!(
+        hit_test_chrome(
+            cfg,
+            640,
+            0,
+            (CHROME_TABS_START_X + CHROME_NEW_TAB_WIDTH / 2) as f32,
+            12.0
+        ),
+        Some(ChromeHit::NewTab)
+    );
+
+    // Al soltar teclas con Ctrl no se disparan eventos
+    assert_eq!(map_shortcut_scancode(SCANCODE_T, false, true), None);
+    assert_eq!(map_shortcut_scancode(SCANCODE_W, false, true), None);
+    assert_eq!(map_shortcut_scancode(SCANCODE_L, false, true), None);
+
+    // Con muchas pestañas en ventana estrecha, '+' sigue reservado y 'x' se oculta si tw < 40
+    let narrow_slot = chrome_tab_slot_width(480, 16);
+    assert!(narrow_slot > 0 && narrow_slot < 40);
+    let plus_narrow = new_tab_button_x(480, 16).unwrap();
+    assert!(plus_narrow + CHROME_NEW_TAB_WIDTH <= 480);
+    assert_eq!(
+        hit_test_chrome(
+            cfg,
+            480,
+            16,
+            (CHROME_TABS_START_X + narrow_slot - 6) as f32,
+            12.0
+        ),
+        Some(ChromeHit::Tab(0))
+    );
+    assert_eq!(
+        hit_test_chrome(cfg, 480, 16, (plus_narrow + 4) as f32, 12.0),
+        Some(ChromeHit::NewTab)
+    );
+    // Fuera de la barra '+' no hay hit fantasma
+    assert_eq!(
+        hit_test_chrome(
+            cfg,
+            640,
+            2,
+            (new_tab_button_x(640, 2).unwrap() + CHROME_NEW_TAB_WIDTH + 8) as f32,
+            12.0
+        ),
+        None
+    );
+}

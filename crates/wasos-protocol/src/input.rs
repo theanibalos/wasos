@@ -5,6 +5,16 @@ pub const MAX_INPUT_TEXT: usize = 64;
 pub const MAX_IME_BYTES: usize = 256;
 pub const MAX_CLIPBOARD_BYTES: usize = 64 * 1024;
 pub const MAX_WHEEL_DELTA: i32 = 120;
+pub const MAX_GAMEPAD_INDEX: u32 = 3;
+pub const MAX_GAMEPAD_BUTTON: u32 = 31;
+pub const MAX_GAMEPAD_AXIS: u32 = 7;
+pub const MAX_GAMEPAD_AXIS_MILLI: i32 = 1_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GamepadEvent {
+    Button { pad: u8, button: u8, pressed: bool },
+    Axis { pad: u8, axis: u8, value: i16 },
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImeEvent {
@@ -42,6 +52,7 @@ pub enum InputEvent {
     Wheel {
         dy: i32,
     },
+    Gamepad(GamepadEvent),
 }
 
 impl InputEvent {
@@ -82,6 +93,22 @@ impl InputEvent {
 
     pub fn wheel(dy: i32) -> Result<Self, InputError> {
         let ev = Self::Wheel { dy };
+        ev.validate(MAX_INPUT_TEXT)?;
+        Ok(ev)
+    }
+
+    pub fn gamepad_button(pad: u8, button: u8, pressed: bool) -> Result<Self, InputError> {
+        let ev = Self::Gamepad(GamepadEvent::Button {
+            pad,
+            button,
+            pressed,
+        });
+        ev.validate(MAX_INPUT_TEXT)?;
+        Ok(ev)
+    }
+
+    pub fn gamepad_axis(pad: u8, axis: u8, value: i16) -> Result<Self, InputError> {
+        let ev = Self::Gamepad(GamepadEvent::Axis { pad, axis, value });
         ev.validate(MAX_INPUT_TEXT)?;
         Ok(ev)
     }
@@ -148,6 +175,19 @@ impl InputEvent {
             Self::Ime(ImeEvent::Cancel) => {}
             Self::Wheel { dy } => {
                 if *dy == 0 || dy.saturating_abs() > MAX_WHEEL_DELTA {
+                    return Err(InputError::InvalidEvent);
+                }
+            }
+            Self::Gamepad(GamepadEvent::Button { pad, button, .. }) => {
+                if (*pad as u32) > MAX_GAMEPAD_INDEX || (*button as u32) > MAX_GAMEPAD_BUTTON {
+                    return Err(InputError::InvalidEvent);
+                }
+            }
+            Self::Gamepad(GamepadEvent::Axis { pad, axis, value }) => {
+                if (*pad as u32) > MAX_GAMEPAD_INDEX
+                    || (*axis as u32) > MAX_GAMEPAD_AXIS
+                    || (*value as i32).saturating_abs() > MAX_GAMEPAD_AXIS_MILLI
+                {
                     return Err(InputError::InvalidEvent);
                 }
             }

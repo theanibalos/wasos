@@ -214,3 +214,129 @@ fn malformed_ime_and_clipboard_rejected() {
         );
     }
 }
+
+#[test]
+fn background_policy_and_gamepad_contract_valid() {
+    use wasos_protocol::{
+        AbiEvent, AbiEventKind, BackgroundTabPolicy, BackgroundTabScheduler,
+        DEFAULT_BACKGROUND_THROTTLE_MS, GamepadEvent, MAX_BACKGROUND_THROTTLE_MS, MAX_GAMEPAD_AXIS,
+        MAX_GAMEPAD_AXIS_MILLI, MAX_GAMEPAD_BUTTON, MAX_GAMEPAD_INDEX, TabId,
+    };
+
+    assert_eq!(DEFAULT_BACKGROUND_THROTTLE_MS, 1_000);
+    assert_eq!(MAX_BACKGROUND_THROTTLE_MS, 60_000);
+    assert_eq!(MAX_GAMEPAD_INDEX, 3);
+    assert_eq!(MAX_GAMEPAD_BUTTON, 31);
+    assert_eq!(MAX_GAMEPAD_AXIS, 7);
+    assert_eq!(MAX_GAMEPAD_AXIS_MILLI, 1_000);
+
+    let t1 = TabId(1);
+    let t2 = TabId(2);
+    let mut paused = BackgroundTabScheduler::new(BackgroundTabPolicy::Pause).unwrap();
+    assert!(paused.should_step(t1, true, 100));
+    assert!(!paused.should_step(t2, false, 100));
+    assert!(!paused.should_step(t2, false, 10_000));
+
+    let mut throttled =
+        BackgroundTabScheduler::new(BackgroundTabPolicy::Throttle { interval_ms: 500 }).unwrap();
+    assert!(throttled.should_step(t1, true, 1_000));
+    // Al pasar a segundo plano respeta el intervalo desde el último frame activo
+    assert!(!throttled.should_step(t1, false, 1_200));
+    assert!(!throttled.should_step(t1, false, 1_499));
+    assert!(throttled.should_step(t1, false, 1_500));
+    assert!(!throttled.should_step(t1, false, 1_900));
+    assert!(throttled.should_step(t1, false, 2_000));
+    // Una pestaña en segundo plano nunca vista obtiene su primer tick y luego espera
+    assert!(throttled.should_step(t2, false, 2_000));
+    assert!(!throttled.should_step(t2, false, 2_100));
+    throttled.forget_tab(t2);
+    assert!(throttled.should_step(t2, false, 2_100));
+
+    let btn = InputEvent::gamepad_button(2, 5, true).unwrap();
+    assert_eq!(
+        btn,
+        InputEvent::Gamepad(GamepadEvent::Button {
+            pad: 2,
+            button: 5,
+            pressed: true,
+        })
+    );
+    let btn_ev = AbiEvent::from_input_event(&btn);
+    assert_eq!(
+        btn_ev,
+        vec![AbiEvent {
+            kind: AbiEventKind::GamepadButton,
+            a: 2,
+            b: 5,
+            c: 1,
+        }]
+    );
+    assert_eq!(AbiEvent::decode(&btn_ev[0].encode()), Ok(btn_ev[0]));
+
+    let axis = InputEvent::gamepad_axis(0, 1, -750).unwrap();
+    let axis_ev = AbiEvent::from_input_event(&axis);
+    assert_eq!(
+        axis_ev,
+        vec![AbiEvent {
+            kind: AbiEventKind::GamepadAxis,
+            a: 0,
+            b: 1,
+            c: (-750i32) as u32,
+        }]
+    );
+    assert_eq!(AbiEvent::decode(&axis_ev[0].encode()), Ok(axis_ev[0]));
+    assert_eq!(axis_ev[0].c as i32, -750);
+}
+
+#[test]
+fn malformed_background_policy_and_gamepad_rejected() {
+    use wasos_protocol::{
+        BackgroundTabPolicy, BackgroundTabScheduler, MAX_BACKGROUND_THROTTLE_MS, ShellError, TabId,
+    };
+
+    assert_eq!(
+        BackgroundTabScheduler::new(BackgroundTabPolicy::Throttle { interval_ms: 0 }).unwrap_err(),
+        ShellError::InvalidPolicy
+    );
+    assert_eq!(
+        BackgroundTabScheduler::new(BackgroundTabPolicy::Throttle {
+            interval_ms: MAX_BACKGROUND_THROTTLE_MS + 1,
+        })
+        .unwrap_err(),
+        ShellError::InvalidPolicy
+    );
+
+    let mut throttled =
+        BackgroundTabScheduler::new(BackgroundTabPolicy::Throttle { interval_ms: 1_000 }).unwrap();
+    let t = TabId(7);
+    assert!(throttled.should_step(t, true, 5_000));
+    // Retroceso de reloj no debe disparar ejecución adelantada
+    assert!(!throttled.should_step(t, false, 4_000));
+    assert!(!throttled.should_step(t, false, 5_999));
+    assert!(throttled.should_step(t, false, 6_000));
+
+    assert_eq!(
+        InputEvent::gamepad_button(4, 0, true),
+        Err(InputError::InvalidEvent)
+    );
+    assert_eq!(
+        InputEvent::gamepad_button(0, 32, false),
+        Err(InputError::InvalidEvent)
+    );
+    assert_eq!(
+        InputEvent::gamepad_axis(4, 0, 0),
+        Err(InputError::InvalidEvent)
+    );
+    assert_eq!(
+        InputEvent::gamepad_axis(0, 8, 0),
+        Err(InputError::InvalidEvent)
+    );
+    assert_eq!(
+        InputEvent::gamepad_axis(0, 0, 1_001),
+        Err(InputError::InvalidEvent)
+    );
+    assert_eq!(
+        InputEvent::gamepad_axis(0, 0, -1_001),
+        Err(InputError::InvalidEvent)
+    );
+}

@@ -4,9 +4,9 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
     use std::collections::BTreeMap;
     use std::net::{SocketAddr, ToSocketAddrs};
     use wasos_protocol::{
-        AbiEvent, AbiEventKind, AppRoute, ChromeBarState, ChromeTabBarItem, ContentHash,
-        DisplayConfig, DisplayEvent, LoadError, LoadSource, NavDecision, NetUrl, VerifiedOrigin,
-        is_public_ip, sha256,
+        AbiEvent, AbiEventKind, AppRoute, BackgroundTabPolicy, BackgroundTabScheduler,
+        ChromeBarState, ChromeTabBarItem, ContentHash, DisplayConfig, DisplayEvent, LoadError,
+        LoadSource, NavDecision, NetUrl, VerifiedOrigin, is_public_ip, sha256,
     };
 
     const MAX_DESKTOP_WASM_BYTES: u64 = 2 * 1024 * 1024;
@@ -171,6 +171,9 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
                 };
                 tab.instance = Some(loaded.instance);
                 tab.origin = loaded.origin;
+                if tab.label == "Nueva" {
+                    tab.label = parsed.host().to_owned();
+                }
                 tab.url = raw_url.to_owned();
                 tab.badge = format!("{kind}·{tag} {}", short_hash(&loaded.hash));
                 tab.alert = None;
@@ -243,44 +246,63 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
         .clone()
         .unwrap_or_else(|| DEFAULT_DOCKER_INDEX.to_owned());
 
+    fn open_desktop_tab(
+        host: &Host,
+        cfg: DisplayConfig,
+        origin: VerifiedOrigin,
+        label: String,
+        url: String,
+    ) -> Result<DesktopTab, String> {
+        let tab = host
+            .open_tab(origin.clone())
+            .map_err(|err| format!("error abriendo pestaña: {err:?}"))?;
+        let session = host.tab_session(tab).map_err(|err| {
+            let _ = host.close_tab(tab);
+            format!("error consultando sesión de pestaña: {err:?}")
+        })?;
+        let Some(bounds) = wasos_protocol::Rect::new(0, cfg.chrome_height, cfg.width, cfg.height)
+        else {
+            let _ = host.close_tab(tab);
+            return Err("rectángulo de superficie inválido".to_owned());
+        };
+        let surface = match host.create_tab_surface(tab, bounds) {
+            Ok(s) => s,
+            Err(err) => {
+                let _ = host.close_tab(tab);
+                return Err(format!("error creando superficie: {err:?}"));
+            }
+        };
+        Ok(DesktopTab {
+            tab,
+            session,
+            surface,
+            instance: None,
+            origin,
+            label,
+            url,
+            badge: "VACIO".to_owned(),
+            alert: None,
+            pending_resize: None,
+        })
+    }
+
     let Ok(init_origin) = VerifiedOrigin::http_loopback("localhost", Some(8080)) else {
         return std::process::ExitCode::FAILURE;
     };
-    let Ok(tab) = host.open_tab(init_origin.clone()) else {
-        eprintln!("error abriendo pestaña inicial");
-        return std::process::ExitCode::FAILURE;
+    let initial_label = if is_web_url(&initial_url) {
+        "Directorio".to_owned()
+    } else {
+        "Local".to_owned()
     };
-    let Ok(session) = host.tab_session(tab) else {
-        return std::process::ExitCode::FAILURE;
-    };
-    let Some(bounds) = wasos_protocol::Rect::new(0, cfg.chrome_height, cfg.width, cfg.height)
-    else {
-        return std::process::ExitCode::FAILURE;
-    };
-    let surface = match host.create_tab_surface(tab, bounds) {
-        Ok(s) => s,
-        Err(err) => {
-            eprintln!("error creando superficie inicial: {err:?}");
-            return std::process::ExitCode::FAILURE;
-        }
-    };
-
-    tabs.push(DesktopTab {
-        tab,
-        session,
-        surface,
-        instance: None,
-        origin: init_origin,
-        label: if is_web_url(&initial_url) {
-            "Directorio".to_owned()
-        } else {
-            "Local".to_owned()
-        },
-        url: initial_url.clone(),
-        badge: "VACIO".to_owned(),
-        alert: None,
-        pending_resize: None,
-    });
+    let first_tab =
+        match open_desktop_tab(&host, cfg, init_origin, initial_label, initial_url.clone()) {
+            Ok(t) => t,
+            Err(msg) => {
+                eprintln!("{msg}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+    tabs.push(first_tab);
 
     if is_web_url(&initial_url) {
         load_url_into_tab(
@@ -296,8 +318,10 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
         load_local_into_tab(&host, (cfg.width, cfg.height), &mut tabs[0], &initial_url);
     }
 
-    let active_idx = 0usize;
+    let mut active_idx = 0usize;
     let _ = host.activate_tab(tabs[active_idx].tab);
+    let mut bg_scheduler = BackgroundTabScheduler::new(BackgroundTabPolicy::Pause)
+        .expect("política de segundo plano válida");
 
     let mut last_ms = window.ticks_ms();
     let mut host_dialog = false;
@@ -306,7 +330,28 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
     let mut address_cursor = 0usize;
     let mut pending_confirm: Option<String> = None;
 
+    let reset_transient_ui = |window: &mut wasos_display::SdlWindow,
+                              host: &Host,
+                              address_editing: &mut bool,
+                              pending_confirm: &mut Option<String>,
+                              host_dialog: bool| {
+        let mut had_modal = false;
+        if *address_editing {
+            *address_editing = false;
+            window.set_address_editing(false);
+            had_modal = true;
+        }
+        if pending_confirm.take().is_some() {
+            window.set_confirm_pending(false);
+            had_modal = true;
+        }
+        if had_modal && !host_dialog {
+            let _ = host.leave_host_dialog();
+        }
+    };
+
     'desktop: loop {
+        let mut close_req: Option<usize> = None;
         for ev in window.poll_events(tabs.len()) {
             match ev {
                 DisplayEvent::Quit => break 'desktop,
@@ -317,9 +362,52 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
                     }
                 }
                 DisplayEvent::SwitchTab(idx) => {
-                    if idx < tabs.len() {
-                        let _ = host.activate_tab(tabs[idx].tab);
+                    if idx < tabs.len() && idx != active_idx {
+                        reset_transient_ui(
+                            &mut window,
+                            &host,
+                            &mut address_editing,
+                            &mut pending_confirm,
+                            host_dialog,
+                        );
+                        active_idx = idx;
+                        let _ = host.activate_tab(tabs[active_idx].tab);
                     }
+                }
+                DisplayEvent::NewTab => {
+                    reset_transient_ui(
+                        &mut window,
+                        &host,
+                        &mut address_editing,
+                        &mut pending_confirm,
+                        host_dialog,
+                    );
+                    let blank_origin = VerifiedOrigin::local("blank.wasm").unwrap();
+                    match open_desktop_tab(
+                        &host,
+                        cfg,
+                        blank_origin,
+                        "Nueva".to_owned(),
+                        String::new(),
+                    ) {
+                        Ok(new_tab) => {
+                            tabs.push(new_tab);
+                            active_idx = tabs.len() - 1;
+                            let _ = host.activate_tab(tabs[active_idx].tab);
+                        }
+                        Err(_) => {
+                            tabs[active_idx].alert =
+                                Some("LIMITE DE PESTANAS ALCANZADO (16)".to_owned());
+                        }
+                    }
+                }
+                DisplayEvent::CloseTab(idx) => {
+                    if idx < tabs.len() {
+                        close_req = Some(idx);
+                    }
+                }
+                DisplayEvent::CloseActiveTab => {
+                    close_req = Some(active_idx);
                 }
                 DisplayEvent::ToggleHostDialog => {
                     if address_editing {
@@ -527,12 +615,49 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
             }
         }
 
+        if let Some(idx) = close_req
+            && idx < tabs.len()
+        {
+            reset_transient_ui(
+                &mut window,
+                &host,
+                &mut address_editing,
+                &mut pending_confirm,
+                host_dialog,
+            );
+            let removed = tabs.remove(idx);
+            bg_scheduler.forget_tab(removed.tab);
+            let _ = host.close_tab(removed.tab);
+            if tabs.is_empty() {
+                let blank_origin = VerifiedOrigin::local("blank.wasm").unwrap();
+                match open_desktop_tab(&host, cfg, blank_origin, "Nueva".to_owned(), String::new())
+                {
+                    Ok(fresh) => {
+                        tabs.push(fresh);
+                        active_idx = 0;
+                    }
+                    Err(msg) => {
+                        eprintln!("{msg}");
+                        break 'desktop;
+                    }
+                }
+            } else if idx < active_idx {
+                active_idx -= 1;
+            } else {
+                active_idx = active_idx.min(tabs.len() - 1);
+            }
+            let _ = host.activate_tab(tabs[active_idx].tab);
+        }
+
         let now = window.ticks_ms();
         let dt = (now.saturating_sub(last_ms) as u32).clamp(1, 50);
         last_ms = now;
 
         let mut submitted = false;
-        if let Some(inst) = tabs[active_idx].instance {
+        let active_tab_id = tabs[active_idx].tab;
+        if bg_scheduler.should_step(active_tab_id, true, now)
+            && let Some(inst) = tabs[active_idx].instance
+        {
             let extra: Vec<AbiEvent> = tabs[active_idx]
                 .pending_resize
                 .take()
@@ -698,8 +823,8 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
             let lines = [
                 dest_line.as_str(),
                 "Pulsa [L] para escribir una URL (http://localhost o https://)",
-                "Pulsa [R] para reintentar (Docker Nginx en :8080)",
-                "Ejemplo: http://localhost:8080/index.wasm",
+                "Pulsa [+] o [Ctrl+T] para abrir pestana / [x] o [Ctrl+W] cerrar",
+                "Pulsa [R] para reintentar · Ejemplo: http://localhost:8080/index.wasm",
             ];
             let title = "WasOS · Sin aplicacion cargada";
             if let Some(ref pixels) = chrome {

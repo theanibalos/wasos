@@ -266,3 +266,134 @@ fn focus_theft() {
         })
     );
 }
+
+#[cfg(all(
+    feature = "input",
+    feature = "shell",
+    feature = "abi",
+    feature = "surface"
+))]
+#[test]
+fn background_pause_and_gamepad_focus_isolation() {
+    use wasos_protocol::{
+        BackgroundTabPolicy, BackgroundTabScheduler, InputError, InputEvent, Rect, VerifiedOrigin,
+    };
+
+    let host = wasos_app::boot().unwrap();
+    let wasm = wat::parse_str(
+        r#"(module
+            (import "wasos_v0" "input_poll" (func $poll (param i32) (result i32)))
+            (import "wasos_v0" "nav_request" (func $nav (param i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 64) "/next")
+            (func (export "wasos_init") (param i32 i32))
+            (func (export "wasos_frame") (param i32)
+                (loop $drain
+                    i32.const 0
+                    call $poll
+                    i32.const 1
+                    i32.eq
+                    if
+                        ;; Intenta navegar usando únicamente input de gamepad (debe rechazarse con -9)
+                        i32.const 64
+                        i32.const 5
+                        i32.const 0
+                        call $nav
+                        drop
+                        br $drain
+                    end
+                )
+            )
+        )"#,
+    )
+    .unwrap();
+
+    let tab_a = host
+        .open_tab(VerifiedOrigin::https("a.wasos.local", None).unwrap())
+        .unwrap();
+    let s_a = host.tab_session(tab_a).unwrap();
+    let surf_a = host
+        .create_tab_surface(tab_a, Rect::new(0, 48, 8, 8).unwrap())
+        .unwrap();
+    let inst_a = host.spawn_abi_app(s_a, &wasm, 8, 8).unwrap();
+
+    let tab_b = host
+        .open_tab(VerifiedOrigin::https("b.wasos.local", None).unwrap())
+        .unwrap();
+    let s_b = host.tab_session(tab_b).unwrap();
+    let _surf_b = host
+        .create_tab_surface(tab_b, Rect::new(0, 48, 8, 8).unwrap())
+        .unwrap();
+
+    let mut sched = BackgroundTabScheduler::new(BackgroundTabPolicy::Pause).unwrap();
+    assert!(!sched.should_step(tab_a, false, 100));
+    assert!(sched.should_step(tab_b, true, 100));
+
+    // Con tab_b activa, el evento de gamepad va solo a tab_b y tab_a no lo recibe
+    let gp_btn = InputEvent::gamepad_button(0, 1, true).unwrap();
+    let gp_axis = InputEvent::gamepad_axis(0, 0, 500).unwrap();
+    assert_eq!(host.dispatch_input(gp_btn.clone()), Ok(s_b));
+    assert_eq!(host.poll_tab_input(tab_a), Err(InputError::NotFocused));
+    assert_eq!(host.poll_tab_input(tab_b), Ok(Some(gp_btn)));
+
+    // Cambiar foco a tab_a: gamepad llega al guest pero NO concede activación para nav_request
+    host.activate_tab(tab_a).unwrap();
+    assert!(sched.should_step(tab_a, true, 116));
+    assert!(!sched.should_step(tab_b, false, 116));
+    assert_eq!(host.dispatch_input(gp_axis), Ok(s_a));
+    let rep = host
+        .step_interactive_session(s_a, inst_a, surf_a, 16, 116)
+        .unwrap();
+    assert_eq!(rep.events_consumed, 1);
+    assert_eq!(rep.nav_request, None);
+
+    host.shutdown();
+}
+
+#[cfg(all(
+    feature = "input",
+    feature = "shell",
+    feature = "abi",
+    feature = "surface"
+))]
+#[test]
+fn background_throttle_and_gamepad_spoof_attack() {
+    use wasos_protocol::{
+        BackgroundTabPolicy, BackgroundTabScheduler, InputError, InputEvent, VerifiedOrigin,
+    };
+
+    let host = wasos_app::boot().unwrap();
+    let tab_a = host
+        .open_tab(VerifiedOrigin::https("a.wasos.local", None).unwrap())
+        .unwrap();
+    let tab_b = host
+        .open_tab(VerifiedOrigin::https("b.wasos.local", None).unwrap())
+        .unwrap();
+
+    // Throttle acotado: tab_a en segundo plano solo avanza tras interval_ms
+    let mut sched =
+        BackgroundTabScheduler::new(BackgroundTabPolicy::Throttle { interval_ms: 500 }).unwrap();
+    assert!(sched.should_step(tab_a, false, 100));
+    assert!(!sched.should_step(tab_a, false, 400));
+    assert!(!sched.should_step(tab_a, false, 50));
+    assert!(sched.should_step(tab_a, false, 600));
+    assert!(sched.should_step(tab_b, true, 200));
+
+    // HostDialog bloquea gamepad igual que teclado/ratón
+    host.enter_host_dialog().unwrap();
+    let gp = InputEvent::gamepad_button(0, 0, true).unwrap();
+    assert_eq!(host.dispatch_input(gp), Err(InputError::HostDialogActive));
+    assert_eq!(
+        host.poll_tab_input(tab_b),
+        Err(InputError::HostDialogActive)
+    );
+    host.leave_host_dialog().unwrap();
+
+    // Al cerrar tab_a se limpia su entrada del planificador y no hay eventos residuales
+    assert_eq!(host.close_tab(tab_a), Ok(true));
+    sched.forget_tab(tab_a);
+    assert_eq!(host.poll_tab_input(tab_a), Err(InputError::NotFocused));
+    assert!(sched.should_step(tab_a, false, 650));
+
+    host.shutdown();
+}

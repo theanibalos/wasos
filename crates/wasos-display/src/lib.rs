@@ -7,15 +7,16 @@ mod sdl;
 pub use chrome_rgba::{render_chrome_rgba, render_empty_content_rgba};
 
 pub use layout::{
+    CHROME_NEW_TAB_WIDTH, CHROME_TAB_CLOSE_MIN_TAB_WIDTH, CHROME_TAB_CLOSE_WIDTH,
     CHROME_TAB_MAX_SLOT_WIDTH, CHROME_TABS_START_X, ChromeHit, SCANCODE_1, SCANCODE_2, SCANCODE_3,
     SCANCODE_A, SCANCODE_BACKSPACE, SCANCODE_D, SCANCODE_DELETE, SCANCODE_DOWN, SCANCODE_END,
     SCANCODE_ESCAPE, SCANCODE_H, SCANCODE_HOME, SCANCODE_L, SCANCODE_LEFT, SCANCODE_R,
-    SCANCODE_RETURN, SCANCODE_RIGHT, SCANCODE_S, SCANCODE_TAB, SCANCODE_UP, SCANCODE_W,
+    SCANCODE_RETURN, SCANCODE_RIGHT, SCANCODE_S, SCANCODE_T, SCANCODE_TAB, SCANCODE_UP, SCANCODE_W,
     TAB_MAX_SLOT_WIDTH, ViewportRect, chrome_tab_slot_width, content_viewport,
     format_address_with_cursor, hit_test_chrome, hit_test_tab, hit_test_tab_in_window,
     map_address_scancode, map_confirm_scancode, map_pointer, map_pointer_in_window, map_scancode,
-    map_wheel, sanitize_address_text, tab_slot_width, tab_slot_width_in_window,
-    validate_present_buffer, validate_sized_buffer,
+    map_shortcut_scancode, map_wheel, new_tab_button_x, sanitize_address_text, tab_slot_width,
+    tab_slot_width_in_window, validate_present_buffer, validate_sized_buffer,
 };
 pub use sdl::SdlWindow;
 use wasos_protocol::Provider;

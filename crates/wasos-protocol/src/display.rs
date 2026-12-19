@@ -100,6 +100,9 @@ impl Default for DisplayConfig {
 pub enum DisplayEvent {
     Quit,
     SwitchTab(usize),
+    NewTab,
+    CloseTab(usize),
+    CloseActiveTab,
     ToggleHostDialog,
     NavBack,
     NavForward,

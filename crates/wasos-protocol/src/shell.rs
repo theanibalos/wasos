@@ -1,4 +1,6 @@
 pub const MAX_UNTRUSTED_LABEL: usize = 128;
+pub const DEFAULT_BACKGROUND_THROTTLE_MS: u64 = 1_000;
+pub const MAX_BACKGROUND_THROTTLE_MS: u64 = 60_000;
 
 /// Identificador monotónico de una pestaña asignado exclusivamente por el host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -8,11 +10,87 @@ pub struct TabId(pub u64);
 pub enum ShellError {
     InvalidOrigin,
     InvalidGeometry,
+    InvalidPolicy,
     TabLimitReached,
     TabNotFound,
     TabClosed,
     ChromeOverlap,
     Unavailable,
+}
+
+/// Política del host para pestañas en segundo plano (sin autoridad del guest).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackgroundTabPolicy {
+    Pause,
+    Throttle { interval_ms: u64 },
+}
+
+impl BackgroundTabPolicy {
+    pub const fn validate(self) -> Result<(), ShellError> {
+        match self {
+            Self::Pause => Ok(()),
+            Self::Throttle { interval_ms } => {
+                if interval_ms == 0 || interval_ms > MAX_BACKGROUND_THROTTLE_MS {
+                    Err(ShellError::InvalidPolicy)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+
+/// Planificador determinista de ejecución para pestañas activas y en segundo plano.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackgroundTabScheduler {
+    policy: BackgroundTabPolicy,
+    last_step_ms: std::collections::BTreeMap<TabId, u64>,
+}
+
+impl BackgroundTabScheduler {
+    pub fn new(policy: BackgroundTabPolicy) -> Result<Self, ShellError> {
+        policy.validate()?;
+        Ok(Self {
+            policy,
+            last_step_ms: std::collections::BTreeMap::new(),
+        })
+    }
+
+    pub const fn policy(&self) -> BackgroundTabPolicy {
+        self.policy
+    }
+
+    pub fn should_step(&mut self, tab: TabId, is_active: bool, now_ms: u64) -> bool {
+        if is_active {
+            self.last_step_ms.insert(tab, now_ms);
+            return true;
+        }
+        match self.policy {
+            BackgroundTabPolicy::Pause => false,
+            BackgroundTabPolicy::Throttle { interval_ms } => match self.last_step_ms.get(&tab) {
+                None => {
+                    self.last_step_ms.insert(tab, now_ms);
+                    true
+                }
+                Some(&last) => {
+                    if now_ms < last || now_ms - last < interval_ms {
+                        false
+                    } else {
+                        self.last_step_ms.insert(tab, now_ms);
+                        true
+                    }
+                }
+            },
+        }
+    }
+
+    pub fn forget_tab(&mut self, tab: TabId) {
+        self.last_step_ms.remove(&tab);
+    }
+
+    pub fn clear(&mut self) {
+        self.last_step_ms.clear();
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

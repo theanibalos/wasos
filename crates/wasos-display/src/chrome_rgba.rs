@@ -1,4 +1,7 @@
-use crate::layout::{CHROME_TABS_START_X, chrome_tab_slot_width, format_address_with_cursor};
+use crate::layout::{
+    CHROME_NEW_TAB_WIDTH, CHROME_TAB_CLOSE_MIN_TAB_WIDTH, CHROME_TAB_CLOSE_WIDTH,
+    CHROME_TABS_START_X, chrome_tab_slot_width, format_address_with_cursor, new_tab_button_x,
+};
 use wasos_protocol::{ChromeBarState, ChromeTabBarItem};
 
 struct Canvas<'a> {
@@ -77,7 +80,37 @@ pub fn render_chrome_rgba(
             [40, 48, 60, 255]
         };
         c.fill_rect(tx, 4, tw, 20, bg);
-        c.draw_text(tx + 6, 10, &item.label, [238, 244, 250, 255]);
+        let show_close = tw >= CHROME_TAB_CLOSE_MIN_TAB_WIDTH as i32;
+        let label_avail = if show_close {
+            (tw - CHROME_TAB_CLOSE_WIDTH as i32 - 8).max(0)
+        } else {
+            (tw - 8).max(0)
+        };
+        let max_chars = (label_avail / 8).max(0) as usize;
+        if max_chars > 0 {
+            let clipped: String = item.label.chars().take(max_chars).collect();
+            c.draw_text(tx + 6, 10, &clipped, [238, 244, 250, 255]);
+        }
+        if show_close {
+            let cx = tx + tw - CHROME_TAB_CLOSE_WIDTH as i32;
+            let close_bg = if item.active {
+                [76, 128, 186, 255]
+            } else {
+                [56, 66, 80, 255]
+            };
+            c.fill_rect(cx, 6, CHROME_TAB_CLOSE_WIDTH as i32 - 2, 16, close_bg);
+            c.draw_text(cx + 4, 10, "x", [240, 246, 252, 255]);
+        }
+    }
+    if let Some(plus_x) = new_tab_button_x(w, tabs.len()) {
+        c.fill_rect(
+            plus_x as i32,
+            4,
+            CHROME_NEW_TAB_WIDTH as i32,
+            20,
+            [44, 54, 68, 255],
+        );
+        c.draw_text(plus_x as i32 + 8, 10, "+", [225, 236, 248, 255]);
     }
 
     let addr_x = 4;

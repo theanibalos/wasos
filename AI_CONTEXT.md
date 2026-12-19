@@ -43,21 +43,21 @@
 
 ## Contratos por dominio (`crates/wasos-protocol/src/`)
 
-- `abi.rs` (375 líneas): `AbiInstanceId`, `AbiEventKind`, `AbiEvent`, `AbiError`, `AbiNavRequest`, `NavDecision`, `AbiLimits`, `AbiFrameReport` (+2)
+- `abi.rs` (395 líneas): `AbiInstanceId`, `AbiEventKind`, `AbiEvent`, `AbiError`, `AbiNavRequest`, `NavDecision`, `AbiLimits`, `AbiFrameReport` (+2)
 - `audio.rs` (283 líneas): `AudioStreamId`, `AudioSampleFormat`, `AudioFormat`, `AudioLimits`, `AudioError`, `AudioStats`, `AudioBridge`
 - `blocks.rs` (407 líneas): `BlockError`, `Blake3Hash`, `ResourceId`, `ReadRequestId`, `ReadPoll`, `AsyncBlockLimits`, `BlockDiskCacheLimits`, `BlockDiskCacheStats` (+10)
 - `cache.rs` (144 líneas): `ContentHash`, `StagingId`, `CacheError`, `CacheLimits`
 - `data.rs` (106 líneas): `BufferHandle`, `LeaseId`, `BufferRights`, `BufferError`, `BufferRange`, `DataPlaneLimits`
-- `display.rs` (166 líneas): `DisplayError`, `DisplayConfig`, `DisplayEvent`, `ChromeTabBarItem`, `ChromeBarState`, `LoadSource`, `LoadError`, `LoadedWasmApp`
+- `display.rs` (169 líneas): `DisplayError`, `DisplayConfig`, `DisplayEvent`, `ChromeTabBarItem`, `ChromeBarState`, `LoadSource`, `LoadError`, `LoadedWasmApp`
 - `fs.rs` (122 líneas): `FileHandle`, `FileRights`, `FsBridge`, `FileError`, `FileLimits`
 - `gpu.rs` (548 líneas): `GpuHandle`, `GpuTextureFormat`, `GpuTextureDesc`, `GpuTextureCommand`, `GpuBufferUsage`, `GpuVertexLayout`, `GpuPipelineDesc`, `GpuLimits` (+4)
 - `https.rs` (52 líneas): `HttpsError`, `HttpsLimits`, `DownloadResult`
-- `input.rs` (254 líneas): `ImeEvent`, `KeyAction`, `PointerAction`, `InputEvent`, `FocusTarget`, `InputError`, `InputLimits`, `ClipboardLimits` (+1)
+- `input.rs` (294 líneas): `GamepadEvent`, `ImeEvent`, `KeyAction`, `PointerAction`, `InputEvent`, `FocusTarget`, `InputError`, `InputLimits` (+2)
 - `kernel.rs` (86 líneas): `FrameError`, `Frame`, `SessionId`, `Scope`, `Token`, `SendError`, `RequestId`, `Provider` (+1)
 - `manifest.rs` (171 líneas): `ManifestError`, `ManifestResource`, `ResourceManifest`
 - `nav.rs` (149 líneas): `NavMode`, `NavGeneration`, `NavError`, `AppRoute`, `HistoryEntry`, `NavLimits`
 - `net.rs` (828 líneas): `NetError`, `NetUrl`, `NetMethod`, `RequestKind`, `NetRequest`, `NetResponse`, `NetLimits`, `DnsResolver` (+14)
-- `shell.rs` (177 líneas): `TabId`, `ShellError`, `Rect`, `VerifiedOrigin`
+- `shell.rs` (255 líneas): `TabId`, `ShellError`, `BackgroundTabPolicy`, `BackgroundTabScheduler`, `Rect`, `VerifiedOrigin`
 - `storage.rs` (134 líneas): `StorageError`, `StorageLimits`, `StorageStats`, `StorageKey`, `StorageBridge`
 - `surface.rs` (127 líneas): `SurfaceId`, `ColorRgba`, `DrawCommand`, `SurfaceError`, `SurfaceLimits`
 - `worker.rs` (54 líneas): `WorkerError`, `Executor`, `WorkerReply`
@@ -67,7 +67,7 @@
 
 - `crates/wasos-app/src/lib.rs` (17 líneas): fachada pública y re-exportaciones.
 - `crates/wasos-app/src/wiring/`: `abi.rs` (215), `audio.rs` (135), `blocks.rs` (291), `cache.rs` (117), `data.rs` (123), `display.rs` (25), `fs.rs` (84), `gpu.rs` (284), `https.rs` (83), `input.rs` (116), `mod.rs` (200), `nav.rs` (97), `net.rs` (219), `shell.rs` (79), `storage.rs` (81), `surface.rs` (133), `worker.rs` (39)
-- `crates/wasos-app/src/desktop.rs` (733 líneas)
+- `crates/wasos-app/src/desktop.rs` (858 líneas)
 - `crates/wasos-app/src/serve.rs` (33 líneas)
 - `crates/wasos-app/src/main.rs` (70 líneas)
 - `crates/wasos-app/src/host/`:
@@ -87,7 +87,7 @@
   - `net.rs` (473 líneas): trait `NetBackend`; pub fn `net_stats`, `net_grant_count`, `allow_net_destination`, `revoke_net_destination`, `net_fetch`, `fetch_stats` (+15)
   - `shell.rs` (193 líneas): trait `ShellBackend`; pub fn `open_tab`, `open_tab_job`, `take_tab_result`, `activate_tab`, `close_tab`, `active_tab_id` (+5)
   - `storage.rs` (96 líneas): trait `StorageBackend`; pub fn `has_storage_backend`, `storage_stats`, `storage_get`, `storage_set`, `storage_delete`, `storage_list_keys` (+4)
-  - `surface.rs` (217 líneas): trait `SurfaceBackend`; pub fn `surface_stats`, `create_surface`, `create_tab_surface`, `surface_initialized`, `surface_frame_seq`, `present_surface` (+7)
+  - `surface.rs` (218 líneas): trait `SurfaceBackend`; pub fn `surface_stats`, `create_surface`, `create_tab_surface`, `surface_initialized`, `surface_frame_seq`, `present_surface` (+7)
   - `worker.rs` (66 líneas): pub fn `open`, `remove_worker`, `execute`, `run`
 
 ## Contrato guest `wasos_v0` (`crates/wasos-worker/src/abi.rs`)
