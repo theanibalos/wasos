@@ -72,6 +72,40 @@ impl crate::InputBackend for InputAdapter {
         self.inner.poll(caller)
     }
 
+    fn set_clipboard_limits(
+        &mut self,
+        limits: wasos_protocol::ClipboardLimits,
+    ) -> Result<(), wasos_protocol::InputError> {
+        self.inner.set_clipboard_limits(limits)
+    }
+
+    fn read_clipboard(
+        &self,
+        caller: wasos_protocol::SessionId,
+    ) -> Result<String, wasos_protocol::InputError> {
+        self.inner.read_clipboard(caller)
+    }
+
+    fn write_clipboard(
+        &mut self,
+        caller: wasos_protocol::SessionId,
+        text: &str,
+    ) -> Result<(), wasos_protocol::InputError> {
+        self.inner.write_clipboard(caller, text)
+    }
+
+    fn host_set_clipboard(&mut self, text: &str) -> Result<(), wasos_protocol::InputError> {
+        self.inner.host_set_clipboard(text)
+    }
+
+    fn host_clipboard_text(&self) -> Option<&str> {
+        self.inner.host_clipboard_text()
+    }
+
+    fn host_clear_clipboard(&mut self) {
+        self.inner.host_clear_clipboard();
+    }
+
     fn close_session(&mut self, session: wasos_protocol::SessionId) {
         self.inner.close_session(session);
     }

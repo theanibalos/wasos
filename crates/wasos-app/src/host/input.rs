@@ -1,6 +1,7 @@
 use super::Host;
 use wasos_protocol::{
-    DuplicateProvider, FocusTarget, InputError, InputEvent, Provider, SessionId, ShellError, TabId,
+    ClipboardBridge, ClipboardLimits, DuplicateProvider, FocusTarget, InputError, InputEvent,
+    Provider, SessionId, ShellError, TabId,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,8 +21,28 @@ pub(crate) trait InputBackend {
     fn leave_host_dialog(&mut self, next: Option<SessionId>);
     fn dispatch(&mut self, event: InputEvent) -> Result<SessionId, InputError>;
     fn poll(&mut self, caller: SessionId) -> Result<Option<InputEvent>, InputError>;
+    fn set_clipboard_limits(&mut self, limits: ClipboardLimits) -> Result<(), InputError>;
+    fn read_clipboard(&self, caller: SessionId) -> Result<String, InputError>;
+    fn write_clipboard(&mut self, caller: SessionId, text: &str) -> Result<(), InputError>;
+    fn host_set_clipboard(&mut self, text: &str) -> Result<(), InputError>;
+    fn host_clipboard_text(&self) -> Option<&str>;
+    fn host_clear_clipboard(&mut self);
     fn close_session(&mut self, session: SessionId);
     fn clear_all(&mut self);
+}
+
+pub(super) struct HostClipboardBridge<'a> {
+    pub(super) input: &'a mut dyn InputBackend,
+}
+
+impl ClipboardBridge for HostClipboardBridge<'_> {
+    fn read_text(&self, session: SessionId) -> Result<String, InputError> {
+        self.input.read_clipboard(session)
+    }
+
+    fn write_text(&mut self, session: SessionId, text: &str) -> Result<(), InputError> {
+        self.input.write_clipboard(session, text)
+    }
 }
 
 impl Host {
@@ -132,6 +153,31 @@ impl Host {
             })?
         };
         self.poll_input(sid)
+    }
+
+    pub fn set_clipboard_limits(&self, limits: ClipboardLimits) -> Result<(), InputError> {
+        let mut input = self.input.borrow_mut();
+        let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
+        backend.set_clipboard_limits(limits)
+    }
+
+    pub fn host_set_clipboard(&self, text: &str) -> Result<(), InputError> {
+        let mut input = self.input.borrow_mut();
+        let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
+        backend.host_set_clipboard(text)
+    }
+
+    pub fn host_clipboard_text(&self) -> Result<Option<String>, InputError> {
+        let input = self.input.borrow();
+        let (_, backend) = input.as_ref().ok_or(InputError::Unavailable)?;
+        Ok(backend.host_clipboard_text().map(str::to_owned))
+    }
+
+    pub fn host_clear_clipboard(&self) -> Result<(), InputError> {
+        let mut input = self.input.borrow_mut();
+        let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
+        backend.host_clear_clipboard();
+        Ok(())
     }
 
     pub fn remove_input(&self) -> bool {

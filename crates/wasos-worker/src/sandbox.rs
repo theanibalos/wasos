@@ -1,4 +1,5 @@
 pub const CPU_LIMIT_SECS: u64 = 2;
+pub const ABI_CPU_LIMIT_SECS: u64 = 60;
 pub const AS_LIMIT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -142,8 +143,10 @@ mod linux {
         }
     }
 
-    pub fn apply_sandbox() -> io::Result<()> {
-        set_limit(libc::RLIMIT_CPU, CPU_LIMIT_SECS)?;
+    pub fn apply_sandbox_with_cpu(cpu_limit_secs: Option<u64>) -> io::Result<()> {
+        if let Some(secs) = cpu_limit_secs {
+            set_limit(libc::RLIMIT_CPU, secs)?;
+        }
         set_limit(libc::RLIMIT_AS, AS_LIMIT_BYTES)?;
         set_limit(libc::RLIMIT_FSIZE, FSIZE_LIMIT_BYTES)?;
         set_limit(libc::RLIMIT_CORE, CORE_LIMIT_BYTES)?;
@@ -154,15 +157,24 @@ mod linux {
         check(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) })?;
         install_seccomp()
     }
+
+    pub fn apply_sandbox() -> io::Result<()> {
+        apply_sandbox_with_cpu(Some(CPU_LIMIT_SECS))
+    }
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use linux::apply_sandbox;
+pub use linux::{apply_sandbox, apply_sandbox_with_cpu};
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-pub fn apply_sandbox() -> std::io::Result<()> {
+pub fn apply_sandbox_with_cpu(_cpu_limit_secs: Option<u64>) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "sandbox solo disponible en Linux x86_64",
     ))
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub fn apply_sandbox() -> std::io::Result<()> {
+    apply_sandbox_with_cpu(Some(CPU_LIMIT_SECS))
 }

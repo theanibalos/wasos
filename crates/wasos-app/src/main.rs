@@ -7,6 +7,9 @@ fn main() -> ExitCode {
         if arg == "--worker-child" && args.next().is_none() {
             return wasos_app::run_child();
         }
+        if arg == "--abi-child" && args.next().is_none() {
+            return wasos_app::run_abi_child();
+        }
         if arg == "--desktop" {
             let path = args.next().map(PathBuf::from);
             if args.next().is_none() {
@@ -29,7 +32,7 @@ fn main() -> ExitCode {
                     };
                     if args.next().is_some() {
                         eprintln!(
-                            "uso: wasos-app [--worker-child | --desktop [url|app.wasm] | --serve <dir> [--port 8443]]"
+                            "uso: wasos-app [--worker-child | --abi-child | --desktop [url|app.wasm] | --serve <dir> [--port 8443]]"
                         );
                         return ExitCode::from(2);
                     }
@@ -37,7 +40,7 @@ fn main() -> ExitCode {
                 }
                 Some(_) => {
                     eprintln!(
-                        "uso: wasos-app [--worker-child | --desktop [url|app.wasm] | --serve <dir> [--port 8443]]"
+                        "uso: wasos-app [--worker-child | --abi-child | --desktop [url|app.wasm] | --serve <dir> [--port 8443]]"
                     );
                     return ExitCode::from(2);
                 }
@@ -45,7 +48,7 @@ fn main() -> ExitCode {
             return wasos_app::run_serve(&dir, port);
         }
         eprintln!(
-            "uso: wasos-app [--worker-child | --desktop [url|app.wasm] | --serve <dir> [--port 8443]]"
+            "uso: wasos-app [--worker-child | --abi-child | --desktop [url|app.wasm] | --serve <dir> [--port 8443]]"
         );
         return ExitCode::from(2);
     }

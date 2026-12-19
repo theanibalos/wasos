@@ -1,9 +1,12 @@
 use super::Host;
 use super::blocks::HostResourceBridge;
+use super::fs::HostFsBridge;
+use super::input::HostClipboardBridge;
 use super::net::{HostFetchBridge, HostWsBridge};
 use wasos_protocol::{
-    AbiError, AbiEvent, AbiFrameReport, AbiInstanceId, AudioBridge, BlockError, DuplicateProvider,
-    FetchBridge, GpuBridge, Provider, ResourceBridge, SessionId, SurfaceError, SurfaceId, WsBridge,
+    AbiError, AbiEvent, AbiFrameReport, AbiInstanceId, AudioBridge, BlockError, ClipboardBridge,
+    DuplicateProvider, FetchBridge, FsBridge, GpuBridge, Provider, ResourceBridge, SessionId,
+    SurfaceError, SurfaceId, WsBridge,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +28,8 @@ pub(crate) trait AbiBackend {
         audio: Option<&mut dyn AudioBridge>,
         fetch: Option<&mut dyn FetchBridge>,
         ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
     ) -> Result<AbiInstanceId, AbiError>;
     #[allow(clippy::too_many_arguments)]
     fn step_frame(
@@ -39,6 +44,8 @@ pub(crate) trait AbiBackend {
         audio: Option<&mut dyn AudioBridge>,
         fetch: Option<&mut dyn FetchBridge>,
         ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
     ) -> Result<AbiFrameReport, AbiError>;
     #[allow(clippy::too_many_arguments)]
     fn destroy(
@@ -50,9 +57,13 @@ pub(crate) trait AbiBackend {
         audio: Option<&mut dyn AudioBridge>,
         fetch: Option<&mut dyn FetchBridge>,
         ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
     ) -> Result<(), AbiError>;
     fn active_instances(&self) -> usize;
     fn session_instances(&self, owner: SessionId) -> usize;
+    fn child_pid(&self, _caller: SessionId, _id: AbiInstanceId) -> Option<u32> {
+        None
+    }
     fn close_session(&mut self, session: SessionId);
     fn clear_all(&mut self);
 }
@@ -85,6 +96,16 @@ impl Host {
         let abi = self.abi.borrow();
         let (_, backend) = abi.as_ref().ok_or(AbiError::Unavailable)?;
         Ok(backend.session_instances(session))
+    }
+
+    pub fn abi_child_pid(
+        &self,
+        caller: SessionId,
+        id: AbiInstanceId,
+    ) -> Result<Option<u32>, AbiError> {
+        let abi = self.abi.borrow();
+        let (_, backend) = abi.as_ref().ok_or(AbiError::Unavailable)?;
+        Ok(backend.child_pid(caller, id))
     }
 
     pub fn spawn_abi_app(
@@ -128,11 +149,25 @@ impl Host {
         });
         let fetch_bridge = fetch_holder.as_mut().map(|f| f as &mut dyn FetchBridge);
         let mut ws_holder = (has_nav && has_net).then(|| HostWsBridge {
-            binding: nav_binding,
+            binding: nav_binding.clone(),
             default_transport: default_ws_transport,
             net: &self.net,
         });
         let ws_bridge = ws_holder.as_mut().map(|w| w as &mut dyn WsBridge);
+        let mut fs = self.fs.borrow_mut();
+        let mut fs_holder = fs.as_mut().map(|(_, b)| HostFsBridge {
+            binding: nav_binding,
+            fs: b.as_mut(),
+            picker: &self.fs_picker,
+        });
+        let fs_bridge = fs_holder.as_mut().map(|f| f as &mut dyn FsBridge);
+        let mut input = self.input.borrow_mut();
+        let mut clipboard_holder = input
+            .as_mut()
+            .map(|(_, b)| HostClipboardBridge { input: b.as_mut() });
+        let clipboard_bridge = clipboard_holder
+            .as_mut()
+            .map(|c| c as &mut dyn ClipboardBridge);
         backend.spawn(
             owner,
             bytes,
@@ -143,6 +178,8 @@ impl Host {
             audio_bridge,
             fetch_bridge,
             ws_bridge,
+            fs_bridge,
+            clipboard_bridge,
         )
     }
 
@@ -182,11 +219,25 @@ impl Host {
         });
         let fetch_bridge = fetch_holder.as_mut().map(|f| f as &mut dyn FetchBridge);
         let mut ws_holder = (has_nav && has_net).then(|| HostWsBridge {
-            binding: nav_binding,
+            binding: nav_binding.clone(),
             default_transport: default_ws_transport,
             net: &self.net,
         });
         let ws_bridge = ws_holder.as_mut().map(|w| w as &mut dyn WsBridge);
+        let mut fs = self.fs.borrow_mut();
+        let mut fs_holder = fs.as_mut().map(|(_, b)| HostFsBridge {
+            binding: nav_binding,
+            fs: b.as_mut(),
+            picker: &self.fs_picker,
+        });
+        let fs_bridge = fs_holder.as_mut().map(|f| f as &mut dyn FsBridge);
+        let mut input = self.input.borrow_mut();
+        let mut clipboard_holder = input
+            .as_mut()
+            .map(|(_, b)| HostClipboardBridge { input: b.as_mut() });
+        let clipboard_bridge = clipboard_holder
+            .as_mut()
+            .map(|c| c as &mut dyn ClipboardBridge);
         backend.step_frame(
             caller,
             id,
@@ -198,6 +249,8 @@ impl Host {
             audio_bridge,
             fetch_bridge,
             ws_bridge,
+            fs_bridge,
+            clipboard_bridge,
         )
     }
 
@@ -227,6 +280,13 @@ impl Host {
             net: &self.net,
         });
         let ws_bridge = ws_holder.as_mut().map(|w| w as &mut dyn WsBridge);
+        let mut fs = self.fs.borrow_mut();
+        let mut fs_holder = fs.as_mut().map(|(_, b)| HostFsBridge {
+            binding: Err(BlockError::Unavailable),
+            fs: b.as_mut(),
+            picker: &self.fs_picker,
+        });
+        let fs_bridge = fs_holder.as_mut().map(|f| f as &mut dyn FsBridge);
         backend.destroy(
             caller,
             id,
@@ -235,6 +295,7 @@ impl Host {
             audio_bridge,
             fetch_bridge,
             ws_bridge,
+            fs_bridge,
         )
     }
 
@@ -299,11 +360,25 @@ impl Host {
             });
             let fetch_bridge = fetch_holder.as_mut().map(|f| f as &mut dyn FetchBridge);
             let mut ws_holder = (has_nav && has_net).then(|| HostWsBridge {
-                binding: nav_binding,
+                binding: nav_binding.clone(),
                 default_transport: default_ws_transport,
                 net: &self.net,
             });
             let ws_bridge = ws_holder.as_mut().map(|w| w as &mut dyn WsBridge);
+            let mut fs = self.fs.borrow_mut();
+            let mut fs_holder = fs.as_mut().map(|(_, b)| HostFsBridge {
+                binding: nav_binding,
+                fs: b.as_mut(),
+                picker: &self.fs_picker,
+            });
+            let fs_bridge = fs_holder.as_mut().map(|f| f as &mut dyn FsBridge);
+            let mut input = self.input.borrow_mut();
+            let mut clipboard_holder = input
+                .as_mut()
+                .map(|(_, b)| HostClipboardBridge { input: b.as_mut() });
+            let clipboard_bridge = clipboard_holder
+                .as_mut()
+                .map(|c| c as &mut dyn ClipboardBridge);
             backend.step_frame(
                 session,
                 instance,
@@ -315,6 +390,8 @@ impl Host {
                 audio_bridge,
                 fetch_bridge,
                 ws_bridge,
+                fs_bridge,
+                clipboard_bridge,
             )?
         };
 

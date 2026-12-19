@@ -1,5 +1,5 @@
 use crate::blocks::{BlockError, ByteRange, ReadPoll, ReadRequestId, ResourceId};
-use crate::input::{InputEvent, KeyAction, PointerAction};
+use crate::input::{ImeEvent, InputEvent, KeyAction, PointerAction};
 use crate::kernel::SessionId;
 use crate::nav::{AppRoute, NavMode};
 use crate::net::NetUrl;
@@ -28,6 +28,8 @@ pub enum AbiEventKind {
     Text = 6,
     Wheel = 7,
     Resize = 8,
+    ImePreedit = 9,
+    ImeCancel = 10,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +63,8 @@ impl AbiEvent {
             6 => AbiEventKind::Text,
             7 => AbiEventKind::Wheel,
             8 => AbiEventKind::Resize,
+            9 => AbiEventKind::ImePreedit,
+            10 => AbiEventKind::ImeCancel,
             _ => return Err(AbiError::InvalidEvent),
         };
         let a = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
@@ -99,6 +103,42 @@ impl AbiEvent {
                     c: ch as u32,
                 })
                 .collect(),
+            InputEvent::Ime(ImeEvent::Preedit { text, cursor_bytes }) => {
+                if text.is_empty() {
+                    vec![Self {
+                        kind: AbiEventKind::ImePreedit,
+                        a: 0,
+                        b: 0,
+                        c: 0,
+                    }]
+                } else {
+                    let cursor = *cursor_bytes as u32;
+                    text.chars()
+                        .enumerate()
+                        .map(|(idx, ch)| Self {
+                            kind: AbiEventKind::ImePreedit,
+                            a: cursor,
+                            b: idx as u32,
+                            c: ch as u32,
+                        })
+                        .collect()
+                }
+            }
+            InputEvent::Ime(ImeEvent::Commit(text)) => text
+                .chars()
+                .map(|ch| Self {
+                    kind: AbiEventKind::Text,
+                    a: 0,
+                    b: 0,
+                    c: ch as u32,
+                })
+                .collect(),
+            InputEvent::Ime(ImeEvent::Cancel) => vec![Self {
+                kind: AbiEventKind::ImeCancel,
+                a: 0,
+                b: 0,
+                c: 0,
+            }],
             InputEvent::Wheel { dy } => vec![Self {
                 kind: AbiEventKind::Wheel,
                 a: *dy as u32,

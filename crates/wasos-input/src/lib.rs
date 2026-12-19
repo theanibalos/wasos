@@ -1,13 +1,18 @@
 //! Enrutamiento acotado de eventos de entrada por foco de WasOS.
 
 use std::collections::{BTreeMap, VecDeque};
-use wasos_protocol::{FocusTarget, InputError, InputEvent, InputLimits, Provider, SessionId};
+use wasos_protocol::{
+    ClipboardLimits, FocusTarget, InputError, InputEvent, InputLimits, Provider, SessionId,
+    validate_clipboard_text,
+};
 
 pub const INPUT_PROVIDER_ID: u64 = 8;
 
 /// Enrutador de eventos de teclado, puntero y texto ligado exclusivamente al foco activo.
 pub struct InputRouter {
     limits: InputLimits,
+    clipboard_limits: ClipboardLimits,
+    clipboard: Option<String>,
     focus: FocusTarget,
     queues: BTreeMap<u64, VecDeque<InputEvent>>,
     total_queued: usize,
@@ -33,6 +38,8 @@ impl InputRouter {
     pub fn new() -> Self {
         Self {
             limits: InputLimits::default(),
+            clipboard_limits: ClipboardLimits::default(),
+            clipboard: None,
             focus: FocusTarget::None,
             queues: BTreeMap::new(),
             total_queued: 0,
@@ -47,10 +54,57 @@ impl InputRouter {
         )?;
         Ok(Self {
             limits: validated,
+            clipboard_limits: ClipboardLimits::default(),
+            clipboard: None,
             focus: FocusTarget::None,
             queues: BTreeMap::new(),
             total_queued: 0,
         })
+    }
+
+    pub fn set_clipboard_limits(&mut self, limits: ClipboardLimits) -> Result<(), InputError> {
+        self.clipboard_limits = ClipboardLimits::new(limits.max_bytes)?;
+        if let Some(ref text) = self.clipboard
+            && text.len() > self.clipboard_limits.max_bytes
+        {
+            self.clipboard = None;
+        }
+        Ok(())
+    }
+
+    pub fn read_clipboard(&self, caller: SessionId) -> Result<String, InputError> {
+        match self.focus {
+            FocusTarget::HostDialog => Err(InputError::HostDialogActive),
+            FocusTarget::Session(sid) if sid == caller => {
+                Ok(self.clipboard.clone().unwrap_or_default())
+            }
+            FocusTarget::None | FocusTarget::Session(_) => Err(InputError::NotFocused),
+        }
+    }
+
+    pub fn write_clipboard(&mut self, caller: SessionId, text: &str) -> Result<(), InputError> {
+        match self.focus {
+            FocusTarget::HostDialog => return Err(InputError::HostDialogActive),
+            FocusTarget::Session(sid) if sid == caller => {}
+            FocusTarget::None | FocusTarget::Session(_) => return Err(InputError::NotFocused),
+        }
+        validate_clipboard_text(text, self.clipboard_limits.max_bytes)?;
+        self.clipboard = Some(text.to_owned());
+        Ok(())
+    }
+
+    pub fn host_set_clipboard(&mut self, text: &str) -> Result<(), InputError> {
+        validate_clipboard_text(text, self.clipboard_limits.max_bytes)?;
+        self.clipboard = Some(text.to_owned());
+        Ok(())
+    }
+
+    pub fn host_clipboard_text(&self) -> Option<&str> {
+        self.clipboard.as_deref()
+    }
+
+    pub fn host_clear_clipboard(&mut self) {
+        self.clipboard = None;
     }
 
     pub fn limits(&self) -> InputLimits {
@@ -110,6 +164,7 @@ impl InputRouter {
     pub fn clear_all(&mut self) {
         self.queues.clear();
         self.total_queued = 0;
+        self.clipboard = None;
         self.focus = FocusTarget::None;
     }
 

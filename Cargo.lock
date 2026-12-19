@@ -2027,6 +2027,7 @@ dependencies = [
  "wasos-net",
  "wasos-protocol",
  "wasos-shell",
+ "wasos-storage",
  "wasos-surface",
  "wasos-worker",
  "wat",
@@ -2134,6 +2135,13 @@ version = "0.1.0"
 
 [[package]]
 name = "wasos-shell"
+version = "0.1.0"
+dependencies = [
+ "wasos-protocol",
+]
+
+[[package]]
+name = "wasos-storage"
 version = "0.1.0"
 dependencies = [
  "wasos-protocol",

@@ -12,6 +12,7 @@ mod input;
 mod nav;
 mod net;
 mod shell;
+mod storage;
 mod surface;
 mod worker;
 
@@ -34,6 +35,7 @@ pub use input::InputStats;
 pub use nav::NavStats;
 pub use net::NetStats;
 pub use shell::ChromeSnapshot;
+pub use storage::StorageStats;
 pub use surface::SurfaceStats;
 pub use worker::Job;
 
@@ -64,6 +66,8 @@ pub(crate) use net::NetBackend;
 #[allow(unused_imports)]
 pub(crate) use shell::ShellBackend;
 #[allow(unused_imports)]
+pub(crate) use storage::StorageBackend;
+#[allow(unused_imports)]
 pub(crate) use surface::SurfaceBackend;
 
 pub(super) type Outcome = Result<i32, WorkerError>;
@@ -78,6 +82,7 @@ pub struct Host {
     surface: RefCell<Option<(u64, Box<dyn SurfaceBackend>)>>,
     input: RefCell<Option<(u64, Box<dyn InputBackend>)>>,
     fs: RefCell<Option<(u64, Box<dyn FsBackend>)>>,
+    fs_picker: RefCell<fs::FsPickerState>,
     net: RefCell<Option<(u64, Box<dyn NetBackend>)>>,
     https: RefCell<Option<(u64, Box<dyn HttpsBackend>)>>,
     nav: RefCell<Option<(u64, Box<dyn NavBackend>)>>,
@@ -87,6 +92,7 @@ pub struct Host {
     display: RefCell<Option<(u64, Box<dyn DisplayBackend>)>>,
     gpu: RefCell<Option<(u64, Box<dyn GpuBackend>)>>,
     audio: RefCell<Option<(u64, Box<dyn AudioBackend>)>>,
+    storage: RefCell<Option<(u64, Box<dyn StorageBackend>)>>,
     sessions: RefCell<BTreeMap<u64, Active>>,
 }
 
@@ -165,6 +171,11 @@ impl Host {
         {
             backend.clear_all();
         }
+        if let Ok(mut storage) = self.storage.try_borrow_mut()
+            && let Some((_, backend)) = storage.as_mut()
+        {
+            backend.clear_runtime();
+        }
         if let Ok(mut gpu) = self.gpu.try_borrow_mut()
             && let Some((_, backend)) = gpu.as_mut()
         {
@@ -179,6 +190,9 @@ impl Host {
             && let Some((_, backend)) = input.as_mut()
         {
             backend.clear_all();
+        }
+        if let Ok(mut fs_picker) = self.fs_picker.try_borrow_mut() {
+            fs_picker.clear_all();
         }
         if let Ok(mut fs) = self.fs.try_borrow_mut()
             && let Some((_, backend)) = fs.as_mut()
@@ -237,6 +251,9 @@ impl Host {
         }
         if let Some((_, backend)) = self.net.borrow_mut().as_mut() {
             backend.close_session(sid);
+        }
+        if let Ok(mut fs_picker) = self.fs_picker.try_borrow_mut() {
+            fs_picker.close_session(sid);
         }
         if let Some((_, backend)) = self.fs.borrow_mut().as_mut() {
             backend.close_session(sid);

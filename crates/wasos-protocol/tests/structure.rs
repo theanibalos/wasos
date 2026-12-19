@@ -5,7 +5,7 @@ use std::path::Path;
 
 const EXPECTED_MODULES: &[&str] = &[
     "kernel", "worker", "shell", "data", "surface", "input", "fs", "net", "https", "nav", "cache",
-    "blocks", "abi", "audio", "display", "gpu", "manifest", "ws",
+    "blocks", "abi", "audio", "display", "gpu", "manifest", "storage", "ws",
 ];
 
 #[test]
@@ -127,6 +127,18 @@ fn protocol_domain_modules_reexport_api() {
         TypeId::of::<wasos_protocol::audio::AudioStats>(),
         TypeId::of::<wasos_protocol::AudioStats>()
     );
+    assert_eq!(
+        TypeId::of::<wasos_protocol::storage::StorageLimits>(),
+        TypeId::of::<wasos_protocol::StorageLimits>()
+    );
+    assert_eq!(
+        TypeId::of::<wasos_protocol::storage::StorageKey>(),
+        TypeId::of::<wasos_protocol::StorageKey>()
+    );
+    assert_eq!(
+        TypeId::of::<wasos_protocol::storage::StorageStats>(),
+        TypeId::of::<wasos_protocol::StorageStats>()
+    );
 
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for module in EXPECTED_MODULES {
@@ -174,6 +186,7 @@ fn protocol_zero_dependencies_and_no_service_coupling() {
         "wasos_display",
         "wasos_gpu",
         "wasos_audio",
+        "wasos_storage",
         "wasos_app",
     ];
 

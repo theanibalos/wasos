@@ -6,13 +6,19 @@ use store::limited_store;
 mod execution;
 pub use execution::Worker;
 mod sandbox;
-pub use sandbox::{AS_LIMIT_BYTES, CPU_LIMIT_SECS, apply_sandbox};
+pub use sandbox::{
+    ABI_CPU_LIMIT_SECS, AS_LIMIT_BYTES, CPU_LIMIT_SECS, apply_sandbox, apply_sandbox_with_cpu,
+};
 mod child;
 pub use child::{ChildRunner, ProcessWorker, run_child_stdio};
 mod profile;
 pub use profile::ValidatedModule;
 mod abi;
 pub use abi::{ABI_PROVIDER_ID, AbiManager, ValidatedAbiModule};
+mod abi_child;
+pub use abi_child::{
+    ABI_PROCESS_PROVIDER_ID, MAX_ABI_IPC_BYTES, ProcessAbiManager, run_abi_child_stdio,
+};
 use std::io::{self, Read};
 
 pub(crate) const MAX_BYTES: usize = 1024 * 1024;

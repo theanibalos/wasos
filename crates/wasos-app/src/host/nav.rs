@@ -96,6 +96,7 @@ impl Host {
         self.invalidate_blocks_generation(session, entry.generation);
         self.invalidate_fetch_generation(session, entry.generation);
         self.invalidate_ws_generation(session, entry.generation);
+        self.invalidate_fs_generation(session, entry.generation);
         Ok(entry)
     }
 
@@ -120,6 +121,7 @@ impl Host {
         self.invalidate_blocks_generation(session, entry.generation);
         self.invalidate_fetch_generation(session, entry.generation);
         self.invalidate_ws_generation(session, entry.generation);
+        self.invalidate_fs_generation(session, entry.generation);
         Ok(entry)
     }
 
@@ -133,6 +135,7 @@ impl Host {
             self.invalidate_blocks_generation(session, e.generation);
             self.invalidate_fetch_generation(session, e.generation);
             self.invalidate_ws_generation(session, e.generation);
+            self.invalidate_fs_generation(session, e.generation);
         }
         Ok(entry)
     }
@@ -147,6 +150,7 @@ impl Host {
             self.invalidate_blocks_generation(session, e.generation);
             self.invalidate_fetch_generation(session, e.generation);
             self.invalidate_ws_generation(session, e.generation);
+            self.invalidate_fs_generation(session, e.generation);
         }
         Ok(entry)
     }

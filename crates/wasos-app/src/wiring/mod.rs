@@ -47,6 +47,9 @@ mod gpu;
 #[cfg(feature = "audio")]
 mod audio;
 
+#[cfg(feature = "storage")]
+mod storage;
+
 #[cfg(all(
     feature = "display",
     feature = "shell",
@@ -98,6 +101,8 @@ pub fn boot() -> Result<Host, DuplicateProvider> {
     host.install_gpu()?;
     #[cfg(feature = "audio")]
     host.install_audio()?;
+    #[cfg(feature = "storage")]
+    host.install_storage()?;
     Ok(host)
 }
 
@@ -148,6 +153,13 @@ fn register(_kernel: &mut Kernel) -> Result<(), DuplicateProvider> {
 pub fn run_child() -> std::process::ExitCode {
     #[cfg(any(feature = "worker-local", feature = "worker-process"))]
     return worker::run_child_stdio();
+    #[allow(unreachable_code)]
+    std::process::ExitCode::FAILURE
+}
+
+pub fn run_abi_child() -> std::process::ExitCode {
+    #[cfg(feature = "abi")]
+    return abi::run_abi_child_stdio();
     #[allow(unreachable_code)]
     std::process::ExitCode::FAILURE
 }

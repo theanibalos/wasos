@@ -196,7 +196,7 @@ fn abi_types() {
 
 #[test]
 fn malformed_abi() {
-    for raw_kind in [0u32, 9u32, u32::MAX] {
+    for raw_kind in [0u32, 11u32, u32::MAX] {
         let mut bytes = [0u8; ABI_EVENT_BYTES];
         bytes[..4].copy_from_slice(&raw_kind.to_le_bytes());
         assert_eq!(AbiEvent::decode(&bytes), Err(AbiError::InvalidEvent));
@@ -309,7 +309,7 @@ fn malformed_wheel_event() {
         );
     }
     let mut bytes = [0u8; ABI_EVENT_BYTES];
-    bytes[..4].copy_from_slice(&9u32.to_le_bytes());
+    bytes[..4].copy_from_slice(&11u32.to_le_bytes());
     assert_eq!(AbiEvent::decode(&bytes), Err(AbiError::InvalidEvent));
 }
 
