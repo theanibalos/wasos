@@ -1,8 +1,9 @@
 use super::Host;
 use std::net::SocketAddr;
 use wasos_protocol::{
-    AbiInstanceId, AbiNavRequest, AppRoute, ContentHash, LoadError, LoadSource, LoadedWasmApp,
-    NavDecision, NavMode, NetUrl, SessionId, VerifiedOrigin, sha256,
+    AbiInstanceId, AbiNavRequest, AppRoute, BlockError, ContentHash, HttpsError, LoadError,
+    LoadSource, LoadedWasmApp, MAX_MANIFEST_BYTES, ManifestError, NavDecision, NavGeneration,
+    NavMode, NetUrl, ResourceId, SessionId, VerifiedOrigin, sha256,
 };
 
 impl Host {
@@ -108,6 +109,129 @@ impl Host {
             instance,
             bytes_len,
         })
+    }
+
+    /// Deriva la URL lateral opcional `<origen><ruta>.wasman` sin query ni fragmento.
+    pub fn manifest_url_for_app(app_url: &NetUrl) -> Result<NetUrl, LoadError> {
+        let origin = Self::origin_for_url(app_url)?;
+        let path = app_url
+            .path_and_query()
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("/");
+        let raw = format!("{}{path}.wasman", origin.as_str());
+        NetUrl::parse_https_or_loopback_http(&raw).map_err(|_| LoadError::InvalidUrl)
+    }
+
+    /// Descarga el manifiesto lateral opcional (`<ruta>.wasman`) de la app actual y
+    /// monta sus recursos verificados de forma atómica para `(origin, generation)`.
+    /// Si el servidor responde `404`, la app no declara manifiesto y devuelve `Ok(Vec::new())`.
+    pub fn auto_mount_manifest(
+        &self,
+        session: SessionId,
+        addr: SocketAddr,
+        app_url: &NetUrl,
+        generation: NavGeneration,
+    ) -> Result<Vec<ResourceId>, BlockError> {
+        if self.blocks.borrow().is_none()
+            || self.https.borrow().is_none()
+            || self.nav.borrow().is_none()
+        {
+            return Err(BlockError::Unavailable);
+        }
+        if !self.sessions.borrow().contains_key(&session.0) {
+            return Err(BlockError::Unavailable);
+        }
+        let expected_origin = Self::origin_for_url(app_url).map_err(|_| BlockError::WrongOwner)?;
+        self.verify_nav_binding(session, &expected_origin, generation)?;
+        let manifest_url =
+            Self::manifest_url_for_app(app_url).map_err(|_| BlockError::InvalidRange)?;
+        let body = match self.https_download(session, addr, &manifest_url) {
+            Ok(dl) => dl.body,
+            Err(HttpsError::HttpStatus(404)) => return Ok(Vec::new()),
+            Err(HttpsError::Unavailable) => return Err(BlockError::Unavailable),
+            Err(HttpsError::TooLarge) => return Err(BlockError::QuotaExceeded),
+            Err(_) => return Err(BlockError::TransportFailed),
+        };
+        if body.len() > MAX_MANIFEST_BYTES {
+            return Err(BlockError::QuotaExceeded);
+        }
+        self.mount_manifest_bytes(session, generation, addr, Some(&body))
+    }
+
+    /// Analiza y monta de forma atómica los recursos declarados en un manifiesto
+    /// vinculado a la navegación vigente `(origin, generation)`. Si falta el
+    /// manifiesto (`None`), devuelve `Ok(Vec::new())`. Si cualquier índice falla
+    /// al descargarse, no coincide con la raíz/URL/tamaño o la navegación cambia,
+    /// revoca todos los recursos montados en esta llamada antes de devolver error.
+    pub fn mount_manifest_bytes(
+        &self,
+        session: SessionId,
+        generation: NavGeneration,
+        addr: SocketAddr,
+        bytes: Option<&[u8]>,
+    ) -> Result<Vec<ResourceId>, BlockError> {
+        let Some(bytes) = bytes else {
+            return Ok(Vec::new());
+        };
+        if self.blocks.borrow().is_none()
+            || self.https.borrow().is_none()
+            || self.nav.borrow().is_none()
+        {
+            return Err(BlockError::Unavailable);
+        }
+        if !self.sessions.borrow().contains_key(&session.0) {
+            return Err(BlockError::Unavailable);
+        }
+        let Some(manifest) = self
+            .bind_manifest(session, generation, Some(bytes))
+            .map_err(|err| match err {
+                ManifestError::StaleNavigation => BlockError::StaleGeneration,
+                ManifestError::WrongOrigin => BlockError::WrongOwner,
+                ManifestError::LimitExceeded => BlockError::QuotaExceeded,
+                ManifestError::InvalidFormat | ManifestError::InvalidUrl => {
+                    BlockError::HashMismatch
+                }
+            })?
+        else {
+            return Ok(Vec::new());
+        };
+
+        let mut mounted = Vec::with_capacity(manifest.resources().len());
+        for res in manifest.resources() {
+            let result = (|| {
+                self.verify_nav_binding(session, manifest.origin(), manifest.generation())?;
+                let index = self
+                    .https_download(session, addr, &res.index_url)
+                    .map_err(|err| match err {
+                        HttpsError::Unavailable => BlockError::Unavailable,
+                        HttpsError::TooLarge => BlockError::QuotaExceeded,
+                        HttpsError::HttpStatus(404) => BlockError::NotFound,
+                        _ => BlockError::TransportFailed,
+                    })?;
+                self.verify_nav_binding(session, manifest.origin(), manifest.generation())?;
+                self.register_verified_resource(
+                    session,
+                    manifest.origin(),
+                    manifest.generation(),
+                    res.url.clone(),
+                    addr,
+                    res.root_blake3,
+                    res.size,
+                    &index.body,
+                )
+            })();
+            match result {
+                Ok(id) => mounted.push(id),
+                Err(err) => {
+                    for id in mounted {
+                        let _ = self.revoke_verified_resource(session, id);
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Ok(mounted)
     }
 
     pub fn evaluate_nav_request(

@@ -63,14 +63,14 @@
 
 - `crates/wasos-app/src/lib.rs` (16 líneas): fachada pública y re-exportaciones.
 - `crates/wasos-app/src/wiring/`: `abi.rs` (86), `audio.rs` (135), `blocks.rs` (291), `cache.rs` (117), `data.rs` (123), `display.rs` (25), `fs.rs` (84), `gpu.rs` (284), `https.rs` (75), `input.rs` (82), `mod.rs` (188), `nav.rs` (97), `net.rs` (73), `shell.rs` (79), `surface.rs` (133), `worker.rs` (39)
-- `crates/wasos-app/src/desktop.rs` (717 líneas)
+- `crates/wasos-app/src/desktop.rs` (733 líneas)
 - `crates/wasos-app/src/serve.rs` (33 líneas)
 - `crates/wasos-app/src/main.rs` (67 líneas)
 - `crates/wasos-app/src/host/`:
   - `abi.rs` (293 líneas): trait `AbiBackend`; pub fn `abi_stats`, `abi_session_instances`, `spawn_abi_app`, `step_abi_app`, `destroy_abi_app`, `step_interactive_session` (+2)
   - `audio.rs` (126 líneas): trait `AudioBackend`; pub fn `has_audio_backend`, `audio_stats`, `audio_drain_stream`, `audio_drain_all`, `set_audio_session_muted`, `toggle_audio_session_muted` (+6)
   - `blocks.rs` (559 líneas): trait `BlocksBackend`; pub fn `blocks_stats`, `blocks_session_bytes`, `read_block`, `set_blocks_async_limits`, `set_blocks_compression_limits`, `blocks_compression_limits` (+25)
-  - `browser.rs` (166 líneas): pub fn `navigate_and_load_wasm`, `load_wasm_without_nav`, `evaluate_nav_request`
+  - `browser.rs` (290 líneas): pub fn `navigate_and_load_wasm`, `load_wasm_without_nav`, `manifest_url_for_app`, `auto_mount_manifest`, `mount_manifest_bytes`, `evaluate_nav_request`
   - `cache.rs` (176 líneas): trait `CacheBackend`; pub fn `cache_stats`, `cache_begin_stage`, `cache_write_stage`, `cache_commit_stage`, `cache_put_verified`, `cache_get` (+4)
   - `data.rs` (172 líneas): trait `DataBackend`; pub fn `data_plane_stats`, `session_buffer_bytes`, `allocate_buffer`, `write_buffer`, `read_buffer`, `seal_buffer` (+5)
   - `display.rs` (46 líneas): trait `DisplayBackend`; pub fn `display_stats`, `remove_display`

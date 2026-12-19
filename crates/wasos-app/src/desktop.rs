@@ -92,6 +92,15 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
                 if let Some(prev) = tab.instance.replace(inst) {
                     let _ = host.destroy_abi_app(tab.session, prev);
                 }
+                let local_origin = file_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|n| VerifiedOrigin::local(n).ok())
+                    .unwrap_or_else(|| VerifiedOrigin::local("app.wasm").unwrap());
+                if let Ok(route) = AppRoute::parse("/local.wasm") {
+                    let _ = host.host_navigate(tab.session, local_origin.clone(), route);
+                }
+                tab.origin = local_origin;
                 tab.label = "Local".to_owned();
                 tab.url = raw_path.to_owned();
                 tab.badge = format!("LOCAL {}", short_hash(&local_hash));
@@ -167,6 +176,13 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
                 tab.alert = None;
                 tab.pending_resize = Some(content_size);
                 url_hashes.insert(tab.url.clone(), loaded.hash);
+                if host.has_blocks_backend()
+                    && let Ok(Some(entry)) = host.nav_current(tab.session)
+                    && let Err(err) =
+                        host.auto_mount_manifest(tab.session, addr, &loaded.url, entry.generation)
+                {
+                    tab.alert = Some(format!("MANIFIESTO BLOQUEADO: {err:?}"));
+                }
             }
             Err(err) => {
                 tab.alert = Some(format!("SIN CONEXION / BLOQUEADO: {err:?}"));
