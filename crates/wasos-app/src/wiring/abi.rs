@@ -36,9 +36,12 @@ impl crate::AbiBackend for AbiAdapter {
         gpu: Option<&mut dyn wasos_protocol::GpuBridge>,
         resources: Option<&mut dyn wasos_protocol::ResourceBridge>,
         audio: Option<&mut dyn wasos_protocol::AudioBridge>,
+        fetch: Option<&mut dyn wasos_protocol::FetchBridge>,
+        ws: Option<&mut dyn wasos_protocol::WsBridge>,
     ) -> Result<wasos_protocol::AbiInstanceId, wasos_protocol::AbiError> {
-        self.inner
-            .spawn_with_all_bridges(owner, bytes, width, height, gpu, resources, audio)
+        self.inner.spawn_with_ws_bridge(
+            owner, bytes, width, height, gpu, resources, audio, fetch, ws,
+        )
     }
 
     fn step_frame(
@@ -51,9 +54,12 @@ impl crate::AbiBackend for AbiAdapter {
         gpu: Option<&mut dyn wasos_protocol::GpuBridge>,
         resources: Option<&mut dyn wasos_protocol::ResourceBridge>,
         audio: Option<&mut dyn wasos_protocol::AudioBridge>,
+        fetch: Option<&mut dyn wasos_protocol::FetchBridge>,
+        ws: Option<&mut dyn wasos_protocol::WsBridge>,
     ) -> Result<wasos_protocol::AbiFrameReport, wasos_protocol::AbiError> {
-        self.inner
-            .step_frame_with_all_bridges(caller, id, dt_ms, now_ms, events, gpu, resources, audio)
+        self.inner.step_frame_with_ws_bridge(
+            caller, id, dt_ms, now_ms, events, gpu, resources, audio, fetch, ws,
+        )
     }
 
     fn destroy(
@@ -63,9 +69,11 @@ impl crate::AbiBackend for AbiAdapter {
         gpu: Option<&mut dyn wasos_protocol::GpuBridge>,
         resources: Option<&mut dyn wasos_protocol::ResourceBridge>,
         audio: Option<&mut dyn wasos_protocol::AudioBridge>,
+        fetch: Option<&mut dyn wasos_protocol::FetchBridge>,
+        ws: Option<&mut dyn wasos_protocol::WsBridge>,
     ) -> Result<(), wasos_protocol::AbiError> {
         self.inner
-            .destroy_with_all_bridges(caller, id, gpu, resources, audio)
+            .destroy_with_ws_bridge(caller, id, gpu, resources, audio, fetch, ws)
     }
 
     fn active_instances(&self) -> usize {

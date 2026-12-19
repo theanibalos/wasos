@@ -57,6 +57,14 @@ impl crate::HttpsBackend for HttpsAdapter {
         Ok(std::sync::Arc::new(transport))
     }
 
+    fn fetch_transport(&self) -> std::sync::Arc<dyn wasos_protocol::FetchTransport> {
+        std::sync::Arc::new(self.inner.fetch_transport())
+    }
+
+    fn ws_transport(&self) -> std::sync::Arc<dyn wasos_protocol::WsTransport> {
+        std::sync::Arc::new(self.inner.ws_transport())
+    }
+
     fn stats(&self) -> crate::HttpsStats {
         crate::HttpsStats {
             trusted_cas: self.inner.trusted_ca_count(),

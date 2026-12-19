@@ -5,7 +5,7 @@ use std::path::Path;
 
 const EXPECTED_MODULES: &[&str] = &[
     "kernel", "worker", "shell", "data", "surface", "input", "fs", "net", "https", "nav", "cache",
-    "blocks", "abi", "audio", "display", "gpu", "manifest",
+    "blocks", "abi", "audio", "display", "gpu", "manifest", "ws",
 ];
 
 #[test]
@@ -45,6 +45,34 @@ fn protocol_domain_modules_reexport_api() {
     assert_eq!(
         TypeId::of::<wasos_protocol::net::NetUrl>(),
         TypeId::of::<wasos_protocol::NetUrl>()
+    );
+    assert_eq!(
+        TypeId::of::<wasos_protocol::net::FetchLimits>(),
+        TypeId::of::<wasos_protocol::FetchLimits>()
+    );
+    assert_eq!(
+        TypeId::of::<wasos_protocol::net::FetchRequest>(),
+        TypeId::of::<wasos_protocol::FetchRequest>()
+    );
+    assert_eq!(
+        TypeId::of::<wasos_protocol::net::FetchResponseMeta>(),
+        TypeId::of::<wasos_protocol::FetchResponseMeta>()
+    );
+    assert_eq!(
+        TypeId::of::<wasos_protocol::net::FetchOriginPolicy>(),
+        TypeId::of::<wasos_protocol::FetchOriginPolicy>()
+    );
+    assert_eq!(
+        TypeId::of::<wasos_protocol::ws::WsLimits>(),
+        TypeId::of::<wasos_protocol::WsLimits>()
+    );
+    assert_eq!(
+        TypeId::of::<wasos_protocol::ws::WsUrl>(),
+        TypeId::of::<wasos_protocol::WsUrl>()
+    );
+    assert_eq!(
+        TypeId::of::<wasos_protocol::ws::WsOriginPolicy>(),
+        TypeId::of::<wasos_protocol::WsOriginPolicy>()
     );
     let ip = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
     assert_eq!(

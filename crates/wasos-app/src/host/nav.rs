@@ -94,6 +94,8 @@ impl Host {
             backend.host_navigate(session, origin, route)?
         };
         self.invalidate_blocks_generation(session, entry.generation);
+        self.invalidate_fetch_generation(session, entry.generation);
+        self.invalidate_ws_generation(session, entry.generation);
         Ok(entry)
     }
 
@@ -116,6 +118,8 @@ impl Host {
             backend.reload(session)?
         };
         self.invalidate_blocks_generation(session, entry.generation);
+        self.invalidate_fetch_generation(session, entry.generation);
+        self.invalidate_ws_generation(session, entry.generation);
         Ok(entry)
     }
 
@@ -127,6 +131,8 @@ impl Host {
         };
         if let Some(ref e) = entry {
             self.invalidate_blocks_generation(session, e.generation);
+            self.invalidate_fetch_generation(session, e.generation);
+            self.invalidate_ws_generation(session, e.generation);
         }
         Ok(entry)
     }
@@ -139,6 +145,8 @@ impl Host {
         };
         if let Some(ref e) = entry {
             self.invalidate_blocks_generation(session, e.generation);
+            self.invalidate_fetch_generation(session, e.generation);
+            self.invalidate_ws_generation(session, e.generation);
         }
         Ok(entry)
     }

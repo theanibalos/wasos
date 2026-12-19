@@ -1,6 +1,8 @@
 //! Cliente HTTP/1.1 sobre TLS real (`rustls` + `ring`) para WasOS.
 mod ranges;
 pub use ranges::{OwnedRangeTransport, PinnedRangeTransport};
+pub mod ws;
+pub use ws::OwnedWsTransport;
 
 pub mod local_server;
 pub mod test_support;
@@ -12,10 +14,12 @@ use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use wasos_protocol::{
-    BlockError, DownloadResult, HttpsError, HttpsLimits, NetError, NetMethod, NetRequest,
-    NetResponse, NetTransport, NetUrl, Provider, SessionId,
+    BlockError, DownloadResult, FetchError, FetchLimits, FetchMethod, FetchRequest,
+    FetchResponseMeta, FetchTransport, HttpsError, HttpsLimits, NetError, NetMethod, NetRequest,
+    NetResponse, NetTransport, NetUrl, Provider, SessionId, is_public_ip,
 };
 
 pub const HTTPS_PROVIDER_ID: u64 = 11;
@@ -459,6 +463,20 @@ impl HttpsService {
         OwnedRangeTransport::new(Some(client.config), self.limits, addr, url, total)
     }
 
+    pub fn fetch_transport(&self) -> OwnedFetchTransport {
+        OwnedFetchTransport {
+            trusted_cas: self.trusted_cas.clone(),
+            limits: self.limits,
+        }
+    }
+
+    pub fn ws_transport(&self) -> OwnedWsTransport {
+        OwnedWsTransport {
+            trusted_cas: self.trusted_cas.clone(),
+            limits: self.limits,
+        }
+    }
+
     pub fn total_ok(&self) -> usize {
         self.ok_by_session.values().sum()
     }
@@ -488,4 +506,198 @@ impl HttpsService {
         self.ok_by_session.clear();
         self.rejected_by_session.clear();
     }
+}
+
+/// Transporte de peticiones dinámicas HTTP/1.1 (loopback o TLS real) desacoplado de `HttpsService`.
+#[derive(Clone)]
+pub struct OwnedFetchTransport {
+    trusted_cas: Vec<Vec<u8>>,
+    limits: HttpsLimits,
+}
+
+impl FetchTransport for OwnedFetchTransport {
+    fn send_fetch(
+        &self,
+        resolved: SocketAddr,
+        req: &FetchRequest,
+        fetch_limits: FetchLimits,
+        cancelled: &AtomicBool,
+    ) -> Result<(u16, Option<String>, Vec<u8>), FetchError> {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(FetchError::Cancelled);
+        }
+        req.validate(&fetch_limits)?;
+
+        let timeout_ms = fetch_limits.timeout_ms.min(self.limits.timeout_ms);
+        let timeout = Duration::from_millis(timeout_ms);
+        let max_body = fetch_limits
+            .max_response_body_bytes
+            .min(self.limits.max_download_bytes);
+
+        if req.url.is_plain_loopback() {
+            if !resolved.ip().is_loopback() {
+                return Err(FetchError::BlockedDestination);
+            }
+            let mut tcp = TcpStream::connect_timeout(&resolved, timeout)
+                .map_err(|_| FetchError::TransportFailed)?;
+            tcp.set_read_timeout(Some(timeout))
+                .map_err(|_| FetchError::TransportFailed)?;
+            tcp.set_write_timeout(Some(timeout))
+                .map_err(|_| FetchError::TransportFailed)?;
+            exchange_fetch_stream(
+                &mut tcp,
+                self.limits.max_header_bytes,
+                max_body,
+                req,
+                &fetch_limits,
+                cancelled,
+            )
+        } else {
+            if !is_public_ip(resolved.ip()) {
+                return Err(FetchError::BlockedDestination);
+            }
+            let refs: Vec<&[u8]> = self.trusted_cas.iter().map(Vec::as_slice).collect();
+            let client =
+                HttpsClient::new(&refs, self.limits).map_err(|_| FetchError::TransportFailed)?;
+            let server_name = ServerName::try_from(req.url.host().to_owned())
+                .map_err(|_| FetchError::TransportFailed)?;
+            let tcp = TcpStream::connect_timeout(&resolved, timeout)
+                .map_err(|_| FetchError::TransportFailed)?;
+            tcp.set_read_timeout(Some(timeout))
+                .map_err(|_| FetchError::TransportFailed)?;
+            tcp.set_write_timeout(Some(timeout))
+                .map_err(|_| FetchError::TransportFailed)?;
+            let conn = ClientConnection::new(Arc::clone(&client.config), server_name)
+                .map_err(|_| FetchError::TransportFailed)?;
+            let mut tls = StreamOwned::new(conn, tcp);
+            exchange_fetch_stream(
+                &mut tls,
+                self.limits.max_header_bytes,
+                max_body,
+                req,
+                &fetch_limits,
+                cancelled,
+            )
+        }
+    }
+}
+
+fn exchange_fetch_stream<S: Read + Write>(
+    stream: &mut S,
+    max_header_bytes: usize,
+    max_body_bytes: usize,
+    req: &FetchRequest,
+    fetch_limits: &FetchLimits,
+    cancelled: &AtomicBool,
+) -> Result<(u16, Option<String>, Vec<u8>), FetchError> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(FetchError::Cancelled);
+    }
+    let is_default_port = (!req.url.is_plain_loopback() && req.url.port() == 443)
+        || (req.url.is_plain_loopback() && req.url.port() == 80);
+    let host_hdr = if is_default_port {
+        req.url.host().to_owned()
+    } else {
+        format!("{}:{}", req.url.host(), req.url.port())
+    };
+    let mut head = format!(
+        "{} {} HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: close\r\nAccept-Encoding: identity\r\n",
+        req.method.as_http_str(),
+        req.url.path_and_query(),
+    );
+    for header in &req.headers {
+        head.push_str(header.name());
+        head.push_str(": ");
+        head.push_str(header.value());
+        head.push_str("\r\n");
+    }
+    if req.method.allows_body() && !req.body.is_empty() {
+        head.push_str(&format!("Content-Length: {}\r\n", req.body.len()));
+    }
+    head.push_str("\r\n");
+
+    stream
+        .write_all(head.as_bytes())
+        .map_err(|_| FetchError::TransportFailed)?;
+    if !req.body.is_empty() {
+        stream
+            .write_all(&req.body)
+            .map_err(|_| FetchError::TransportFailed)?;
+    }
+    stream.flush().map_err(|_| FetchError::TransportFailed)?;
+
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(FetchError::Cancelled);
+        }
+        if let Some(pos) = find_header_end(&buf) {
+            break pos;
+        }
+        if buf.len() >= max_header_bytes {
+            return Err(FetchError::ResponseTooLarge);
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => return Err(FetchError::TransportFailed),
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(err) if matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                return Err(FetchError::Timeout);
+            }
+            Err(_) => return Err(FetchError::TransportFailed),
+        }
+    };
+    if header_end > max_header_bytes {
+        return Err(FetchError::ResponseTooLarge);
+    }
+
+    let header_text =
+        std::str::from_utf8(&buf[..header_end]).map_err(|_| FetchError::InvalidResponseMeta)?;
+    let parsed = parse_headers(header_text).map_err(|_| FetchError::InvalidResponseMeta)?;
+
+    let expected_len = if req.method == FetchMethod::Head || matches!(parsed.status, 204 | 304) {
+        0
+    } else {
+        parsed
+            .content_length
+            .ok_or(FetchError::InvalidResponseMeta)?
+    };
+    if expected_len > max_body_bytes {
+        return Err(FetchError::ResponseTooLarge);
+    }
+
+    let initial_body = &buf[header_end + 4..];
+    if initial_body.len() > expected_len {
+        return Err(FetchError::InvalidResponseMeta);
+    }
+    let mut body = Vec::with_capacity(expected_len);
+    body.extend_from_slice(initial_body);
+
+    while body.len() < expected_len {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(FetchError::Cancelled);
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => return Err(FetchError::TransportFailed),
+            Ok(n) => {
+                let next_len = body.len().saturating_add(n);
+                if next_len > expected_len {
+                    return Err(FetchError::InvalidResponseMeta);
+                }
+                body.extend_from_slice(&chunk[..n]);
+            }
+            Err(err) if matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                return Err(FetchError::Timeout);
+            }
+            Err(_) => return Err(FetchError::TransportFailed),
+        }
+    }
+
+    FetchResponseMeta::new(
+        parsed.status,
+        parsed.content_type.clone(),
+        body.len() as u64,
+        fetch_limits,
+    )?;
+    Ok((parsed.status, parsed.content_type, body))
 }

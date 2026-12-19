@@ -1,12 +1,21 @@
 //! Servicio de red y política de destinos de WasOS.
 
+mod async_fetch;
+mod ws;
+
+pub use async_fetch::{FetchExecutor, SystemDnsResolver};
+pub use ws::WsExecutor;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 pub use wasos_protocol::is_public_ip;
 use wasos_protocol::{
-    DnsResolver, NetError, NetLimits, NetRequest, NetResponse, NetTransport, NetUrl, Provider,
-    RequestKind, SessionId,
+    DnsResolver, FetchDnsResolver, FetchError, FetchLimits, FetchPoll, FetchRequest,
+    FetchRequestId, FetchStats, FetchTransport, NavGeneration, NetError, NetLimits, NetRequest,
+    NetResponse, NetTransport, NetUrl, Provider, RequestKind, SessionId, VerifiedOrigin,
+    WsChannelId, WsError, WsLimits, WsMessage, WsPoll, WsStats, WsTransport, WsUrl,
 };
 
 pub const NET_PROVIDER_ID: u64 = 10;
@@ -15,6 +24,12 @@ pub const NET_PROVIDER_ID: u64 = 10;
 pub struct NetService {
     limits: NetLimits,
     grants: BTreeMap<u64, BTreeSet<(String, u16)>>,
+    fetch_exec: FetchExecutor,
+    dns_override: Option<Arc<dyn FetchDnsResolver>>,
+    transport_override: Option<Arc<dyn FetchTransport>>,
+    ws_exec: WsExecutor,
+    ws_dns_override: Option<Arc<dyn FetchDnsResolver>>,
+    ws_transport_override: Option<Arc<dyn WsTransport>>,
 }
 
 impl Default for NetService {
@@ -38,6 +53,12 @@ impl NetService {
         Self {
             limits: NetLimits::default(),
             grants: BTreeMap::new(),
+            fetch_exec: FetchExecutor::default(),
+            dns_override: None,
+            transport_override: None,
+            ws_exec: WsExecutor::default(),
+            ws_dns_override: None,
+            ws_transport_override: None,
         }
     }
 
@@ -50,7 +71,172 @@ impl NetService {
         Ok(Self {
             limits: validated,
             grants: BTreeMap::new(),
+            fetch_exec: FetchExecutor::default(),
+            dns_override: None,
+            transport_override: None,
+            ws_exec: WsExecutor::default(),
+            ws_dns_override: None,
+            ws_transport_override: None,
         })
+    }
+
+    pub fn set_fetch_limits(&mut self, limits: FetchLimits) -> Result<(), FetchError> {
+        self.fetch_exec.set_limits(limits)
+    }
+
+    pub fn set_fetch_dns_resolver(&mut self, resolver: Arc<dyn FetchDnsResolver>) {
+        self.dns_override = Some(resolver);
+    }
+
+    pub fn set_fetch_transport(&mut self, transport: Arc<dyn FetchTransport>) {
+        self.transport_override = Some(transport);
+    }
+
+    pub fn fetch_stats(&self) -> FetchStats {
+        self.fetch_exec.stats()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_fetch(
+        &mut self,
+        session: SessionId,
+        origin: VerifiedOrigin,
+        generation: NavGeneration,
+        req: FetchRequest,
+        default_transport: Option<Arc<dyn FetchTransport>>,
+    ) -> Result<FetchRequestId, FetchError> {
+        let transport = self
+            .transport_override
+            .clone()
+            .or(default_transport)
+            .ok_or(FetchError::Unavailable)?;
+        let empty = BTreeSet::new();
+        let grants = self.grants.get(&session.0).unwrap_or(&empty);
+        match self.dns_override.as_deref() {
+            Some(resolver) => self.fetch_exec.start_fetch(
+                session, origin, generation, grants, req, resolver, transport,
+            ),
+            None => self.fetch_exec.start_fetch(
+                session,
+                origin,
+                generation,
+                grants,
+                req,
+                &SystemDnsResolver,
+                transport,
+            ),
+        }
+    }
+
+    pub fn poll_fetch(
+        &mut self,
+        caller: SessionId,
+        origin: &VerifiedOrigin,
+        generation: NavGeneration,
+        id: FetchRequestId,
+        max_len: usize,
+    ) -> Result<FetchPoll, FetchError> {
+        self.fetch_exec
+            .poll_fetch(caller, origin, generation, id, max_len)
+    }
+
+    pub fn cancel_fetch(
+        &mut self,
+        caller: SessionId,
+        id: FetchRequestId,
+    ) -> Result<bool, FetchError> {
+        self.fetch_exec.cancel_fetch(caller, id)
+    }
+
+    pub fn invalidate_fetch_generation(
+        &mut self,
+        session: SessionId,
+        new_generation: NavGeneration,
+    ) {
+        self.fetch_exec
+            .invalidate_generation(session, new_generation);
+    }
+
+    pub fn clear_inflight_fetches(&mut self) {
+        self.fetch_exec.clear_all();
+    }
+
+    pub fn set_ws_limits(&mut self, limits: WsLimits) -> Result<(), WsError> {
+        self.ws_exec.set_limits(limits)
+    }
+
+    pub fn set_ws_dns_resolver(&mut self, resolver: Arc<dyn FetchDnsResolver>) {
+        self.ws_dns_override = Some(resolver);
+    }
+
+    pub fn set_ws_transport(&mut self, transport: Arc<dyn WsTransport>) {
+        self.ws_transport_override = Some(transport);
+    }
+
+    pub fn ws_stats(&self) -> WsStats {
+        self.ws_exec.stats()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_ws(
+        &mut self,
+        session: SessionId,
+        origin: VerifiedOrigin,
+        generation: NavGeneration,
+        url: WsUrl,
+        default_transport: Option<Arc<dyn WsTransport>>,
+    ) -> Result<WsChannelId, WsError> {
+        let transport = self
+            .ws_transport_override
+            .clone()
+            .or(default_transport)
+            .ok_or(WsError::Unavailable)?;
+        let empty = BTreeSet::new();
+        let grants = self.grants.get(&session.0).unwrap_or(&empty);
+        self.ws_exec.open_ws(
+            session,
+            origin,
+            generation,
+            grants,
+            url,
+            self.ws_dns_override.as_deref(),
+            transport,
+        )
+    }
+
+    pub fn send_ws(
+        &mut self,
+        caller: SessionId,
+        origin: &VerifiedOrigin,
+        generation: NavGeneration,
+        id: WsChannelId,
+        msg: WsMessage,
+    ) -> Result<(), WsError> {
+        self.ws_exec.send_ws(caller, origin, generation, id, msg)
+    }
+
+    pub fn recv_ws(
+        &mut self,
+        caller: SessionId,
+        origin: &VerifiedOrigin,
+        generation: NavGeneration,
+        id: WsChannelId,
+        max_len: usize,
+    ) -> Result<WsPoll, WsError> {
+        self.ws_exec
+            .recv_ws(caller, origin, generation, id, max_len)
+    }
+
+    pub fn close_ws(&mut self, caller: SessionId, id: WsChannelId) -> Result<bool, WsError> {
+        self.ws_exec.close_ws(caller, id)
+    }
+
+    pub fn invalidate_ws_generation(&mut self, session: SessionId, new_generation: NavGeneration) {
+        self.ws_exec.invalidate_generation(session, new_generation);
+    }
+
+    pub fn clear_active_ws(&mut self) {
+        self.ws_exec.clear_all();
     }
 
     pub fn limits(&self) -> NetLimits {
@@ -100,10 +286,14 @@ impl NetService {
 
     pub fn close_session(&mut self, session: SessionId) {
         self.grants.remove(&session.0);
+        self.fetch_exec.close_session(session);
+        self.ws_exec.close_session(session);
     }
 
     pub fn clear_all(&mut self) {
         self.grants.clear();
+        self.fetch_exec.clear_all();
+        self.ws_exec.clear_all();
     }
 
     pub fn fetch(

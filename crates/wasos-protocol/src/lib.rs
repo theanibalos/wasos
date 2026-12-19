@@ -17,6 +17,7 @@ pub mod net;
 pub mod shell;
 pub mod surface;
 pub mod worker;
+pub mod ws;
 
 pub use abi::*;
 pub use audio::*;
@@ -35,3 +36,4 @@ pub use net::*;
 pub use shell::*;
 pub use surface::*;
 pub use worker::*;
+pub use ws::*;

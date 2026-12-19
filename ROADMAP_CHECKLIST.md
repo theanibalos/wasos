@@ -2,7 +2,7 @@
 
 **Fase 0 (`K01`–`K13`) y M01–M20 (`W01`–`X05`) completados** · Histórico completo de los 118 IDs cerrados en [ROADMAP_DONE.md](ROADMAP_DONE.md).
 
-**Siguiente ID habilitado** · **`NW01`** (M24, en espera de concretar ficha detallada usando la plantilla).
+**Siguiente ID habilitado** · **`ST01`** (M25, pendiente de concretar ficha detallada antes de implementar).
 
 ## BUILD02 · Paralelismo del compilador remoto
 
@@ -86,11 +86,19 @@ Ejecutar además cada caso por nombre con `cargo test --locked -p PAQUETE NOMBRE
 
 ## M24 · Red dinámica acotada para apps Wasm (`wasos_v0`)
 
-*En espera de concretar ficha detallada usando la plantilla al cerrar M23.*
+**Objetivo** · Permitir a las apps Wasm (`wasos_v0`) realizar peticiones HTTP/HTTPS dinámicas asíncronas y, al cerrar `NW03`, transporte bidireccional acotado para contenido en vivo, restringidos al mismo `VerifiedOrigin` o a destinos HTTPS aprobados explícitamente por el host, sin acceso directo a sockets ni a direcciones privadas. Depende de M09 (`N01`–`N04`), M10 (`V01`–`V04`), M15 (`A01`–`A04`) y M23 (`AV03`).
 
-- [ ] **NW01** Contrato de peticiones HTTP/HTTPS asíncronas acotadas al origen o destinos aprobados por el host.
-- [ ] **NW02** Imports `wasos_v0` de red dinámica con cuotas de concurrencia, tamaño y cancelación por generación.
-- [ ] **NW03** Transporte bidireccional acotado (WebSocket/QUIC o equivalente) para contenido en vivo.
+**Contrato** · Tipos y políticas de fetch asíncrono (`FetchRequestId`, `FetchMethod`, `FetchHeader`, `FetchLimits`, `FetchRequest`, `FetchResponseMeta`, `FetchPoll`, `FetchStats`, `FetchError`, `FetchOriginPolicy`, `FetchBridge`) en `crates/wasos-protocol/src/net.rs` (0 deps, 0 `unsafe`) y re-exportados en `lib.rs` (sin alterar `NetUrl`, `NetRequest`, `NetResponse`, `NetMethod`, `NetLimits`); implementación asíncrona y cola acotada en `wasos-net`/`wasos-https` con imports `wasos_v0::{fetch_start, fetch_poll, fetch_cancel}` en `crates/wasos-worker/src/abi.rs` (`NW02`); contrato WebSocket RFC 6455 (`WsChannelId`, `WsMessageKind`, `WsMessage`, `WsLimits`, `WsPoll`, `WsStats`, `WsError`, `WsUrl`, `WsOriginPolicy`, `WsConnection`, `WsTransport`, `WsBridge`) en `crates/wasos-protocol/src/ws.rs` (0 deps, 0 `unsafe`, sin alterar `Net*` ni `Fetch*`), cliente RFC 6455 sobre TCP/TLS reutilizando `rustls` en `crates/wasos-https/src/ws.rs` (0 deps nuevas), ejecutor con colas RX/TX acotadas y backpressure en `crates/wasos-net/src/ws.rs`, e imports `wasos_v0::{ws_open, ws_send, ws_recv, ws_close}` en `crates/wasos-worker/src/abi.rs` y `Host` (`NW03`).
+
+**Autoridad y presupuesto** · Por defecto sin red para apps locales (`local:...`) y solo mismo origen exacto (esquema + host + puerto) para apps web; cross-origin requiere concesión explícita del host solo por `https://` / `wss://` y validando `is_public_ip` (anti-SSRF). Cabeceras prohibidas bloqueadas (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Cookie`, `Origin`, `Referer`, `Proxy-*`, `Sec-*`, `Upgrade`, etc.). Cuotas estrictas de URL, cabeceras, cuerpo petición/respuesta, concurrencia por sesión/global, timeout, tamaño de mensaje WS (máx. 256 KiB), canales por sesión/global y colas RX/TX acotadas (backpressure con `QueueFull` y pausa de lectura sin descartes silenciosos).
+
+**Cancelación y retirada** · Cambiar `NavGeneration`, cerrar pestaña/sesión o ejecutar `Host::shutdown` cancela peticiones/canales en vuelo y deja contadores en `0`. Retirar `net`/`https` en copia limpia sigue pasando `remove_net` y `remove_https` sin dejar dependencias residuales en `Cargo.lock`.
+
+**Alcance** · `NW01`: P (`crates/wasos-protocol/src/net.rs`, `tests/structure.rs`, `tests/fetch.rs`), `AI_CONTEXT.md` y evidencia. `NW02`: `crates/wasos-net`, `crates/wasos-https`, W, A y pruebas de integración/retirada. `NW03`: P (`crates/wasos-protocol/src/ws.rs`, `lib.rs`, `tests/structure.rs`, `tests/ws.rs`), `crates/wasos-net/src/ws.rs`, `crates/wasos-https/src/ws.rs`, W, A, `AI_CONTEXT.md` y pruebas de integración/retirada. K y `OPEN_QUESTIONS.md` intactos. Puerta acumulativa y evidencia en `docs/evidence/NWnn.md` por fila.
+
+- [x] **NW01 · P** Definir contrato de peticiones HTTP/HTTPS asíncronas (`FetchRequestId`, `FetchMethod`, `FetchHeader`, `FetchLimits`, `FetchRequest`, `FetchResponseMeta`, `FetchPoll`, `FetchStats`, `FetchError`, `FetchOriginPolicy`, `FetchBridge`) en `crates/wasos-protocol/src/net.rs` (0 deps, 0 `unsafe`), preservando contratos existentes de `Net*`. Válida `fetch_contract_valid` comprueba límites, métodos, cabeceras seguras, resolución de mismo origen/grant explícito, codificación de metadatos y `FetchBridge`. Adversarial `malformed_fetch_and_origin_bypass` rechaza límites/métodos inválidos, cabeceras prohibidas/CRLF, cuerpo en `GET`/`HEAD`, exceso de tamaño/cuota, downgrade HTTPS→HTTP, origen local con red implícita, IP no públicas y metadatos truncados/corruptos. [Evidencia](docs/evidence/NW01.md).
+- [x] **NW02 · crates/wasos-net, crates/wasos-https, W, A** Implementar ejecutor asíncrono acotado con cuotas de concurrencia/tamaño, fijación de IP y cancelación por `NavGeneration`, y exponer imports `wasos_v0::{fetch_start, fetch_poll, fetch_cancel}` en `crates/wasos-worker/src/abi.rs` y `Host`. Válida `wasm_fetch_same_origin_and_granted`. Adversarial `wasm_fetch_quota_ssrf_and_stale_gen_attack`. Retirada `remove_net`, `remove_https`. [Evidencia](docs/evidence/NW02.md).
+- [x] **NW03 · P, crates/wasos-net, crates/wasos-https, W, A** Contrato y transporte bidireccional acotado WebSocket RFC 6455 (`ws://` loopback y `wss://` sobre `rustls`, 0 deps nuevas, 0 `unsafe` en P/net/https) con tamaño máximo de mensaje, cuota de canales por sesión/global, colas RX/TX acotadas con backpressure real (`QueueFull` / pausa de lectura), fijación de IP anti-SSRF, cancelación por `NavGeneration` e imports `wasos_v0::{ws_open, ws_send, ws_recv, ws_close}`. Válidas `ws_contract_valid` (en `wasos-protocol/tests/ws.rs`) y `wasm_ws_live_echo_and_granted` (en `wasos-app/tests/ws.rs`). Adversariales `malformed_ws_and_origin_bypass` (en `wasos-protocol/tests/ws.rs`), `ws_rfc6455_invalid_frames_rejected` (en `wasos-https/tests/ws.rs`) y `wasm_ws_quota_backpressure_ssrf_and_stale_gen_attack` (en `wasos-app/tests/ws.rs`). Retirada `remove_net`, `remove_https`, `remove_abi`. [Evidencia](docs/evidence/NW03.md).
 
 ## M25 · Almacenamiento persistente por origen (`wasos-storage`), archivos y portapapeles
 

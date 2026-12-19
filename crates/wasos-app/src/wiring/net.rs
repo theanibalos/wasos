@@ -55,6 +55,152 @@ impl crate::NetBackend for NetAdapter {
         self.inner.fetch(session, req, resolver, transport)
     }
 
+    fn set_fetch_limits(
+        &mut self,
+        limits: wasos_protocol::FetchLimits,
+    ) -> Result<(), wasos_protocol::FetchError> {
+        self.inner.set_fetch_limits(limits)
+    }
+
+    fn set_fetch_dns_resolver(
+        &mut self,
+        resolver: std::sync::Arc<dyn wasos_protocol::FetchDnsResolver>,
+    ) {
+        self.inner.set_fetch_dns_resolver(resolver);
+    }
+
+    fn set_fetch_transport(
+        &mut self,
+        transport: std::sync::Arc<dyn wasos_protocol::FetchTransport>,
+    ) {
+        self.inner.set_fetch_transport(transport);
+    }
+
+    fn fetch_stats(&self) -> wasos_protocol::FetchStats {
+        self.inner.fetch_stats()
+    }
+
+    fn start_fetch(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        origin: wasos_protocol::VerifiedOrigin,
+        generation: wasos_protocol::NavGeneration,
+        req: wasos_protocol::FetchRequest,
+        default_transport: Option<std::sync::Arc<dyn wasos_protocol::FetchTransport>>,
+    ) -> Result<wasos_protocol::FetchRequestId, wasos_protocol::FetchError> {
+        self.inner
+            .start_fetch(session, origin, generation, req, default_transport)
+    }
+
+    fn poll_fetch(
+        &mut self,
+        caller: wasos_protocol::SessionId,
+        origin: &wasos_protocol::VerifiedOrigin,
+        generation: wasos_protocol::NavGeneration,
+        id: wasos_protocol::FetchRequestId,
+        max_len: usize,
+    ) -> Result<wasos_protocol::FetchPoll, wasos_protocol::FetchError> {
+        self.inner
+            .poll_fetch(caller, origin, generation, id, max_len)
+    }
+
+    fn cancel_fetch(
+        &mut self,
+        caller: wasos_protocol::SessionId,
+        id: wasos_protocol::FetchRequestId,
+    ) -> Result<bool, wasos_protocol::FetchError> {
+        self.inner.cancel_fetch(caller, id)
+    }
+
+    fn invalidate_fetch_generation(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        new_generation: wasos_protocol::NavGeneration,
+    ) {
+        self.inner
+            .invalidate_fetch_generation(session, new_generation);
+    }
+
+    fn clear_inflight_fetches(&mut self) {
+        self.inner.clear_inflight_fetches();
+    }
+
+    fn set_ws_limits(
+        &mut self,
+        limits: wasos_protocol::WsLimits,
+    ) -> Result<(), wasos_protocol::WsError> {
+        self.inner.set_ws_limits(limits)
+    }
+
+    fn set_ws_dns_resolver(
+        &mut self,
+        resolver: std::sync::Arc<dyn wasos_protocol::FetchDnsResolver>,
+    ) {
+        self.inner.set_ws_dns_resolver(resolver);
+    }
+
+    fn set_ws_transport(&mut self, transport: std::sync::Arc<dyn wasos_protocol::WsTransport>) {
+        self.inner.set_ws_transport(transport);
+    }
+
+    fn ws_stats(&self) -> wasos_protocol::WsStats {
+        self.inner.ws_stats()
+    }
+
+    fn open_ws(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        origin: wasos_protocol::VerifiedOrigin,
+        generation: wasos_protocol::NavGeneration,
+        url: wasos_protocol::WsUrl,
+        default_transport: Option<std::sync::Arc<dyn wasos_protocol::WsTransport>>,
+    ) -> Result<wasos_protocol::WsChannelId, wasos_protocol::WsError> {
+        self.inner
+            .open_ws(session, origin, generation, url, default_transport)
+    }
+
+    fn send_ws(
+        &mut self,
+        caller: wasos_protocol::SessionId,
+        origin: &wasos_protocol::VerifiedOrigin,
+        generation: wasos_protocol::NavGeneration,
+        id: wasos_protocol::WsChannelId,
+        msg: wasos_protocol::WsMessage,
+    ) -> Result<(), wasos_protocol::WsError> {
+        self.inner.send_ws(caller, origin, generation, id, msg)
+    }
+
+    fn recv_ws(
+        &mut self,
+        caller: wasos_protocol::SessionId,
+        origin: &wasos_protocol::VerifiedOrigin,
+        generation: wasos_protocol::NavGeneration,
+        id: wasos_protocol::WsChannelId,
+        max_len: usize,
+    ) -> Result<wasos_protocol::WsPoll, wasos_protocol::WsError> {
+        self.inner.recv_ws(caller, origin, generation, id, max_len)
+    }
+
+    fn close_ws(
+        &mut self,
+        caller: wasos_protocol::SessionId,
+        id: wasos_protocol::WsChannelId,
+    ) -> Result<bool, wasos_protocol::WsError> {
+        self.inner.close_ws(caller, id)
+    }
+
+    fn invalidate_ws_generation(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        new_generation: wasos_protocol::NavGeneration,
+    ) {
+        self.inner.invalidate_ws_generation(session, new_generation);
+    }
+
+    fn clear_active_ws(&mut self) {
+        self.inner.clear_active_ws();
+    }
+
     fn grant_count(&self, session: wasos_protocol::SessionId) -> usize {
         self.inner.grant_count(session)
     }

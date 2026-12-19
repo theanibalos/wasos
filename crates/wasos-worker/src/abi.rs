@@ -8,10 +8,15 @@ use wasmtime::{
 use wasos_protocol::{
     ABI_EVENT_BYTES, ABI_MAX_NAV_BYTES, ABI_MODULE, ABI_RESOURCE_INFO_BYTES, AbiError, AbiEvent,
     AbiEventKind, AbiFrameReport, AbiInstanceId, AbiLimits, AbiNavRequest, AudioBridge, AudioError,
-    AudioFormat, AudioSampleFormat, AudioStreamId, BlockError, ByteRange, GpuBridge,
+    AudioFormat, AudioSampleFormat, AudioStreamId, BlockError, ByteRange, FETCH_MAX_BODY_BYTES,
+    FETCH_MAX_HEADER_NAME_BYTES, FETCH_MAX_HEADER_VALUE_BYTES, FETCH_MAX_HEADERS,
+    FETCH_MAX_INFLIGHT_PER_SESSION, FETCH_MAX_INFLIGHT_TOTAL, FETCH_MAX_TIMEOUT_MS,
+    FETCH_MAX_URL_BYTES, FETCH_META_HEADER_BYTES, FetchBridge, FetchError, FetchLimits,
+    FetchMethod, FetchPoll, FetchRequest, FetchRequestId, FetchResponseMeta, GpuBridge,
     GpuBufferUsage, GpuError, GpuHandle, GpuPipelineDesc, GpuTextureDesc, GpuTextureFormat,
     GpuVertexLayout, NavMode, Provider, ReadPoll, ReadRequestId, ResourceBridge, ResourceId,
-    SessionId,
+    SessionId, WS_MAX_MESSAGE_BYTES, WS_MAX_URL_BYTES, WsBridge, WsChannelId, WsError, WsMessage,
+    WsMessageKind, WsPoll,
 };
 
 pub const ABI_PROVIDER_ID: u64 = 15;
@@ -117,6 +122,34 @@ impl ValidatedAbiModule {
                     sig.params() == [ValType::I32] && sig.results() == [ValType::I64]
                 }
                 "audio_close" => sig.params() == [ValType::I32] && sig.results() == [ValType::I32],
+                "fetch_start" => {
+                    sig.params()
+                        == [
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                        ]
+                        && sig.results() == [ValType::I64]
+                }
+                "fetch_poll" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "fetch_cancel" => sig.params() == [ValType::I64] && sig.results() == [ValType::I32],
+                "ws_open" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I64]
+                }
+                "ws_send" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "ws_recv" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "ws_close" => sig.params() == [ValType::I64] && sig.results() == [ValType::I32],
                 _ => false,
             };
             if !valid_sig {
@@ -178,6 +211,10 @@ struct AbiHostState {
     owned_read_requests: Vec<ReadRequestId>,
     audio_bridge: Option<*mut dyn AudioBridge>,
     owned_audio_streams: Vec<AudioStreamId>,
+    fetch_bridge: Option<*mut dyn FetchBridge>,
+    owned_fetch_requests: Vec<FetchRequestId>,
+    ws_bridge: Option<*mut dyn WsBridge>,
+    owned_ws_channels: Vec<WsChannelId>,
 }
 
 struct HostBridgeScope<'a> {
@@ -190,6 +227,51 @@ impl Drop for HostBridgeScope<'_> {
         st.gpu_bridge = None;
         st.resource_bridge = None;
         st.audio_bridge = None;
+        st.fetch_bridge = None;
+        st.ws_bridge = None;
+    }
+}
+
+fn map_ws_err_code(err: WsError) -> i32 {
+    match err {
+        WsError::InvalidLimits
+        | WsError::InvalidUrl
+        | WsError::InvalidFrame
+        | WsError::InvalidMessage
+        | WsError::NotFound => -1,
+        WsError::MessageTooLarge => -3,
+        WsError::QuotaExceeded => -4,
+        WsError::UnauthorizedOrigin | WsError::BlockedDestination | WsError::WrongOwner => -5,
+        WsError::Unavailable => -6,
+        WsError::StaleGeneration => -7,
+        WsError::Cancelled => -8,
+        WsError::Timeout => -9,
+        WsError::TransportFailed | WsError::HandshakeFailed => -10,
+        WsError::QueueFull => -11,
+        WsError::Closed | WsError::NotOpen => -12,
+    }
+}
+
+fn map_fetch_err_code(err: FetchError) -> i32 {
+    match err {
+        FetchError::InvalidLimits
+        | FetchError::InvalidUrl
+        | FetchError::InvalidMethod
+        | FetchError::InvalidHeader
+        | FetchError::ForbiddenHeader
+        | FetchError::InvalidResponseMeta
+        | FetchError::BodyNotAllowed
+        | FetchError::NotFound => -1,
+        FetchError::RequestTooLarge | FetchError::ResponseTooLarge => -3,
+        FetchError::QuotaExceeded => -4,
+        FetchError::UnauthorizedOrigin
+        | FetchError::BlockedDestination
+        | FetchError::WrongOwner => -5,
+        FetchError::Unavailable => -6,
+        FetchError::StaleGeneration => -7,
+        FetchError::Cancelled => -8,
+        FetchError::Timeout => -9,
+        FetchError::TransportFailed => -10,
     }
 }
 
@@ -282,6 +364,7 @@ impl AbiInstance {
         Engine::new(&config).map_err(|_| AbiError::ExecutionFailed)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn instantiate(
         owner: SessionId,
         engine: &Engine,
@@ -292,6 +375,8 @@ impl AbiInstance {
         gpu: Option<&mut dyn GpuBridge>,
         resources: Option<&mut dyn ResourceBridge>,
         audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
     ) -> Result<Self, AbiError> {
         let _ = limits.validate_surface_bytes(width, height)?;
 
@@ -1095,6 +1180,411 @@ impl AbiInstance {
             )
             .map_err(|_| AbiError::ExecutionFailed)?;
 
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "fetch_start",
+                |mut caller: Caller<'_, AbiHostState>,
+                 method_raw: i32,
+                 url_ptr: i32,
+                 url_len: i32,
+                 body_ptr: i32,
+                 body_len: i32|
+                 -> i64 {
+                    let Ok(method_u32) = u32::try_from(method_raw) else {
+                        return -1;
+                    };
+                    let Some(method) = FetchMethod::from_u32(method_u32) else {
+                        return -1;
+                    };
+                    let Ok(url_len_usize) = usize::try_from(url_len) else {
+                        return -2;
+                    };
+                    if url_len_usize == 0 || url_len_usize > FETCH_MAX_URL_BYTES {
+                        return -1;
+                    }
+                    let Ok(body_len_usize) = usize::try_from(body_len) else {
+                        return -2;
+                    };
+                    if body_len_usize > FETCH_MAX_BODY_BYTES {
+                        return -3;
+                    }
+                    let Some(url_slice) = guest_bytes(&mut caller, url_ptr, url_len) else {
+                        return -2;
+                    };
+                    let Ok(url_str) = std::str::from_utf8(url_slice) else {
+                        return -1;
+                    };
+                    let url_owned = url_str.to_owned();
+                    let body = if body_len_usize == 0 {
+                        Vec::new()
+                    } else {
+                        let Some(slice) = guest_bytes(&mut caller, body_ptr, body_len) else {
+                            return -2;
+                        };
+                        slice.to_vec()
+                    };
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().fetch_bridge else {
+                        return -6;
+                    };
+                    // SAFETY: `HostBridgeScope` mantiene válido `fetch_bridge` durante la llamada al host.
+                    let url = match unsafe { (&*bridge_ptr).resolve_url(session, &url_owned) } {
+                        Ok(u) => u,
+                        Err(err) => return map_fetch_err_code(err) as i64,
+                    };
+                    let req = FetchRequest::new(url, method, Vec::new(), body);
+                    // SAFETY: `HostBridgeScope` mantiene válido `fetch_bridge` durante la llamada al host.
+                    let res = unsafe { (&mut *bridge_ptr).start_fetch(session, req) };
+                    match res {
+                        Ok(req_id) => {
+                            let Ok(ret) = i64::try_from(req_id.0) else {
+                                // SAFETY: `HostBridgeScope` sigue vivo; cancelamos si no cabe en i64.
+                                let _ = unsafe { (&mut *bridge_ptr).cancel_fetch(session, req_id) };
+                                return -4;
+                            };
+                            caller.data_mut().owned_fetch_requests.push(req_id);
+                            ret
+                        }
+                        Err(err) => map_fetch_err_code(err) as i64,
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "fetch_poll",
+                |mut caller: Caller<'_, AbiHostState>,
+                 req_id_raw: i64,
+                 out_ptr: i32,
+                 out_cap_raw: i32|
+                 -> i32 {
+                    if req_id_raw <= 0 {
+                        return -1;
+                    }
+                    let (Ok(start), Ok(cap)) =
+                        (usize::try_from(out_ptr), usize::try_from(out_cap_raw))
+                    else {
+                        return -2;
+                    };
+                    let Some(end) = start.checked_add(cap) else {
+                        return -2;
+                    };
+                    let Some(mem) = guest_memory(&mut caller) else {
+                        return -2;
+                    };
+                    if end > mem.data(&caller).len() {
+                        return -2;
+                    }
+                    if cap < FETCH_META_HEADER_BYTES {
+                        return -3;
+                    }
+                    let req_id = FetchRequestId(req_id_raw as u64);
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().fetch_bridge else {
+                        return -6;
+                    };
+                    let max_body = cap.saturating_sub(FETCH_META_HEADER_BYTES);
+                    // SAFETY: `HostBridgeScope` mantiene válido `fetch_bridge` durante la llamada al host.
+                    let res = unsafe { (&mut *bridge_ptr).poll_fetch(session, req_id, max_body) };
+                    match res {
+                        Ok(FetchPoll::Pending) => 0,
+                        Ok(FetchPoll::Ready {
+                            status,
+                            content_type,
+                            body,
+                        }) => {
+                            caller
+                                .data_mut()
+                                .owned_fetch_requests
+                                .retain(|&r| r != req_id);
+                            let encode_limits = FetchLimits {
+                                max_url_bytes: FETCH_MAX_URL_BYTES,
+                                max_headers: FETCH_MAX_HEADERS,
+                                max_header_name_bytes: FETCH_MAX_HEADER_NAME_BYTES,
+                                max_header_value_bytes: FETCH_MAX_HEADER_VALUE_BYTES,
+                                max_request_body_bytes: FETCH_MAX_BODY_BYTES,
+                                max_response_body_bytes: FETCH_MAX_BODY_BYTES,
+                                max_inflight_per_session: FETCH_MAX_INFLIGHT_PER_SESSION,
+                                max_inflight_total: FETCH_MAX_INFLIGHT_TOTAL,
+                                timeout_ms: FETCH_MAX_TIMEOUT_MS,
+                            };
+                            let Ok(meta) = FetchResponseMeta::new(
+                                status,
+                                content_type,
+                                body.len() as u64,
+                                &encode_limits,
+                            ) else {
+                                return -1;
+                            };
+                            let Ok(meta_bytes) = meta.encode() else {
+                                return -1;
+                            };
+                            let Some(total) = meta_bytes.len().checked_add(body.len()) else {
+                                return -3;
+                            };
+                            if total > cap {
+                                return -3;
+                            }
+                            let Some(copy_end) = start.checked_add(total) else {
+                                return -2;
+                            };
+                            if copy_end > mem.data(&caller).len() {
+                                return -2;
+                            }
+                            let data = mem.data_mut(&mut caller);
+                            let meta_end = start + meta_bytes.len();
+                            data[start..meta_end].copy_from_slice(&meta_bytes);
+                            data[meta_end..copy_end].copy_from_slice(&body);
+                            i32::try_from(total).unwrap_or(-3)
+                        }
+                        Ok(FetchPoll::Failed(err)) => {
+                            caller
+                                .data_mut()
+                                .owned_fetch_requests
+                                .retain(|&r| r != req_id);
+                            map_fetch_err_code(err)
+                        }
+                        Err(err) => {
+                            if err != FetchError::WrongOwner {
+                                caller
+                                    .data_mut()
+                                    .owned_fetch_requests
+                                    .retain(|&r| r != req_id);
+                            }
+                            map_fetch_err_code(err)
+                        }
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "fetch_cancel",
+                |mut caller: Caller<'_, AbiHostState>, req_id_raw: i64| -> i32 {
+                    if req_id_raw <= 0 {
+                        return -1;
+                    }
+                    let req_id = FetchRequestId(req_id_raw as u64);
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().fetch_bridge else {
+                        return -6;
+                    };
+                    // SAFETY: `HostBridgeScope` mantiene válido `fetch_bridge` durante la llamada al host.
+                    let res = unsafe { (&mut *bridge_ptr).cancel_fetch(session, req_id) };
+                    match res {
+                        Ok(cancelled) => {
+                            caller
+                                .data_mut()
+                                .owned_fetch_requests
+                                .retain(|&r| r != req_id);
+                            i32::from(cancelled)
+                        }
+                        Err(err) => map_fetch_err_code(err),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "ws_open",
+                |mut caller: Caller<'_, AbiHostState>, url_ptr: i32, url_len: i32| -> i64 {
+                    if url_ptr < 0 || url_len < 0 {
+                        return -1;
+                    }
+                    let url_len = url_len as usize;
+                    if url_len == 0 || url_len > WS_MAX_URL_BYTES {
+                        return -1;
+                    }
+                    let Some(mem) = guest_memory(&mut caller) else {
+                        return -2;
+                    };
+                    let mut url_bytes = vec![0u8; url_len];
+                    if mem.read(&caller, url_ptr as usize, &mut url_bytes).is_err() {
+                        return -2;
+                    }
+                    let Ok(raw_url) = std::str::from_utf8(&url_bytes) else {
+                        return -1;
+                    };
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().ws_bridge else {
+                        return -6;
+                    };
+                    // SAFETY: `HostBridgeScope` mantiene válido `ws_bridge` durante la llamada al host.
+                    let url = match unsafe { (&*bridge_ptr).resolve_url(session, raw_url) } {
+                        Ok(u) => u,
+                        Err(err) => return map_ws_err_code(err) as i64,
+                    };
+                    // SAFETY: `HostBridgeScope` mantiene válido `ws_bridge` durante la llamada al host.
+                    let res = unsafe { (&mut *bridge_ptr).open_ws(session, url) };
+                    match res {
+                        Ok(ch_id) => {
+                            let Ok(signed) = i64::try_from(ch_id.0) else {
+                                // SAFETY: `bridge_ptr` sigue siendo válido.
+                                let _ = unsafe { (&mut *bridge_ptr).close_ws(session, ch_id) };
+                                return -4;
+                            };
+                            caller.data_mut().owned_ws_channels.push(ch_id);
+                            signed
+                        }
+                        Err(err) => map_ws_err_code(err) as i64,
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "ws_send",
+                |mut caller: Caller<'_, AbiHostState>,
+                 ch_raw: i64,
+                 kind_raw: i32,
+                 ptr: i32,
+                 len: i32|
+                 -> i32 {
+                    if ch_raw <= 0 || ptr < 0 || len < 0 {
+                        return -1;
+                    }
+                    let Ok(kind) = WsMessageKind::from_i32(kind_raw) else {
+                        return -1;
+                    };
+                    let len = len as usize;
+                    if len > WS_MAX_MESSAGE_BYTES {
+                        return -3;
+                    }
+                    let mut payload = vec![0u8; len];
+                    if len > 0 {
+                        let Some(mem) = guest_memory(&mut caller) else {
+                            return -2;
+                        };
+                        if mem.read(&caller, ptr as usize, &mut payload).is_err() {
+                            return -2;
+                        }
+                    }
+                    let ch_id = WsChannelId(ch_raw as u64);
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().ws_bridge else {
+                        return -6;
+                    };
+                    let msg = WsMessage { kind, payload };
+                    // SAFETY: `HostBridgeScope` mantiene válido `ws_bridge` durante la llamada al host.
+                    match unsafe { (&mut *bridge_ptr).send_ws(session, ch_id, msg) } {
+                        Ok(()) => 0,
+                        Err(err) => {
+                            if matches!(
+                                err,
+                                WsError::Closed | WsError::StaleGeneration | WsError::Cancelled
+                            ) {
+                                caller.data_mut().owned_ws_channels.retain(|&c| c != ch_id);
+                            }
+                            map_ws_err_code(err)
+                        }
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "ws_recv",
+                |mut caller: Caller<'_, AbiHostState>,
+                 ch_raw: i64,
+                 out_ptr: i32,
+                 out_cap: i32|
+                 -> i32 {
+                    if ch_raw <= 0 || out_ptr < 0 || out_cap < 0 {
+                        return -1;
+                    }
+                    let out_cap = out_cap as usize;
+                    if out_cap == 0 {
+                        return -3;
+                    }
+                    let max_payload = out_cap - 1;
+                    let ch_id = WsChannelId(ch_raw as u64);
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().ws_bridge else {
+                        return -6;
+                    };
+                    // SAFETY: `HostBridgeScope` mantiene válido `ws_bridge` durante la llamada al host.
+                    let res = unsafe { (&mut *bridge_ptr).recv_ws(session, ch_id, max_payload) };
+                    match res {
+                        Ok(WsPoll::Pending) => 0,
+                        Ok(WsPoll::Closed) => {
+                            caller.data_mut().owned_ws_channels.retain(|&c| c != ch_id);
+                            -12
+                        }
+                        Ok(WsPoll::Message(msg)) => {
+                            let total = match 1usize.checked_add(msg.payload.len()) {
+                                Some(n) if n <= out_cap => n,
+                                _ => return -3,
+                            };
+                            let Ok(signed_len) = i32::try_from(total) else {
+                                return -3;
+                            };
+                            let Some(mem) = guest_memory(&mut caller) else {
+                                return -2;
+                            };
+                            let mut wire = Vec::with_capacity(total);
+                            wire.push(msg.kind.as_u8());
+                            wire.extend_from_slice(&msg.payload);
+                            if mem.write(&mut caller, out_ptr as usize, &wire).is_err() {
+                                return -2;
+                            }
+                            signed_len
+                        }
+                        Err(err) => {
+                            if matches!(
+                                err,
+                                WsError::Closed
+                                    | WsError::StaleGeneration
+                                    | WsError::Cancelled
+                                    | WsError::InvalidFrame
+                                    | WsError::InvalidMessage
+                                    | WsError::TransportFailed
+                                    | WsError::HandshakeFailed
+                            ) {
+                                caller.data_mut().owned_ws_channels.retain(|&c| c != ch_id);
+                            }
+                            map_ws_err_code(err)
+                        }
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "ws_close",
+                |mut caller: Caller<'_, AbiHostState>, ch_raw: i64| -> i32 {
+                    if ch_raw <= 0 {
+                        return -1;
+                    }
+                    let ch_id = WsChannelId(ch_raw as u64);
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().ws_bridge else {
+                        return -6;
+                    };
+                    // SAFETY: `HostBridgeScope` mantiene válido `ws_bridge` durante la llamada al host.
+                    match unsafe { (&mut *bridge_ptr).close_ws(session, ch_id) } {
+                        Ok(closed) => {
+                            caller.data_mut().owned_ws_channels.retain(|&c| c != ch_id);
+                            i32::from(closed)
+                        }
+                        Err(err) => map_ws_err_code(err),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
         let store_limits = StoreLimitsBuilder::new()
             .instances(1)
             .memories(1)
@@ -1122,6 +1612,10 @@ impl AbiInstance {
             owned_read_requests: Vec::new(),
             audio_bridge: None,
             owned_audio_streams: Vec::new(),
+            fetch_bridge: None,
+            owned_fetch_requests: Vec::new(),
+            ws_bridge: None,
+            owned_ws_channels: Vec::new(),
         };
         let mut store = Store::new(engine, state);
         store.limiter(|st| &mut st.store_limits);
@@ -1159,6 +1653,18 @@ impl AbiInstance {
                 let erased: *mut (dyn AudioBridge + 'static) = unsafe { std::mem::transmute(raw) };
                 store.data_mut().audio_bridge = Some(erased);
             }
+            if let Some(bridge) = fetch {
+                let raw: *mut (dyn FetchBridge + '_) = bridge;
+                // SAFETY: `HostBridgeScope` borra `fetch_bridge` en `Drop` antes de que finalice el préstamo `fetch`.
+                let erased: *mut (dyn FetchBridge + 'static) = unsafe { std::mem::transmute(raw) };
+                store.data_mut().fetch_bridge = Some(erased);
+            }
+            if let Some(bridge) = ws {
+                let raw: *mut (dyn WsBridge + '_) = bridge;
+                // SAFETY: `HostBridgeScope` borra `ws_bridge` en `Drop` antes de que finalice el préstamo `ws`.
+                let erased: *mut (dyn WsBridge + 'static) = unsafe { std::mem::transmute(raw) };
+                store.data_mut().ws_bridge = Some(erased);
+            }
             let scope = HostBridgeScope { store: &mut store };
             let res = init_fn
                 .call(
@@ -1191,6 +1697,20 @@ impl AbiInstance {
                         let _ = unsafe { (&mut *bridge_ptr).close_stream(owner, s) };
                     }
                 }
+                if let Some(bridge_ptr) = scope.store.data().fetch_bridge {
+                    let reqs = std::mem::take(&mut scope.store.data_mut().owned_fetch_requests);
+                    for r in reqs.into_iter().rev() {
+                        // SAFETY: `bridge_ptr` sigue vivo mientras `scope` no se haya soltado.
+                        let _ = unsafe { (&mut *bridge_ptr).cancel_fetch(owner, r) };
+                    }
+                }
+                if let Some(bridge_ptr) = scope.store.data().ws_bridge {
+                    let chs = std::mem::take(&mut scope.store.data_mut().owned_ws_channels);
+                    for c in chs.into_iter().rev() {
+                        // SAFETY: `bridge_ptr` sigue vivo mientras `scope` no se haya soltado.
+                        let _ = unsafe { (&mut *bridge_ptr).close_ws(owner, c) };
+                    }
+                }
             }
             res
         };
@@ -1212,6 +1732,7 @@ impl AbiInstance {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn step_frame(
         &mut self,
         dt_ms: u32,
@@ -1220,6 +1741,8 @@ impl AbiInstance {
         gpu: Option<&mut dyn GpuBridge>,
         resources: Option<&mut dyn ResourceBridge>,
         audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
     ) -> Result<AbiFrameReport, AbiError> {
         {
             let st = self.store.data_mut();
@@ -1258,6 +1781,18 @@ impl AbiInstance {
                 let erased: *mut (dyn AudioBridge + 'static) = unsafe { std::mem::transmute(raw) };
                 self.store.data_mut().audio_bridge = Some(erased);
             }
+            if let Some(bridge) = fetch {
+                let raw: *mut (dyn FetchBridge + '_) = bridge;
+                // SAFETY: `HostBridgeScope` limpia `fetch_bridge` en `Drop` antes de salir de este bloque.
+                let erased: *mut (dyn FetchBridge + 'static) = unsafe { std::mem::transmute(raw) };
+                self.store.data_mut().fetch_bridge = Some(erased);
+            }
+            if let Some(bridge) = ws {
+                let raw: *mut (dyn WsBridge + '_) = bridge;
+                // SAFETY: `HostBridgeScope` limpia `ws_bridge` en `Drop` antes de salir de este bloque.
+                let erased: *mut (dyn WsBridge + 'static) = unsafe { std::mem::transmute(raw) };
+                self.store.data_mut().ws_bridge = Some(erased);
+            }
             let scope = HostBridgeScope {
                 store: &mut self.store,
             };
@@ -1283,10 +1818,14 @@ impl AbiInstance {
         gpu: Option<&mut dyn GpuBridge>,
         resources: Option<&mut dyn ResourceBridge>,
         audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
     ) {
         let handles = std::mem::take(&mut self.store.data_mut().owned_gpu_handles);
         let reqs = std::mem::take(&mut self.store.data_mut().owned_read_requests);
         let streams = std::mem::take(&mut self.store.data_mut().owned_audio_streams);
+        let fetches = std::mem::take(&mut self.store.data_mut().owned_fetch_requests);
+        let channels = std::mem::take(&mut self.store.data_mut().owned_ws_channels);
         let session = self.store.data().session;
         if let Some(bridge) = gpu {
             for (h, _) in handles.into_iter().rev() {
@@ -1301,6 +1840,16 @@ impl AbiInstance {
         if let Some(bridge) = audio {
             for s in streams.into_iter().rev() {
                 let _ = bridge.close_stream(session, s);
+            }
+        }
+        if let Some(bridge) = fetch {
+            for f in fetches.into_iter().rev() {
+                let _ = bridge.cancel_fetch(session, f);
+            }
+        }
+        if let Some(bridge) = ws {
+            for c in channels.into_iter().rev() {
+                let _ = bridge.close_ws(session, c);
             }
         }
     }
@@ -1437,6 +1986,39 @@ impl AbiManager {
         resources: Option<&mut dyn ResourceBridge>,
         audio: Option<&mut dyn AudioBridge>,
     ) -> Result<AbiInstanceId, AbiError> {
+        self.spawn_with_fetch_bridge(owner, bytes, width, height, gpu, resources, audio, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_fetch_bridge(
+        &mut self,
+        owner: SessionId,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+    ) -> Result<AbiInstanceId, AbiError> {
+        self.spawn_with_ws_bridge(
+            owner, bytes, width, height, gpu, resources, audio, fetch, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_ws_bridge(
+        &mut self,
+        owner: SessionId,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+    ) -> Result<AbiInstanceId, AbiError> {
         if self.instances.len() >= self.limits.max_instances {
             return Err(AbiError::InstanceLimitExceeded);
         }
@@ -1462,6 +2044,8 @@ impl AbiManager {
             gpu,
             resources,
             audio,
+            fetch,
+            ws,
         )?;
         let id = AbiInstanceId(self.next_id);
         self.next_id = next_id;
@@ -1519,6 +2103,43 @@ impl AbiManager {
         resources: Option<&mut dyn ResourceBridge>,
         audio: Option<&mut dyn AudioBridge>,
     ) -> Result<AbiFrameReport, AbiError> {
+        self.step_frame_with_fetch_bridge(
+            caller, id, dt_ms, now_ms, events, gpu, resources, audio, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_frame_with_fetch_bridge(
+        &mut self,
+        caller: SessionId,
+        id: AbiInstanceId,
+        dt_ms: u32,
+        now_ms: u64,
+        events: Vec<AbiEvent>,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+    ) -> Result<AbiFrameReport, AbiError> {
+        self.step_frame_with_ws_bridge(
+            caller, id, dt_ms, now_ms, events, gpu, resources, audio, fetch, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_frame_with_ws_bridge(
+        &mut self,
+        caller: SessionId,
+        id: AbiInstanceId,
+        dt_ms: u32,
+        now_ms: u64,
+        events: Vec<AbiEvent>,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+    ) -> Result<AbiFrameReport, AbiError> {
         let entry = self
             .instances
             .get_mut(&id.0)
@@ -1528,7 +2149,7 @@ impl AbiManager {
         }
         entry
             .instance
-            .step_frame(dt_ms, now_ms, events, gpu, resources, audio)
+            .step_frame(dt_ms, now_ms, events, gpu, resources, audio, fetch, ws)
     }
 
     pub fn destroy(&mut self, caller: SessionId, id: AbiInstanceId) -> Result<(), AbiError> {
@@ -1562,6 +2183,32 @@ impl AbiManager {
         resources: Option<&mut dyn ResourceBridge>,
         audio: Option<&mut dyn AudioBridge>,
     ) -> Result<(), AbiError> {
+        self.destroy_with_fetch_bridge(caller, id, gpu, resources, audio, None)
+    }
+
+    pub fn destroy_with_fetch_bridge(
+        &mut self,
+        caller: SessionId,
+        id: AbiInstanceId,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+    ) -> Result<(), AbiError> {
+        self.destroy_with_ws_bridge(caller, id, gpu, resources, audio, fetch, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn destroy_with_ws_bridge(
+        &mut self,
+        caller: SessionId,
+        id: AbiInstanceId,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+    ) -> Result<(), AbiError> {
         let entry = self
             .instances
             .get(&id.0)
@@ -1572,7 +2219,7 @@ impl AbiManager {
         if let Some(mut removed) = self.instances.remove(&id.0) {
             removed
                 .instance
-                .destroy_bridge_resources(gpu, resources, audio);
+                .destroy_bridge_resources(gpu, resources, audio, fetch, ws);
         }
         Ok(())
     }
@@ -1639,6 +2286,8 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
         let ev = AbiEvent {
@@ -1648,7 +2297,7 @@ mod tests {
             c: 0,
         };
         let report = instance
-            .step_frame(16, 0x55, vec![ev], None, None, None)
+            .step_frame(16, 0x55, vec![ev], None, None, None, None, None)
             .unwrap();
         assert_eq!(report.events_consumed, 1);
         assert_eq!(report.logs, vec!["tick"]);
@@ -1722,10 +2371,12 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
         assert_eq!(
-            inf_inst.step_frame(16, 10, Vec::new(), None, None, None),
+            inf_inst.step_frame(16, 10, Vec::new(), None, None, None, None, None),
             Err(AbiError::OutOfFuel)
         );
 
@@ -1753,6 +2404,8 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
         let ev = AbiEvent {
@@ -1762,7 +2415,7 @@ mod tests {
             c: 0,
         };
         let report = oob_inst
-            .step_frame(16, 10, vec![ev], None, None, None)
+            .step_frame(16, 10, vec![ev], None, None, None, None, None)
             .unwrap();
         assert_eq!(report.presented, None);
         assert_eq!(report.events_consumed, 0);
