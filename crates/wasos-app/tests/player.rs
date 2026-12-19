@@ -579,3 +579,178 @@ fn progressive_av_tamper_and_shutdown_attack() {
     assert_eq!(blocks.inflight_reads, 0);
     assert_eq!(blocks.reserved_bytes, 0);
 }
+
+#[test]
+fn lab_player_visible() {
+    // Con el laboratorio activo se puede repetir contra los archivos locales reales.
+    let server = LoopbackServer::start();
+    let (addr, path) = match std::env::var("WASOS_LAB_PLAYER") {
+        Ok(name) => {
+            assert!(matches!(
+                name.as_str(),
+                "player" | "player2" | "player3" | "player4"
+            ));
+            ("127.0.0.1:8080".parse().unwrap(), format!("/{name}.wasm"))
+        }
+        Err(_) => {
+            let stream = build_av_stream(&[YUV_RED, YUV_GREEN, YUV_BLUE]);
+            publish_av(
+                &server,
+                "/player.wasm",
+                "/player.bao",
+                "/player.idx",
+                &stream,
+            );
+            (server.addr, "/player.wasm".to_owned())
+        }
+    };
+    let host = wasos_app::boot().unwrap();
+    let origin = VerifiedOrigin::http_loopback("localhost", Some(addr.port())).unwrap();
+    let tab = host.open_tab(origin).unwrap();
+    let session = host.tab_session(tab).unwrap();
+    let url = format!("http://localhost:{}{}", addr.port(), path);
+    let previous = if path == "/player.wasm" && addr != server.addr {
+        // La última tarjeta se ve al bajar hasta el final de la cuadrícula de dos columnas.
+        let index = host
+            .navigate_and_load_wasm(
+                session,
+                addr,
+                "http://localhost:8080/index.wasm",
+                800,
+                484,
+                None,
+                None,
+            )
+            .unwrap();
+        host.step_abi_app(session, index.instance, 16, 0, vec![])
+            .unwrap();
+        let event = |kind, a, b| AbiEvent { kind, a, b, c: 0 };
+        let report = host
+            .step_abi_app(
+                session,
+                index.instance,
+                16,
+                16,
+                vec![
+                    event(AbiEventKind::Wheel, (-20i32) as u32, 0),
+                    event(AbiEventKind::MouseDown, 540, 380),
+                ],
+            )
+            .unwrap();
+        let request = report.nav_request.expect("clic en Player Media");
+        let decision = host.evaluate_nav_request(&index.origin, &request).unwrap();
+        assert!(
+            matches!(decision, wasos_protocol::NavDecision::LoadSameOrigin { target_url, .. } if target_url == url)
+        );
+        Some(index.instance)
+    } else {
+        None
+    };
+    let loaded = host
+        .navigate_and_load_wasm(session, addr, &url, 64, 64, None, previous)
+        .unwrap();
+    let generation = host.nav_current(session).unwrap().unwrap().generation;
+    assert_eq!(
+        host.auto_mount_manifest(session, addr, &loaded.url, generation)
+            .unwrap()
+            .len(),
+        1
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut first = None;
+    let mut changed = false;
+    let mut previous = 0;
+    let mut time = 0;
+    // En laboratorio comprobar la reproducción hasta la última muestra de cada parte.
+    let expected = if addr == server.addr {
+        3 * AUDIO_FRAMES_PER_VIDEO as u64
+    } else {
+        let manifest = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/player-media")
+                .join(format!("{}.wasman", &path[1..])),
+        )
+        .unwrap();
+        let size: u64 = manifest
+            .lines()
+            .nth(1)
+            .unwrap()
+            .split('\t')
+            .nth(3)
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!((size - 16) % 13824, 0);
+        (size - 16) / 13824 * 1920
+    };
+    loop {
+        time += 16;
+        let rep = host
+            .step_abi_app(session, loaded.instance, 16, time, Vec::new())
+            .unwrap();
+        let stats = host.audio_stats().unwrap();
+        assert!(
+            Instant::now() < deadline,
+            "reproducción detenida: {stats:?}"
+        );
+        if rep.gpu_submitted && stats.total_frames_written > previous {
+            let image = host.render_gpu_offscreen(session, 32, 32).unwrap();
+            changed |= first.get_or_insert_with(|| image.clone()) != &image;
+            previous = stats.total_frames_written;
+        }
+        host.audio_drain_all(1920).unwrap();
+        if host.audio_stats().unwrap().total_frames_played >= expected {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(changed);
+    assert_eq!(host.audio_stats().unwrap().total_frames_written, expected);
+    host.close_tab(tab).unwrap();
+    assert_eq!(host.audio_stats().unwrap().active_streams, 0);
+    assert_eq!(host.blocks_async_stats().unwrap().inflight_reads, 0);
+    assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+}
+
+#[test]
+fn lab_player_missing_resource() {
+    let server = LoopbackServer::start();
+    let stream = build_av_stream(&[YUV_RED, YUV_GREEN]);
+    publish_av(
+        &server,
+        "/player.wasm",
+        "/player.bao",
+        "/player.idx",
+        &stream,
+    );
+    server.routes.lock().unwrap().remove("/player.bao");
+    let host = wasos_app::boot().unwrap();
+    let tab = host
+        .open_tab(VerifiedOrigin::http_loopback("localhost", Some(server.port())).unwrap())
+        .unwrap();
+    let session = host.tab_session(tab).unwrap();
+    let loaded = host
+        .navigate_and_load_wasm(
+            session,
+            server.addr,
+            &format!("http://localhost:{}/player.wasm", server.port()),
+            64,
+            64,
+            None,
+            None,
+        )
+        .unwrap();
+    let generation = host.nav_current(session).unwrap().unwrap().generation;
+    assert_eq!(
+        host.auto_mount_manifest(session, server.addr, &loaded.url, generation)
+            .unwrap()
+            .len(),
+        1
+    );
+    let report = wait_for_error_frame(&host, session, loaded.instance, &mut 0);
+    assert!(!report.gpu_submitted);
+    assert_eq!(host.audio_stats().unwrap().total_frames_written, 0);
+    host.close_tab(tab).unwrap();
+    assert_eq!(host.blocks_async_stats().unwrap().active_resources, 0);
+    assert_eq!(host.blocks_async_stats().unwrap().reserved_bytes, 0);
+}

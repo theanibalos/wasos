@@ -53,6 +53,28 @@ class Lab(unittest.TestCase):
                         body = gzip.decompress(body)
                     self.assertEqual(body, original)
 
+    def test_player_assets(self):
+        media = ROOT / "target/player-media"
+        for name in ("player", "player2", "player3", "player4"):
+            if not (media / f"{name}.wasm.wasman").is_file():
+                self.assertEqual(self.get(f"/{name}.wasm.wasman")[0], 404)
+                continue
+            with self.subTest(player=name):
+                self.assertEqual(self.get(f"/{name}.wasm")[2], (WWW / "player.wasm").read_bytes())
+                for suffix in ("wasm.wasman", "idx"):
+                    status, _, body = self.get(f"/{name}.{suffix}")
+                    self.assertEqual(status, 200)
+                    self.assertEqual(body, (media / f"{name}.{suffix}").read_bytes())
+                pack = media / f"{name}.bao"
+                status, headers, body = self.get(f"/{name}.bao", {"Range": "bytes=0-63"})
+                self.assertEqual(status, 206)
+                self.assertEqual(headers["Content-Range"], f"bytes 0-63/{pack.stat().st_size}")
+                self.assertNotIn("Content-Encoding", headers)
+                with pack.open("rb") as stream:
+                    self.assertEqual(body, stream.read(64))
+        for path in ("/player.mp4", "/index.wasm.wasman", "/player5.bao", "/player.idx.bak"):
+            self.assertEqual(self.get(path)[0], 404)
+
     def test_lab_private_files(self):
         from tempfile import NamedTemporaryFile
         with NamedTemporaryFile(dir=WWW, suffix=".txt") as private:

@@ -55,6 +55,7 @@
 - `input.rs` (294 líneas): `GamepadEvent`, `ImeEvent`, `KeyAction`, `PointerAction`, `InputEvent`, `FocusTarget`, `InputError`, `InputLimits` (+2)
 - `kernel.rs` (86 líneas): `FrameError`, `Frame`, `SessionId`, `Scope`, `Token`, `SendError`, `RequestId`, `Provider` (+1)
 - `manifest.rs` (171 líneas): `ManifestError`, `ManifestResource`, `ResourceManifest`
+- `media.rs` (268 líneas): `MediaDecoderId`, `MediaCodec`, `MediaPixelFormat`, `MediaError`, `MediaLimits`, `MediaPacketHeader`, `MediaDecodedMeta`, `MediaBridge`
 - `nav.rs` (149 líneas): `NavMode`, `NavGeneration`, `NavError`, `AppRoute`, `HistoryEntry`, `NavLimits`
 - `net.rs` (828 líneas): `NetError`, `NetUrl`, `NetMethod`, `RequestKind`, `NetRequest`, `NetResponse`, `NetLimits`, `DnsResolver` (+14)
 - `shell.rs` (255 líneas): `TabId`, `ShellError`, `BackgroundTabPolicy`, `BackgroundTabScheduler`, `Rect`, `VerifiedOrigin`

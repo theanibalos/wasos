@@ -2,6 +2,12 @@
 
 Primero leer el [mapa vivo de contexto](AI_CONTEXT.md), [visión](VISION.md), [principios](PRINCIPLES.md), [arquitectura](ARCHITECTURE.md), [amenazas](SECURITY.md) y [checklist](ROADMAP_CHECKLIST.md). Consultar [decisiones pendientes](OPEN_QUESTIONS.md) antes de resolver una cuestión aplazada. Tras cambiar crates, features, contratos en `wasos-protocol` o módulos en `wasos-app/src/{wiring,host}/`, ejecutar `python3 scripts/gen-ai-context.py` y comprobar fronteras/deriva con `python3 scripts/gen-ai-context.py --check`.
 
+## Cómo mantener cada cambio fácil de continuar
+
+- Ubicar en AI_CONTEXT.md el contrato, el proveedor y el punto de ensamblaje del ID. Usar la ruta mínima que permita probar el caso de uso. Mantener las decisiones del host fuera del proveedor y los detalles de bibliotecas nativas fuera de la ABI del guest. Justificar una abstracción nueva con una necesidad actual.
+- Antes de implementar, identificar quién autoriza, qué datos cruzan la frontera, qué límites se aplican y cómo se cancela el trabajo. Mantener esas garantías en el prototipo. Para el endurecimiento aplazado, indicar qué pieza se podrá sustituir o aislar y qué prueba protegerá el comportamiento observable.
+- Usar la ficha y la evidencia existentes para el relevo. Dejar las rutas y el caso de prueba que permiten continuar sin reconstruir el contexto de la conversación. Actualizar el [registro por componente](SECURITY.md#registro-por-componente) con el riesgo pendiente, el ID que lo cubre y el uso restringido mientras tanto.
+
 ## Destino de compilación y pruebas
 
 Leer el [manual de desarrollo](docs/DESARROLLO.md). El ID activo se obtiene de ROADMAP_CHECKLIST.md.

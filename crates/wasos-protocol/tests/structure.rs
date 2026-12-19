@@ -5,7 +5,7 @@ use std::path::Path;
 
 const EXPECTED_MODULES: &[&str] = &[
     "kernel", "worker", "shell", "data", "surface", "input", "fs", "net", "https", "nav", "cache",
-    "blocks", "abi", "audio", "display", "gpu", "manifest", "storage", "ws",
+    "blocks", "abi", "audio", "display", "gpu", "manifest", "media", "storage", "ws",
 ];
 
 #[test]
@@ -13,6 +13,10 @@ fn protocol_domain_modules_reexport_api() {
     assert_eq!(
         TypeId::of::<wasos_protocol::manifest::ResourceManifest>(),
         TypeId::of::<wasos_protocol::ResourceManifest>()
+    );
+    assert_eq!(
+        TypeId::of::<wasos_protocol::media::MediaLimits>(),
+        TypeId::of::<wasos_protocol::MediaLimits>()
     );
     assert_eq!(
         TypeId::of::<wasos_protocol::kernel::Frame<'static>>(),

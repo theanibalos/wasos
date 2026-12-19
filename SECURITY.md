@@ -46,3 +46,23 @@ Resumen verificable del estado real frente a ataques de JIT, canal lateral, driv
 - [ ] **Confinamiento Linux a nivel de kernel en subprocesos:** activar `seccomp-bpf` estricto (lista mínima de syscalls), `PR_SET_NO_NEW_PRIVS`, espacios de nombres vacíos (`user`/`net`/`mnt`/`pid`) y descarte de capacidades tras inicializar el worker.
 - [ ] **Aislamiento y tiempo de ejecución GPU** · Vulkan y el compilador de shaders aún se ejecutan dentro del host. La validación no acota el tiempo de ejecución de un shader ni la memoria interna del controlador. Reservar la demo para módulos de laboratorio hasta aislar el servicio y supervisar su consumo.
 - [ ] **Higiene continua de dependencias y fuzzing:** auditoría periódica de CVEs en `wasmtime`/`cranelift`/`rustls` y fuzzing continuo de parsers, IPC y límites del ABI.
+
+## Registro por componente
+
+Durante la validación local, trabajar con módulos y muestras controlados. La etiqueta «local» nunca otorga permisos. Mantener desde el primer cambio los límites de entrada y recursos, la comprobación de titular y generación, la revocación y una prueba adversarial. El endurecimiento posterior no justifica omitir esas propiedades ni cerrar un ID con una vulneración de aislamiento conocida.
+
+En cada ID del [checklist](ROADMAP_CHECKLIST.md), actualizar la fila del componente o crearla. Enlazar la evidencia del control probado y describir qué queda pendiente, cómo verificarlo y qué uso sigue bloqueado. Si aparece un riesgo sin ID, asignarle seguimiento en el checklist antes del cierre. Una fila de planificación no acredita una defensa implementada. Mantener el historial de cierres en docs/evidence.
+
+| Componente | Amenaza y control exigido al construir | Pendiente antes de ampliar el uso |
+|---|---|---|
+| Navegación y ABI | Evitar heredar autoridad durante init y revocar al cambiar de generación (OR01). | UI00, IPC01–04, UI01–02 y LX00–03. Probar hijo hostil, bloqueo y aislamiento real antes de apps externas. |
+| Archivos | Elección explícita, lectura acotada del mismo recurso y revocación (OS01–02, FSR01). | BR05 y UX01. Verificar sustitución y combinación de archivo y red antes de abrir acceso a terceros. |
+| Media | MP4 y pistas son entradas hostiles. Limitar tamaños antes de reservar, tiempos y colas. El host elige el auxiliar instalado. Impedir que el módulo indique ejecutable, plugin, ruta o URL. Aislar parser y codecs nativos, validar también sus salidas y liberar referencias (MED00–07, incluidos MED01A, MED04A, MED05A y MUS01). | LAB02 permite hasta cuatro partes en loopback. Preparar solo archivos de confianza con FFmpeg local sin aislamiento. Los derivados son legibles por otros procesos locales. MPK01, BR08, DEP01, FZ01 y REL01. Incluir dependencias nativas, versiones compatibles, actualización del auxiliar, corpus MP4/H.264/AAC y recuperación tras caída. Verificar el confinamiento del proceso multimedia por separado del worker Wasm. |
+| Audio | Evitar mezcla entre sesiones, limitar PCM pendiente y silenciar al cerrar (MED04–06 y MUS01). | BR02 y BR08. Probar que una caída no deja muestras sonando. |
+| GPU y superficies | Comprobar sesión, generación, planos, dimensiones, stride y vida útil de texturas (MED05, TX04). | FB01–03 y GP01–03. Comprobar mutación concurrente, cuotas y protección de la barra. Mantener shaders ajenos fuera del perfil admitido hasta verificarlo. |
+| Caché | Al saturarse, conservar límites, integridad y permisos entre orígenes. Separar contenido descartable de datos personales (C06). | C06 y REL01. Verificar que la presión de un origen no permite leer datos ajenos ni reactivar concesiones. Revisar privacidad y espacio libre antes de habilitar persistencia o deduplicación entre orígenes. |
+| Storage | Vincular claves al origen del host y limitar disco. Evitar colisiones de nombres locales (KV01–02 y APP01). | BR09 y REL01. Demostrar separación al reiniciar, borrado selectivo y política de persistencia visible. |
+| Entrada y portapapeles | Validar foco, gesto y texto. Descartar respuestas tardías (OS01–05). | TB02, BG01, GAME01, IPC04 y BR06. Probar que un hijo no puede inventar una activación ni leer sin foco. |
+| Red | Autorizar destino y acotar respuestas, canales y colas. Conservar [NW02](docs/evidence/NW02.md) y [NW03](docs/evidence/NW03.md). | BR03–04, PUB01 y UX01. Revalidar destino, cancelación y permisos combinados en el proceso aislado. |
+
+**Plantilla de seguimiento** · Componente e ID de origen, entrada hostil, autoridad y límite, control probado con enlace, riesgo residual, uso restringido, ID pendiente, prueba de cierre y evidencia final.

@@ -23,6 +23,22 @@ Desde la raíz, ejecuta `./dev --help`. La compilación local es el camino princ
 4. Al editar una demo en `examples/`, recompílala con el comando wasm del destino elegido. La primera compilación local de demos necesita `rustup target add wasm32-unknown-unknown`. Nginx lee los cambios de `www/` directamente. Vuelve a abrir la URL.
 5. `./dev lab` inicia Nginx y verifica los módulos, el catálogo, los rangos y la compresión. Requiere el comando brotli. Tras modificar el Dockerfile usa `docker compose -f infra/docker-compose.yml up -d --build`. Para detener Nginx usa `./dev down`.
 
+## Vídeo de laboratorio (LAB02)
+
+Desde la raíz, antes del primer arranque de Docker, crea el directorio con tu usuario. Si ya hay una muestra preparada, basta con `./dev lab` y la última orden para abrirla con el binario existente.
+
+```sh
+mkdir -p target/player-media
+cargo run --locked -p wasos-blocks --example player
+./dev lab
+./dev build
+./dev run http://localhost:8080/player.wasm
+```
+
+El ejemplo usa FFmpeg local para preparar cinco segundos de imagen y tono. **Cada publicación reemplaza la muestra anterior**. Para preparar en su lugar un archivo de confianza con vídeo y audio usa `cargo run --locked -p wasos-blocks --example player -- "$HOME/Videos/hamster.mp4"`. Hazlo con el reproductor cerrado. El original permanece fuera del servidor. Los derivados en `target/player-media/` son accesibles desde otros procesos locales mientras Nginx esté activo. No subirlos. `./dev down` detiene el servicio y conserva los archivos.
+
+Player Media abre la primera parte desde el índice. Espacio o clic pausa y reanuda. Cada parte dura hasta 11 s y hay un máximo de cuatro (primeros 44 s). Para continuar, cambia el nombre en la URL por `player2.wasm`, `player3.wasm` o `player4.wasm`. Todas usan el mismo reproductor. La conversión a WASAV01 a 64 × 64 y 25 fps pierde detalle. El navegador aún necesita MED05A para abrir el MP4 directamente.
+
 ## Pruebas y entrega
 
 Para ejecutar un caso por nombre se usa el paquete, un filtro y después las opciones de Cargo. Comprueba el nombre del caso en la salida. Un filtro que no ejecute ninguna prueba aprobada falla.

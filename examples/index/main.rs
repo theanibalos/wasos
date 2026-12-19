@@ -80,7 +80,7 @@ struct AppCard {
     kind: CardKind,
 }
 
-const CARDS: [AppCard; 11] = [
+const CARDS: [AppCard; 12] = [
     AppCard {
         title: "Blog WasOS",
         desc: "Lectura responsive #![no_std] con scroll y enlaces",
@@ -156,6 +156,13 @@ const CARDS: [AppCard; 11] = [
         desc: "Requiere un recurso montado",
         target: "/progressive.wasm",
         tag: "STREAM",
+        kind: CardKind::SameOrigin,
+    },
+    AppCard {
+        title: "Player Media",
+        desc: "Audio y video raw (requiere manifiesto)",
+        target: "/player.wasm",
+        tag: "MEDIA",
         kind: CardKind::SameOrigin,
     },
 ];
