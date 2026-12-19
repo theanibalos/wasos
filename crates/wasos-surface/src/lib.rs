@@ -179,20 +179,7 @@ impl SurfaceManager {
 
         if needs_alloc {
             let bytes = self.limits.validate_dimensions(width, height)?;
-            let next_total = self
-                .allocated_bytes
-                .checked_add(bytes)
-                .ok_or(SurfaceError::BudgetExceeded)?;
-            if next_total > self.limits.max_total_bytes {
-                return Err(SurfaceError::BudgetExceeded);
-            }
-            let buf = vec![0u8; bytes];
-            let record = self
-                .surfaces
-                .get_mut(&id.0)
-                .ok_or(SurfaceError::SurfaceNotFound)?;
-            record.framebuffer = Some(buf);
-            self.allocated_bytes = next_total;
+            self.alloc_framebuffer(id, bytes)?;
         }
 
         let record = self
@@ -208,6 +195,61 @@ impl SurfaceManager {
         }
         record.frame_seq = record.frame_seq.saturating_add(1);
         Ok(record.frame_seq)
+    }
+
+    pub fn present_rgba(
+        &mut self,
+        caller: SessionId,
+        id: SurfaceId,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<u64, SurfaceError> {
+        let (rec_w, rec_h, needs_alloc) = {
+            let record = self.record_for_owner(caller, id)?;
+            (record.width, record.height, record.framebuffer.is_none())
+        };
+        if width != rec_w || height != rec_h {
+            return Err(SurfaceError::InvalidDimensions);
+        }
+        let expected_bytes = self.limits.validate_dimensions(width, height)?;
+        if rgba.len() != expected_bytes {
+            return Err(SurfaceError::InvalidCommand);
+        }
+
+        if needs_alloc {
+            self.alloc_framebuffer(id, expected_bytes)?;
+        }
+
+        let record = self
+            .surfaces
+            .get_mut(&id.0)
+            .ok_or(SurfaceError::SurfaceNotFound)?;
+        let fb = record
+            .framebuffer
+            .as_mut()
+            .ok_or(SurfaceError::SurfaceNotFound)?;
+        fb.copy_from_slice(rgba);
+        record.frame_seq = record.frame_seq.saturating_add(1);
+        Ok(record.frame_seq)
+    }
+
+    fn alloc_framebuffer(&mut self, id: SurfaceId, bytes: usize) -> Result<(), SurfaceError> {
+        let next_total = self
+            .allocated_bytes
+            .checked_add(bytes)
+            .ok_or(SurfaceError::BudgetExceeded)?;
+        if next_total > self.limits.max_total_bytes {
+            return Err(SurfaceError::BudgetExceeded);
+        }
+        let buf = vec![0u8; bytes];
+        let record = self
+            .surfaces
+            .get_mut(&id.0)
+            .ok_or(SurfaceError::SurfaceNotFound)?;
+        record.framebuffer = Some(buf);
+        self.allocated_bytes = next_total;
+        Ok(())
     }
 
     pub fn pixel(

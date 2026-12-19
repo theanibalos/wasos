@@ -5,4 +5,5 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+bao = "0.13.1"
 wasos-protocol = { path = "../wasos-protocol" }

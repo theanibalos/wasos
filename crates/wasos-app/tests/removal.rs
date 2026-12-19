@@ -28,13 +28,16 @@ fn copy_tree(src: &Path, dst: &Path) {
 }
 
 fn cargo(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO"))
-        .current_dir(root)
-        .env("CARGO_TARGET_DIR", root.join("target"))
-        .args(args)
-        .arg("--offline")
-        .output()
-        .unwrap()
+    let mut cmd = Command::new(env!("CARGO"));
+    cmd.current_dir(root)
+        // Una ruta absoluta distinta por copia invalida la caché de dependencias.
+        .env_remove("CARGO_TARGET_DIR");
+    if let Some(sep) = args.iter().position(|arg| *arg == "--") {
+        cmd.args(&args[..sep]).arg("--offline").args(&args[sep..]);
+    } else {
+        cmd.args(args).arg("--offline");
+    }
+    cmd.output().unwrap()
 }
 
 fn checked(output: Output) -> String {
@@ -51,10 +54,28 @@ fn workspace_copy(removed: &str, case: &str) -> CopyDir {
         .ancestors()
         .nth(2)
         .unwrap();
-    let path = std::env::temp_dir().join(format!("wasos-{}-{case}-{removed}", std::process::id()));
-    fs::create_dir(&path).unwrap();
+    // Las dependencias generadas incorporan la ruta de compilación. Repetir el
+    // nombre solo tras borrar la copia completa. create_dir reserva el sitio
+    // de forma exclusiva y nunca adopta un directorio ya existente.
+    let pid = std::process::id();
+    let slot = std::env::temp_dir().join(format!("wasos-{pid}-cache"));
+    let path = if std::env::var_os("WASOS_REMOVAL_CACHE").is_some() && fs::create_dir(&slot).is_ok()
+    {
+        slot
+    } else {
+        let path = std::env::temp_dir().join(format!("wasos-{pid}-{case}-{removed}"));
+        fs::create_dir(&path).unwrap();
+        path
+    };
     let copy = CopyDir(path);
     let root = &copy.0;
+    // La ruta se resuelve desde la copia incluso en los subprocesos de cargo test.
+    fs::create_dir(root.join(".cargo")).unwrap();
+    fs::write(
+        root.join(".cargo/config.toml"),
+        "[build]\ntarget-dir = \"target\"\n",
+    )
+    .unwrap();
     for file in ["Cargo.toml", "Cargo.lock"] {
         fs::copy(source.join(file), root.join(file)).unwrap();
     }
@@ -62,6 +83,66 @@ fn workspace_copy(removed: &str, case: &str) -> CopyDir {
         copy_tree(&source.join(dir), &root.join(dir));
     }
     copy
+}
+
+fn strip_registrations(wiring_mod: &Path, targets: &[&str]) {
+    let text = fs::read_to_string(wiring_mod).unwrap();
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    for target in targets {
+        let index = lines
+            .iter()
+            .position(|line| line.trim() == *target)
+            .unwrap_or_else(|| panic!("no se encontró `{target}` en {}", wiring_mod.display()));
+        let mut start = index;
+        if start > 0 && lines[start - 1].trim().starts_with("#[path =") {
+            start -= 1;
+        }
+        if start > 0 {
+            let prev = lines[start - 1].trim();
+            if prev.starts_with("#[cfg(") {
+                start -= 1;
+            } else if prev == ")]" || prev == "))]" {
+                let mut attr_start = start - 1;
+                while !lines[attr_start].trim().starts_with("#[cfg(") {
+                    assert!(
+                        attr_start > 0,
+                        "#[cfg( sin cierre al preceder `{target}` en {}",
+                        wiring_mod.display()
+                    );
+                    attr_start -= 1;
+                }
+                start = attr_start;
+            }
+        }
+        lines.drain(start..=index);
+    }
+    fs::write(wiring_mod, lines.join("\n") + "\n").unwrap();
+}
+
+fn assert_missing_registration_fails(root: &Path, feature: &str) {
+    let broken = cargo(
+        root,
+        &[
+            "rustc",
+            "--locked",
+            "-p",
+            "wasos-app",
+            "--lib",
+            "--no-default-features",
+            "--",
+            "-D",
+            "unexpected-cfgs",
+        ],
+    );
+    assert!(
+        !broken.status.success(),
+        "se esperaba fallo por registro olvidado de `{feature}`"
+    );
+    let stderr = String::from_utf8_lossy(&broken.stderr);
+    assert!(
+        stderr.contains(&format!("`{feature}`")),
+        "stderr no menciona `{feature}`:\n{stderr}"
+    );
 }
 
 fn without(removed: &str, case: &str) -> CopyDir {
@@ -74,32 +155,23 @@ fn without(removed: &str, case: &str) -> CopyDir {
     assert!(String::from_utf8_lossy(&broken.stderr).contains(&format!("wasos-{removed}")));
 
     let app = root.join("crates/wasos-app");
-    for (file, markers) in [
-        (
-            "Cargo.toml",
-            [format!("wasos-{removed} ="), format!("{removed} =")],
-        ),
-        (
-            "src/wiring.rs",
-            [
-                format!("#[cfg(feature = \"{removed}\")]"),
-                format!("_kernel.register(wasos_{removed}::"),
-            ],
-        ),
-    ] {
-        let path = app.join(file);
-        let text = fs::read_to_string(&path).unwrap();
-        let mut lines: Vec<_> = text.lines().collect();
-        for marker in markers {
-            let index = lines
-                .iter()
-                .position(|line| line.trim_start().starts_with(&marker))
-                .unwrap();
-            lines.remove(index);
-        }
-        fs::write(path, lines.join("\n") + "\n").unwrap();
+    let path = app.join("Cargo.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<_> = text.lines().collect();
+    for marker in [format!("wasos-{removed} ="), format!("{removed} =")] {
+        let index = lines
+            .iter()
+            .position(|line| line.trim_start().starts_with(&marker))
+            .unwrap();
+        lines.remove(index);
     }
+    fs::write(path, lines.join("\n") + "\n").unwrap();
     checked(cargo(root, &["generate-lockfile"]));
+    assert_missing_registration_fails(root, removed);
+    strip_registrations(
+        &app.join("src/wiring/mod.rs"),
+        &[&format!("_kernel.register(wasos_{removed}::Stub)?;")],
+    );
     let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
     assert!(!lock.contains(&format!("wasos-{removed}")));
     copy
@@ -157,35 +229,26 @@ fn remove_worker() {
             !line.starts_with("wasos-worker =")
                 && !line.starts_with("worker-local =")
                 && !line.starts_with("worker-process =")
+                && !line.starts_with("abi =")
         })
         .collect();
     fs::write(manifest, kept.join("\n") + "\n").unwrap();
 
-    let wiring = app.join("src/wiring.rs");
-    let mut text = fs::read_to_string(&wiring).unwrap();
-    for (marker, end) in [
-        (
-            r#"    #[cfg(feature = "worker-process")]"#,
-            "host.install_process()?;",
-        ),
-        (
-            r#"    #[cfg(all(feature = "worker-local", not(feature = "worker-process")))]"#,
-            "host.install_local()?;",
-        ),
-        (r#"    #[cfg(feature = "worker-local")]"#, "\n    }"),
-        (r#"    #[cfg(feature = "worker-process")]"#, "\n    }"),
-        (r#"#[cfg(feature = "worker-process")]"#, "\n}"),
-        (
-            r#"    #[cfg(any(feature = "worker-local", feature = "worker-process"))]"#,
-            "return wasos_worker::run_child_stdio();",
-        ),
-    ] {
-        let start = text.find(marker).unwrap();
-        let stop = start + text[start..].find(end).unwrap() + end.len();
-        text.replace_range(start..stop, "");
-    }
-    fs::write(wiring, text).unwrap();
+    fs::remove_file(app.join("src/wiring/worker.rs")).unwrap();
+    fs::remove_file(app.join("src/wiring/abi.rs")).unwrap();
     checked(cargo(root, &["generate-lockfile"]));
+    assert_missing_registration_fails(root, "worker-local");
+    strip_registrations(
+        &app.join("src/wiring/mod.rs"),
+        &[
+            "mod worker;",
+            "mod abi;",
+            "host.install_process()?;",
+            "host.install_local()?;",
+            "host.install_abi()?;",
+            "return worker::run_child_stdio();",
+        ],
+    );
     let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
     assert!(!lock.contains("wasos-worker") && !lock.contains("wasmtime"));
     checked(cargo(
@@ -314,20 +377,13 @@ fn remove_shell() {
         .collect();
     fs::write(manifest, kept.join("\n") + "\n").unwrap();
 
-    let wiring = app.join("src/wiring.rs");
-    let mut text = fs::read_to_string(&wiring).unwrap();
-    for (marker, end) in [
-        (r#"    #[cfg(feature = "shell")]"#, "host.install_shell()?;"),
-        (r#"    #[cfg(feature = "shell")]"#, "\n    }"),
-        (r#"#[cfg(feature = "shell")]"#, "\n}"),
-        (r#"#[cfg(feature = "shell")]"#, "\n}"),
-    ] {
-        let start = text.find(marker).unwrap();
-        let stop = start + text[start..].find(end).unwrap() + end.len();
-        text.replace_range(start..stop, "");
-    }
-    fs::write(wiring, text).unwrap();
+    fs::remove_file(app.join("src/wiring/shell.rs")).unwrap();
     checked(cargo(root, &["generate-lockfile"]));
+    assert_missing_registration_fails(root, "shell");
+    strip_registrations(
+        &app.join("src/wiring/mod.rs"),
+        &["mod shell;", "host.install_shell()?;"],
+    );
     let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
     assert!(!lock.contains("wasos-shell"));
     checked(cargo(
@@ -409,24 +465,13 @@ fn remove_data() {
         .collect();
     fs::write(manifest, kept.join("\n") + "\n").unwrap();
 
-    let wiring = app.join("src/wiring.rs");
-    let mut text = fs::read_to_string(&wiring).unwrap();
-    for (marker, end) in [
-        (
-            r#"    #[cfg(feature = "data-plane")]"#,
-            "host.install_data_plane()?;",
-        ),
-        (r#"    #[cfg(feature = "data-plane")]"#, "\n    }"),
-        (r#"    #[cfg(feature = "data-plane")]"#, "\n    }"),
-        (r#"#[cfg(feature = "data-plane")]"#, "\n}"),
-        (r#"#[cfg(feature = "data-plane")]"#, "\n}"),
-    ] {
-        let start = text.find(marker).unwrap();
-        let stop = start + text[start..].find(end).unwrap() + end.len();
-        text.replace_range(start..stop, "");
-    }
-    fs::write(wiring, text).unwrap();
+    fs::remove_file(app.join("src/wiring/data.rs")).unwrap();
     checked(cargo(root, &["generate-lockfile"]));
+    assert_missing_registration_fails(root, "data-plane");
+    strip_registrations(
+        &app.join("src/wiring/mod.rs"),
+        &["mod data;", "host.install_data_plane()?;"],
+    );
     let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
     assert!(!lock.contains("wasos-data"));
     checked(cargo(
@@ -512,24 +557,13 @@ fn remove_surface() {
         .collect();
     fs::write(manifest, kept.join("\n") + "\n").unwrap();
 
-    let wiring = app.join("src/wiring.rs");
-    let mut text = fs::read_to_string(&wiring).unwrap();
-    for (marker, end) in [
-        (
-            r#"    #[cfg(feature = "surface")]"#,
-            "host.install_surface()?;",
-        ),
-        (r#"    #[cfg(feature = "surface")]"#, "\n    }"),
-        (r#"    #[cfg(feature = "surface")]"#, "\n    }"),
-        (r#"#[cfg(feature = "surface")]"#, "\n}"),
-        (r#"#[cfg(feature = "surface")]"#, "\n}"),
-    ] {
-        let start = text.find(marker).unwrap();
-        let stop = start + text[start..].find(end).unwrap() + end.len();
-        text.replace_range(start..stop, "");
-    }
-    fs::write(wiring, text).unwrap();
+    fs::remove_file(app.join("src/wiring/surface.rs")).unwrap();
     checked(cargo(root, &["generate-lockfile"]));
+    assert_missing_registration_fails(root, "surface");
+    strip_registrations(
+        &app.join("src/wiring/mod.rs"),
+        &["mod surface;", "host.install_surface()?;"],
+    );
     let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
     assert!(!lock.contains("wasos-surface"));
     checked(cargo(
@@ -598,21 +632,13 @@ fn remove_input() {
         .collect();
     fs::write(manifest, kept.join("\n") + "\n").unwrap();
 
-    let wiring = app.join("src/wiring.rs");
-    let mut text = fs::read_to_string(&wiring).unwrap();
-    for (marker, end) in [
-        (r#"    #[cfg(feature = "input")]"#, "host.install_input()?;"),
-        (r#"    #[cfg(feature = "input")]"#, "\n    }"),
-        (r#"    #[cfg(feature = "input")]"#, "\n    }"),
-        (r#"#[cfg(feature = "input")]"#, "\n}"),
-        (r#"#[cfg(feature = "input")]"#, "\n}"),
-    ] {
-        let start = text.find(marker).unwrap();
-        let stop = start + text[start..].find(end).unwrap() + end.len();
-        text.replace_range(start..stop, "");
-    }
-    fs::write(wiring, text).unwrap();
+    fs::remove_file(app.join("src/wiring/input.rs")).unwrap();
     checked(cargo(root, &["generate-lockfile"]));
+    assert_missing_registration_fails(root, "input");
+    strip_registrations(
+        &app.join("src/wiring/mod.rs"),
+        &["mod input;", "host.install_input()?;"],
+    );
     let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
     assert!(!lock.contains("wasos-input"));
     checked(cargo(
@@ -682,21 +708,13 @@ fn remove_fs() {
         .collect();
     fs::write(manifest, kept.join("\n") + "\n").unwrap();
 
-    let wiring = app.join("src/wiring.rs");
-    let mut text = fs::read_to_string(&wiring).unwrap();
-    for (marker, end) in [
-        (r#"    #[cfg(feature = "fs")]"#, "host.install_fs()?;"),
-        (r#"    #[cfg(feature = "fs")]"#, "\n    }"),
-        (r#"    #[cfg(feature = "fs")]"#, "\n    }"),
-        (r#"#[cfg(feature = "fs")]"#, "\n}"),
-        (r#"#[cfg(feature = "fs")]"#, "\n}"),
-    ] {
-        let start = text.find(marker).unwrap();
-        let stop = start + text[start..].find(end).unwrap() + end.len();
-        text.replace_range(start..stop, "");
-    }
-    fs::write(wiring, text).unwrap();
+    fs::remove_file(app.join("src/wiring/fs.rs")).unwrap();
     checked(cargo(root, &["generate-lockfile"]));
+    assert_missing_registration_fails(root, "fs");
+    strip_registrations(
+        &app.join("src/wiring/mod.rs"),
+        &["mod fs;", "host.install_fs()?;"],
+    );
     let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
     assert!(!lock.contains("wasos-fs"));
     checked(cargo(
@@ -763,21 +781,13 @@ fn remove_net() {
         .collect();
     fs::write(manifest, kept.join("\n") + "\n").unwrap();
 
-    let wiring = app.join("src/wiring.rs");
-    let mut text = fs::read_to_string(&wiring).unwrap();
-    for (marker, end) in [
-        (r#"    #[cfg(feature = "net")]"#, "host.install_net()?;"),
-        (r#"    #[cfg(feature = "net")]"#, "\n    }"),
-        (r#"    #[cfg(feature = "net")]"#, "\n    }"),
-        (r#"#[cfg(feature = "net")]"#, "\n}"),
-        (r#"#[cfg(feature = "net")]"#, "\n}"),
-    ] {
-        let start = text.find(marker).unwrap();
-        let stop = start + text[start..].find(end).unwrap() + end.len();
-        text.replace_range(start..stop, "");
-    }
-    fs::write(wiring, text).unwrap();
+    fs::remove_file(app.join("src/wiring/net.rs")).unwrap();
     checked(cargo(root, &["generate-lockfile"]));
+    assert_missing_registration_fails(root, "net");
+    strip_registrations(
+        &app.join("src/wiring/mod.rs"),
+        &["mod net;", "host.install_net()?;"],
+    );
     let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
     assert!(!lock.contains("wasos-net"));
     checked(cargo(
@@ -846,21 +856,19 @@ fn remove_https() {
         .collect();
     fs::write(manifest, kept.join("\n") + "\n").unwrap();
 
-    let wiring = app.join("src/wiring.rs");
-    let mut text = fs::read_to_string(&wiring).unwrap();
-    for (marker, end) in [
-        (r#"    #[cfg(feature = "https")]"#, "host.install_https()?;"),
-        (r#"    #[cfg(feature = "https")]"#, "\n    }"),
-        (r#"    #[cfg(feature = "https")]"#, "\n    }"),
-        (r#"#[cfg(feature = "https")]"#, "\n}"),
-        (r#"#[cfg(feature = "https")]"#, "\n}"),
-    ] {
-        let start = text.find(marker).unwrap();
-        let stop = start + text[start..].find(end).unwrap() + end.len();
-        text.replace_range(start..stop, "");
-    }
-    fs::write(wiring, text).unwrap();
+    fs::remove_file(app.join("src/wiring/https.rs")).unwrap();
+    fs::remove_file(app.join("src/serve.rs")).unwrap();
     checked(cargo(root, &["generate-lockfile"]));
+    assert_missing_registration_fails(root, "https");
+    strip_registrations(
+        &app.join("src/wiring/mod.rs"),
+        &[
+            "mod https;",
+            "mod serve;",
+            "host.install_https()?;",
+            "return serve::run_serve_dir(dir, port);",
+        ],
+    );
     let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
     assert!(!lock.contains("wasos-https") && !lock.contains("rustls"));
     checked(cargo(
@@ -929,21 +937,13 @@ fn remove_nav() {
         .collect();
     fs::write(manifest, kept.join("\n") + "\n").unwrap();
 
-    let wiring = app.join("src/wiring.rs");
-    let mut text = fs::read_to_string(&wiring).unwrap();
-    for (marker, end) in [
-        (r#"    #[cfg(feature = "nav")]"#, "host.install_nav()?;"),
-        (r#"    #[cfg(feature = "nav")]"#, "\n    }"),
-        (r#"    #[cfg(feature = "nav")]"#, "\n    }"),
-        (r#"#[cfg(feature = "nav")]"#, "\n}"),
-        (r#"#[cfg(feature = "nav")]"#, "\n}"),
-    ] {
-        let start = text.find(marker).unwrap();
-        let stop = start + text[start..].find(end).unwrap() + end.len();
-        text.replace_range(start..stop, "");
-    }
-    fs::write(wiring, text).unwrap();
+    fs::remove_file(app.join("src/wiring/nav.rs")).unwrap();
     checked(cargo(root, &["generate-lockfile"]));
+    assert_missing_registration_fails(root, "nav");
+    strip_registrations(
+        &app.join("src/wiring/mod.rs"),
+        &["mod nav;", "host.install_nav()?;"],
+    );
     let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
     assert!(!lock.contains("wasos-nav"));
     checked(cargo(
@@ -1014,21 +1014,13 @@ fn remove_cache() {
         .collect();
     fs::write(manifest, kept.join("\n") + "\n").unwrap();
 
-    let wiring = app.join("src/wiring.rs");
-    let mut text = fs::read_to_string(&wiring).unwrap();
-    for (marker, end) in [
-        (r#"    #[cfg(feature = "cache")]"#, "host.install_cache()?;"),
-        (r#"    #[cfg(feature = "cache")]"#, "\n    }"),
-        (r#"    #[cfg(feature = "cache")]"#, "\n    }"),
-        (r#"#[cfg(feature = "cache")]"#, "\n}"),
-        (r#"#[cfg(feature = "cache")]"#, "\n}"),
-    ] {
-        let start = text.find(marker).unwrap();
-        let stop = start + text[start..].find(end).unwrap() + end.len();
-        text.replace_range(start..stop, "");
-    }
-    fs::write(wiring, text).unwrap();
+    fs::remove_file(app.join("src/wiring/cache.rs")).unwrap();
     checked(cargo(root, &["generate-lockfile"]));
+    assert_missing_registration_fails(root, "cache");
+    strip_registrations(
+        &app.join("src/wiring/mod.rs"),
+        &["mod cache;", "host.install_cache()?;"],
+    );
     let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
     assert!(!lock.contains("wasos-cache"));
     checked(cargo(
@@ -1103,24 +1095,13 @@ fn remove_blocks() {
         .collect();
     fs::write(manifest, kept.join("\n") + "\n").unwrap();
 
-    let wiring = app.join("src/wiring.rs");
-    let mut text = fs::read_to_string(&wiring).unwrap();
-    for (marker, end) in [
-        (
-            r#"    #[cfg(feature = "blocks")]"#,
-            "host.install_blocks()?;",
-        ),
-        (r#"    #[cfg(feature = "blocks")]"#, "\n    }"),
-        (r#"    #[cfg(feature = "blocks")]"#, "\n    }"),
-        (r#"#[cfg(feature = "blocks")]"#, "\n}"),
-        (r#"#[cfg(feature = "blocks")]"#, "\n}"),
-    ] {
-        let start = text.find(marker).unwrap();
-        let stop = start + text[start..].find(end).unwrap() + end.len();
-        text.replace_range(start..stop, "");
-    }
-    fs::write(wiring, text).unwrap();
+    fs::remove_file(app.join("src/wiring/blocks.rs")).unwrap();
     checked(cargo(root, &["generate-lockfile"]));
+    assert_missing_registration_fails(root, "blocks");
+    strip_registrations(
+        &app.join("src/wiring/mod.rs"),
+        &["mod blocks;", "host.install_blocks()?;"],
+    );
     let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
     assert!(!lock.contains("wasos-blocks"));
     checked(cargo(
@@ -1133,6 +1114,224 @@ fn remove_blocks() {
         ("wasos-app", "bootstrap", "worker_unavailable"),
         ("wasos-kernel", "providers", "duplicate_provider"),
         ("wasos-app", "blocks", "blocks_feature"),
+    ] {
+        let output = checked(cargo(
+            root,
+            &["test", "--locked", "-p", package, "--test", suite, case],
+        ));
+        assert!(output.contains(&format!("test {case} ... ok")), "{output}");
+    }
+}
+
+#[test]
+fn remove_abi() {
+    #[cfg(feature = "abi")]
+    {
+        use wasos_protocol::AbiError;
+
+        let minimal_wasm: &[u8] = &[
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60, 0x02, 0x7f,
+            0x7f, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x03, 0x03, 0x02, 0x00, 0x01, 0x05, 0x03, 0x01,
+            0x00, 0x01, 0x07, 0x25, 0x03, 0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00,
+            0x0a, b'w', b'a', b's', b'o', b's', b'_', b'i', b'n', b'i', b't', 0x00, 0x00, 0x0b,
+            b'w', b'a', b's', b'o', b's', b'_', b'f', b'r', b'a', b'm', b'e', 0x00, 0x01, 0x0a,
+            0x07, 0x02, 0x02, 0x00, 0x0b, 0x02, 0x00, 0x0b,
+        ];
+
+        let host = wasos_app::boot().unwrap();
+        let s1 = host.open_session().unwrap();
+        let _inst = host.spawn_abi_app(s1.id(), minimal_wasm, 16, 16).unwrap();
+
+        assert!(host.remove_abi());
+        assert!(!host.remove_abi());
+        assert!(!host.provider_ids().contains(&15));
+        assert_eq!(host.abi_stats(), Err(AbiError::Unavailable));
+
+        host.install_abi().unwrap();
+        assert!(host.provider_ids().contains(&15));
+        assert_eq!(
+            host.abi_stats(),
+            Ok(wasos_app::AbiStats {
+                active_instances: 0
+            })
+        );
+    }
+
+    let copy = workspace_copy("abi", "build");
+    let root = &copy.0;
+    let app = root.join("crates/wasos-app");
+    let manifest = app.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    let kept: Vec<_> = text
+        .lines()
+        .filter(|line| !line.starts_with("abi ="))
+        .collect();
+    fs::write(manifest, kept.join("\n") + "\n").unwrap();
+
+    fs::remove_file(app.join("src/wiring/abi.rs")).unwrap();
+    checked(cargo(root, &["generate-lockfile"]));
+    assert_missing_registration_fails(root, "abi");
+    strip_registrations(
+        &app.join("src/wiring/mod.rs"),
+        &["mod abi;", "host.install_abi()?;"],
+    );
+    checked(cargo(
+        root,
+        &["build", "--locked", "--workspace", "--all-features"],
+    ));
+
+    for (package, suite, case) in [
+        ("wasos-app", "bootstrap", "feature_matrix"),
+        ("wasos-app", "bootstrap", "worker_unavailable"),
+        ("wasos-kernel", "providers", "duplicate_provider"),
+        ("wasos-app", "abi", "abi_feature"),
+    ] {
+        let output = checked(cargo(
+            root,
+            &["test", "--locked", "-p", package, "--test", suite, case],
+        ));
+        assert!(output.contains(&format!("test {case} ... ok")), "{output}");
+    }
+}
+
+#[test]
+fn remove_display() {
+    #[cfg(feature = "display")]
+    {
+        use wasos_protocol::DisplayError;
+
+        let host = wasos_app::boot().unwrap();
+        assert!(host.provider_ids().contains(&16));
+        assert!(host.remove_display());
+        assert!(!host.remove_display());
+        assert!(!host.provider_ids().contains(&16));
+        assert_eq!(host.display_stats(), Err(DisplayError::Unavailable));
+
+        host.install_display().unwrap();
+        assert!(host.provider_ids().contains(&16));
+        assert_eq!(
+            host.display_stats(),
+            Ok(wasos_app::DisplayStats { active: true })
+        );
+    }
+
+    let copy = workspace_copy("display", "build");
+    let root = &copy.0;
+    fs::remove_dir_all(root.join("crates/wasos-display")).unwrap();
+    let broken = cargo(root, &["generate-lockfile"]);
+    assert!(!broken.status.success());
+    assert!(String::from_utf8_lossy(&broken.stderr).contains("wasos-display"));
+
+    let manifest = root.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(manifest, text.replace(r#""crates/wasos-display", "#, "")).unwrap();
+    let app = root.join("crates/wasos-app");
+    let manifest = app.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    let kept: Vec<_> = text
+        .lines()
+        .filter(|line| !line.starts_with("wasos-display =") && !line.starts_with("display ="))
+        .collect();
+    fs::write(manifest, kept.join("\n") + "\n").unwrap();
+
+    fs::remove_file(app.join("src/wiring/display.rs")).unwrap();
+    fs::remove_file(app.join("src/desktop.rs")).unwrap();
+    checked(cargo(root, &["generate-lockfile"]));
+    assert_missing_registration_fails(root, "display");
+    strip_registrations(
+        &app.join("src/wiring/mod.rs"),
+        &[
+            "mod display;",
+            "mod desktop;",
+            "host.install_display()?;",
+            "return desktop::run_desktop_window(path);",
+        ],
+    );
+    let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
+    assert!(!lock.contains("wasos-display"));
+    checked(cargo(
+        root,
+        &["build", "--locked", "--workspace", "--all-features"],
+    ));
+
+    for (package, suite, case) in [
+        ("wasos-app", "bootstrap", "feature_matrix"),
+        ("wasos-app", "bootstrap", "worker_unavailable"),
+        ("wasos-kernel", "providers", "duplicate_provider"),
+        ("wasos-app", "display", "display_feature"),
+    ] {
+        let output = checked(cargo(
+            root,
+            &["test", "--locked", "-p", package, "--test", suite, case],
+        ));
+        assert!(output.contains(&format!("test {case} ... ok")), "{output}");
+    }
+}
+
+#[test]
+fn remove_gpu() {
+    #[cfg(feature = "gpu")]
+    {
+        use wasos_protocol::GpuError;
+
+        let host = wasos_app::boot().unwrap();
+        assert!(host.provider_ids().contains(&17));
+        assert!(host.remove_gpu());
+        assert!(!host.remove_gpu());
+        assert!(!host.provider_ids().contains(&17));
+        assert_eq!(host.gpu_stats(), Err(GpuError::Unavailable));
+
+        host.install_gpu().unwrap();
+        assert!(host.provider_ids().contains(&17));
+        assert_eq!(
+            host.gpu_stats(),
+            Ok(wasos_app::GpuStats {
+                active_buffers: 0,
+                active_shaders: 0,
+                active_pipelines: 0,
+                total_vram_bytes: 0,
+            })
+        );
+    }
+
+    let copy = workspace_copy("gpu", "build");
+    let root = &copy.0;
+    fs::remove_dir_all(root.join("crates/wasos-gpu")).unwrap();
+    let broken = cargo(root, &["generate-lockfile"]);
+    assert!(!broken.status.success());
+    assert!(String::from_utf8_lossy(&broken.stderr).contains("wasos-gpu"));
+
+    let manifest = root.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(manifest, text.replace(r#""crates/wasos-gpu", "#, "")).unwrap();
+    let app = root.join("crates/wasos-app");
+    let manifest = app.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    let kept: Vec<_> = text
+        .lines()
+        .filter(|line| !line.starts_with("wasos-gpu =") && !line.starts_with("gpu ="))
+        .collect();
+    fs::write(manifest, kept.join("\n") + "\n").unwrap();
+
+    fs::remove_file(app.join("src/wiring/gpu.rs")).unwrap();
+    checked(cargo(root, &["generate-lockfile"]));
+    assert_missing_registration_fails(root, "gpu");
+    strip_registrations(
+        &app.join("src/wiring/mod.rs"),
+        &["mod gpu;", "host.install_gpu()?;"],
+    );
+    let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
+    assert!(!lock.contains("wasos-gpu") && !lock.contains("wgpu"));
+    checked(cargo(
+        root,
+        &["build", "--locked", "--workspace", "--all-features"],
+    ));
+
+    for (package, suite, case) in [
+        ("wasos-app", "bootstrap", "feature_matrix"),
+        ("wasos-app", "bootstrap", "worker_unavailable"),
+        ("wasos-kernel", "providers", "duplicate_provider"),
+        ("wasos-app", "gpu", "gpu_feature"),
     ] {
         let output = checked(cargo(
             root,

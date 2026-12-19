@@ -26,3 +26,23 @@ En esta fase el código nativo comparte proceso y es confiable. Los dobles simul
 - **Cadena de desarrollo** · Separar compilar fuentes ajenas de ejecutar el .wasm resultante. El navegador inicial solo abre artefactos. No ejecutar scripts de construcción incluidos por terceros al navegar.
 
 Antes de publicar una versión para usuarios habrá que definir las plataformas admitidas, la actualización de dependencias vulnerables, los límites reales y el procedimiento de respuesta a incidentes.
+
+## Checklist de endurecimiento (estado actual y pendientes)
+
+Resumen verificable del estado real frente a ataques de JIT, canal lateral, drivers GPU y DoS:
+
+### Defensas verificadas hoy (M01–M18)
+
+- [x] **Sin WASI ni acceso ambiental al SO:** lista blanca estricta de `wasos_v0` (`surface_present`, `input_poll`, `time_now_ms`, `log`, `nav_request`) y seis imports GPU (`gpu_create_buffer`, `gpu_write_buffer`, `gpu_create_shader`, `gpu_create_pipeline`, `gpu_submit`, `gpu_destroy`).
+- [x] **Cuotas anti-DoS en CPU, RAM y colas:** `8 MiB` de memoria lineal máxima por instancia, `20_000_000` de combustible por frame (corta bucles infinitos), `64 MiB` totales en superficies, `64` eventos por sesión / `256` globales, `1 MiB` de descarga TLS por recurso y máximo `1` solicitud `nav_request` por gesto.
+- [x] **Presentación y GPU opcional** · Con `gpu`, el host recibe comandos y shaders WGSL, valida con wgpu/Naga y controla los handles. Limita los buffers contabilizados a 32 MiB por sesión y 128 MiB globales. El compositor Vulkan dibuja la escena debajo de la barra del host sin leer los píxeles 3D en CPU. El contenido 2D y la barra se suben como RGBA. Sin proveedor GPU se mantiene la presentación SDL de superficies RGBA.
+- [x] **Red, integridad e identidad bajo control del host:** HTTPS obligatorio (`rustls` + X.509/SNI + `Content-Length`), guardia SSRF `is_public_ip` con fijación de IP, caché verificada por SHA-256 y confirmación confiable del host al cambiar de origen.
+- [x] **Subprocesos acotados para trabajos simples (`worker-process`):** ejecución aislada en proceso hijo con `RLIMIT_*` y cierre de grupo de procesos (`M01`–`M02`).
+
+### Pendiente antes de ejecutar apps de terceros en producción
+
+- [ ] **Aislamiento de proceso por pestaña/origen en `wasos_v0`:** sacar la ejecución interactiva de `wasos-app` a subprocesos independientes del SO (uno por `VerifiedOrigin`/pestaña) para contener escapes de Cranelift JIT y ataques de canal lateral tipo Spectre entre pestañas o hacia el host.
+- [ ] **Framebuffer zero-copy por memoria compartida (`memfd` / doble búfer):** transferir los frames desde el subproceso de la app hacia el proceso de presentación sin copiar varios MiB por tubería ni bloquear el hilo de la ventana.
+- [ ] **Confinamiento Linux a nivel de kernel en subprocesos:** activar `seccomp-bpf` estricto (lista mínima de syscalls), `PR_SET_NO_NEW_PRIVS`, espacios de nombres vacíos (`user`/`net`/`mnt`/`pid`) y descarte de capacidades tras inicializar el worker.
+- [ ] **Aislamiento y tiempo de ejecución GPU** · Vulkan y el compilador de shaders aún se ejecutan dentro del host. La validación no acota el tiempo de ejecución de un shader ni la memoria interna del controlador. Reservar la demo para módulos de laboratorio hasta aislar el servicio y supervisar su consumo.
+- [ ] **Higiene continua de dependencias y fuzzing:** auditoría periódica de CVEs en `wasmtime`/`cranelift`/`rustls` y fuzzing continuo de parsers, IPC y límites del ABI.

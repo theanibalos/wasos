@@ -1,0 +1,183 @@
+use crate::Host;
+use wasos_kernel::Kernel;
+use wasos_protocol::{DuplicateProvider, Executor, Provider};
+
+#[cfg(any(feature = "worker-local", feature = "worker-process"))]
+mod worker;
+
+#[cfg(feature = "shell")]
+mod shell;
+
+#[cfg(feature = "data-plane")]
+mod data;
+
+#[cfg(feature = "surface")]
+mod surface;
+
+#[cfg(feature = "input")]
+mod input;
+
+#[cfg(feature = "fs")]
+mod fs;
+
+#[cfg(feature = "net")]
+mod net;
+
+#[cfg(feature = "https")]
+mod https;
+
+#[cfg(feature = "nav")]
+mod nav;
+
+#[cfg(feature = "cache")]
+mod cache;
+
+#[cfg(feature = "blocks")]
+mod blocks;
+
+#[cfg(feature = "abi")]
+mod abi;
+
+#[cfg(feature = "display")]
+mod display;
+
+#[cfg(feature = "gpu")]
+mod gpu;
+
+#[cfg(all(
+    feature = "display",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "abi",
+    feature = "https",
+    feature = "nav",
+    feature = "cache"
+))]
+#[path = "../desktop.rs"]
+mod desktop;
+
+#[cfg(feature = "https")]
+#[path = "../serve.rs"]
+mod serve;
+
+pub fn boot() -> Result<Host, DuplicateProvider> {
+    let host = base()?;
+    #[cfg(feature = "worker-process")]
+    host.install_process()?;
+    #[cfg(all(feature = "worker-local", not(feature = "worker-process")))]
+    host.install_local()?;
+    #[cfg(feature = "shell")]
+    host.install_shell()?;
+    #[cfg(feature = "data-plane")]
+    host.install_data_plane()?;
+    #[cfg(feature = "surface")]
+    host.install_surface()?;
+    #[cfg(feature = "input")]
+    host.install_input()?;
+    #[cfg(feature = "fs")]
+    host.install_fs()?;
+    #[cfg(feature = "net")]
+    host.install_net()?;
+    #[cfg(feature = "https")]
+    host.install_https()?;
+    #[cfg(feature = "nav")]
+    host.install_nav()?;
+    #[cfg(feature = "cache")]
+    host.install_cache()?;
+    #[cfg(feature = "blocks")]
+    host.install_blocks()?;
+    #[cfg(feature = "abi")]
+    host.install_abi()?;
+    #[cfg(feature = "display")]
+    host.install_display()?;
+    #[cfg(feature = "gpu")]
+    host.install_gpu()?;
+    Ok(host)
+}
+
+pub fn boot_with_worker<W: Executor + Provider + Clone + 'static>(
+    create: impl Fn() -> W + 'static,
+) -> Result<Host, DuplicateProvider> {
+    let host = base()?;
+    host.install_worker(create)?;
+    Ok(host)
+}
+
+impl Host {
+    pub fn install_worker<W: Executor + Provider + Clone + 'static>(
+        &self,
+        create: impl Fn() -> W + 'static,
+    ) -> Result<(), DuplicateProvider> {
+        if let Some((id, _)) = self.worker.borrow().as_ref() {
+            return Err(DuplicateProvider(*id));
+        }
+        let provider = create();
+        let id = provider.id();
+        self.kernel.borrow_mut().register(provider)?;
+        self.worker.replace(Some((
+            id,
+            Box::new(move || {
+                let worker = create();
+                (Box::new(worker.clone()), Box::new(worker))
+            }),
+        )));
+        Ok(())
+    }
+}
+
+fn base() -> Result<Host, DuplicateProvider> {
+    let mut host = Host::default();
+    register(host.kernel.get_mut())?;
+    Ok(host)
+}
+
+fn register(_kernel: &mut Kernel) -> Result<(), DuplicateProvider> {
+    #[cfg(feature = "alpha")]
+    _kernel.register(wasos_alpha::Stub)?;
+    #[cfg(feature = "beta")]
+    _kernel.register(wasos_beta::Stub)?;
+    Ok(())
+}
+
+pub fn run_child() -> std::process::ExitCode {
+    #[cfg(any(feature = "worker-local", feature = "worker-process"))]
+    return worker::run_child_stdio();
+    #[allow(unreachable_code)]
+    std::process::ExitCode::FAILURE
+}
+
+pub fn run_desktop(path: Option<&std::path::Path>) -> std::process::ExitCode {
+    #[cfg(all(
+        feature = "display",
+        feature = "shell",
+        feature = "surface",
+        feature = "input",
+        feature = "abi",
+        feature = "https",
+        feature = "nav",
+        feature = "cache"
+    ))]
+    return desktop::run_desktop_window(path);
+
+    #[allow(unreachable_code)]
+    {
+        let _ = path;
+        eprintln!(
+            "wasos-app: compila con --all-features (o shell,surface,input,abi,https,nav,cache,display) para usar --desktop"
+        );
+        std::process::ExitCode::from(2)
+    }
+}
+
+pub fn run_serve(dir: &std::path::Path, port: u16) -> std::process::ExitCode {
+    #[cfg(feature = "https")]
+    return serve::run_serve_dir(dir, port);
+
+    #[allow(unreachable_code)]
+    {
+        let _ = (dir, port);
+        eprintln!("wasos-app: compila con --all-features (o https) para usar --serve");
+        std::process::ExitCode::from(2)
+    }
+}

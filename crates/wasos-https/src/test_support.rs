@@ -3,13 +3,13 @@
 use rustls::ServerConfig;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ static PKI_SEQ: AtomicUsize = AtomicUsize::new(1);
 
 #[derive(Clone, Debug)]
 pub struct TestPki {
+    pub ca_pem: Vec<u8>,
     pub ca_der: Vec<u8>,
     pub leaf_der: Vec<u8>,
     pub leaf_key_pem: Vec<u8>,
@@ -24,12 +25,21 @@ pub struct TestPki {
 
 impl TestPki {
     pub fn generate(dns_name: &str) -> Self {
+        Self::generate_multi(dns_name, &[dns_name])
+    }
+
+    pub fn generate_multi(primary_cn: &str, dns_names: &[&str]) -> Self {
         let seq = PKI_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("wasos-pki-{}-{seq}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("crear directorio PKI temporal");
 
-        let result = generate_in(&dir, dns_name);
+        let names: Vec<&str> = if dns_names.is_empty() {
+            vec![primary_cn]
+        } else {
+            dns_names.to_vec()
+        };
+        let result = generate_in(&dir, primary_cn, &names);
         let _ = std::fs::remove_dir_all(&dir);
         result.expect("generar PKI de prueba con openssl")
     }
@@ -47,7 +57,7 @@ fn run_openssl(dir: &PathBuf, args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-fn generate_in(dir: &PathBuf, dns_name: &str) -> Result<TestPki, String> {
+fn generate_in(dir: &PathBuf, primary_cn: &str, dns_names: &[&str]) -> Result<TestPki, String> {
     run_openssl(
         dir,
         &[
@@ -145,15 +155,20 @@ fn generate_in(dir: &PathBuf, dns_name: &str) -> Result<TestPki, String> {
             "leaf.key",
         ],
     )?;
-    let subj = format!("/CN={dns_name}");
+    let subj = format!("/CN={primary_cn}");
     run_openssl(
         dir,
         &[
             "req", "-new", "-key", "leaf.key", "-subj", &subj, "-out", "leaf.csr",
         ],
     )?;
+    let san_list = dns_names
+        .iter()
+        .map(|name| format!("DNS:{name}"))
+        .collect::<Vec<_>>()
+        .join(",");
     let leaf_ext = format!(
-        "[v3_req]\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:{dns_name}\n"
+        "[v3_req]\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName={san_list}\n"
     );
     std::fs::write(dir.join("leaf.ext"), leaf_ext).map_err(|e| e.to_string())?;
     run_openssl(
@@ -191,6 +206,7 @@ fn generate_in(dir: &PathBuf, dns_name: &str) -> Result<TestPki, String> {
         .to_vec();
 
     Ok(TestPki {
+        ca_pem,
         ca_der,
         leaf_der,
         leaf_key_pem,
@@ -199,6 +215,10 @@ fn generate_in(dir: &PathBuf, dns_name: &str) -> Result<TestPki, String> {
 
 #[derive(Clone, Debug)]
 pub enum TestHttpResponse {
+    Partial {
+        content_range: String,
+        body: Vec<u8>,
+    },
     Ok {
         content_type: String,
         body: Vec<u8>,
@@ -221,11 +241,44 @@ pub struct TestTlsServer {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
     requests: Arc<AtomicUsize>,
+    served_ranges: Arc<Mutex<Vec<(u64, u64)>>>,
     handle: Option<JoinHandle<()>>,
+}
+
+enum ServerMode {
+    Queue(VecDeque<TestHttpResponse>),
+    Router(BTreeMap<String, TestHttpResponse>),
+    Ranges {
+        data: Vec<u8>,
+        served_ranges: Arc<Mutex<Vec<(u64, u64)>>>,
+    },
 }
 
 impl TestTlsServer {
     pub fn start(pki: &TestPki, responses: Vec<TestHttpResponse>) -> Self {
+        Self::start_mode(pki, ServerMode::Queue(responses.into_iter().collect()))
+    }
+
+    pub fn start_router(pki: &TestPki, routes: BTreeMap<String, TestHttpResponse>) -> Self {
+        Self::start_mode(pki, ServerMode::Router(routes))
+    }
+
+    pub fn start_ranges(pki: &TestPki, data: Vec<u8>) -> Self {
+        let served_ranges = Arc::new(Mutex::new(Vec::new()));
+        Self::start_mode(
+            pki,
+            ServerMode::Ranges {
+                data,
+                served_ranges,
+            },
+        )
+    }
+
+    fn start_mode(pki: &TestPki, mut mode: ServerMode) -> Self {
+        let served_ranges = match &mode {
+            ServerMode::Ranges { served_ranges, .. } => Arc::clone(served_ranges),
+            _ => Arc::new(Mutex::new(Vec::new())),
+        };
         let cert = CertificateDer::from(pki.leaf_der.clone());
         let key =
             PrivateKeyDer::from_pem_slice(&pki.leaf_key_pem).expect("clave privada PEM válida");
@@ -242,7 +295,6 @@ impl TestTlsServer {
         let addr = listener.local_addr().expect("dirección local");
         let stop = Arc::new(AtomicBool::new(false));
         let requests = Arc::new(AtomicUsize::new(0));
-        let mut queue: VecDeque<TestHttpResponse> = responses.into_iter().collect();
 
         let stop_flag = Arc::clone(&stop);
         let req_count = Arc::clone(&requests);
@@ -259,14 +311,7 @@ impl TestTlsServer {
                 }
                 let _ = tcp.set_read_timeout(Some(Duration::from_secs(2)));
                 let _ = tcp.set_write_timeout(Some(Duration::from_secs(2)));
-                let resp = if queue.len() > 1 {
-                    queue.pop_front()
-                } else {
-                    queue.front().cloned()
-                };
-                if let Some(resp) = resp {
-                    serve_connection(tcp, &server_config, &resp, &req_count);
-                }
+                serve_connection(tcp, &server_config, &mut mode, &req_count);
             }
         });
 
@@ -274,6 +319,7 @@ impl TestTlsServer {
             addr,
             stop,
             requests,
+            served_ranges,
             handle: Some(handle),
         }
     }
@@ -284,6 +330,10 @@ impl TestTlsServer {
 
     pub fn request_count(&self) -> usize {
         self.requests.load(Ordering::Acquire)
+    }
+
+    pub fn served_ranges(&self) -> Vec<(u64, u64)> {
+        self.served_ranges.lock().unwrap().clone()
     }
 }
 
@@ -300,7 +350,7 @@ impl Drop for TestTlsServer {
 fn serve_connection(
     tcp: TcpStream,
     config: &Arc<ServerConfig>,
-    resp: &TestHttpResponse,
+    mode: &mut ServerMode,
     requests: &AtomicUsize,
 ) {
     let Ok(conn) = rustls::ServerConnection::new(Arc::clone(config)) else {
@@ -331,9 +381,85 @@ fn serve_connection(
         }
     }
 
+    let resp = match mode {
+        ServerMode::Queue(queue) => {
+            let selected = if queue.len() > 1 {
+                queue.pop_front()
+            } else {
+                queue.front().cloned()
+            };
+            let Some(resp) = selected else {
+                return;
+            };
+            resp
+        }
+        ServerMode::Router(routes) => {
+            let req_text = String::from_utf8_lossy(&req_buf);
+            let target = req_text
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("/");
+            routes
+                .get(target)
+                .cloned()
+                .unwrap_or_else(|| TestHttpResponse::Status {
+                    status: 404,
+                    location: None,
+                    body: b"not found".to_vec(),
+                })
+        }
+        ServerMode::Ranges {
+            data,
+            served_ranges,
+        } => {
+            let req_text = String::from_utf8_lossy(&req_buf);
+            let mut parsed = None;
+            for line in req_text.split("\r\n") {
+                if let Some((name, val)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("range")
+                    && let Some(spec) = val.trim().strip_prefix("bytes=")
+                    && let Some((s, e)) = spec.split_once('-')
+                    && let (Ok(start), Ok(end)) = (s.parse::<u64>(), e.parse::<u64>())
+                {
+                    parsed = Some((start, end));
+                }
+            }
+            if let Some((start, end)) = parsed
+                && start <= end
+                && (end as usize) < data.len()
+            {
+                served_ranges.lock().unwrap().push((start, end));
+                TestHttpResponse::Partial {
+                    content_range: format!("bytes {start}-{end}/{}", data.len()),
+                    body: data[start as usize..=end as usize].to_vec(),
+                }
+            } else {
+                TestHttpResponse::Status {
+                    status: 416,
+                    location: None,
+                    body: Vec::new(),
+                }
+            }
+        }
+    };
+
     requests.fetch_add(1, Ordering::AcqRel);
 
-    match resp {
+    match &resp {
+        TestHttpResponse::Partial {
+            content_range,
+            body,
+        } => {
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: {content_range}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = tls.write_all(head.as_bytes());
+            let _ = tls.write_all(body);
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
+        }
         TestHttpResponse::Ok { content_type, body } => {
             let head = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

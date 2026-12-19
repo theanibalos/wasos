@@ -1,0 +1,144 @@
+use super::Host;
+use wasos_protocol::{
+    DuplicateProvider, FocusTarget, InputError, InputEvent, Provider, SessionId, ShellError, TabId,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputStats {
+    pub focus: FocusTarget,
+    pub total_queued: usize,
+}
+
+#[allow(dead_code)]
+pub(crate) trait InputBackend {
+    fn focus(&self) -> FocusTarget;
+    fn total_queued(&self) -> usize;
+    fn queued_for(&self, session: SessionId) -> usize;
+    fn focus_session(&mut self, session: SessionId) -> Result<(), InputError>;
+    fn clear_focus(&mut self);
+    fn enter_host_dialog(&mut self);
+    fn leave_host_dialog(&mut self, next: Option<SessionId>);
+    fn dispatch(&mut self, event: InputEvent) -> Result<SessionId, InputError>;
+    fn poll(&mut self, caller: SessionId) -> Result<Option<InputEvent>, InputError>;
+    fn close_session(&mut self, session: SessionId);
+    fn clear_all(&mut self);
+}
+
+impl Host {
+    #[allow(dead_code)]
+    pub(crate) fn install_input_backend(
+        &self,
+        backend: Box<dyn InputBackend>,
+        provider: impl Provider + 'static,
+    ) -> Result<(), DuplicateProvider> {
+        if let Some((id, _)) = self.input.borrow().as_ref() {
+            return Err(DuplicateProvider(*id));
+        }
+        let id = provider.id();
+        self.kernel.borrow_mut().register(provider)?;
+        self.input.replace(Some((id, backend)));
+        Ok(())
+    }
+
+    pub(super) fn sync_input_focus(&self, next: Option<SessionId>) {
+        if let Some((_, backend)) = self.input.borrow_mut().as_mut()
+            && backend.focus() != FocusTarget::HostDialog
+        {
+            match next {
+                Some(sid) => {
+                    let _ = backend.focus_session(sid);
+                }
+                None => backend.clear_focus(),
+            }
+        }
+    }
+
+    pub fn input_stats(&self) -> Result<InputStats, InputError> {
+        let input = self.input.borrow();
+        let (_, backend) = input.as_ref().ok_or(InputError::Unavailable)?;
+        Ok(InputStats {
+            focus: backend.focus(),
+            total_queued: backend.total_queued(),
+        })
+    }
+
+    pub fn input_queued_for(&self, session: SessionId) -> Result<usize, InputError> {
+        let input = self.input.borrow();
+        let (_, backend) = input.as_ref().ok_or(InputError::Unavailable)?;
+        Ok(backend.queued_for(session))
+    }
+
+    pub fn focus_session(&self, session: SessionId) -> Result<(), InputError> {
+        let mut input = self.input.borrow_mut();
+        let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
+        if !self.sessions.borrow().contains_key(&session.0) {
+            return Err(InputError::NotFocused);
+        }
+        backend.focus_session(session)
+    }
+
+    pub fn clear_input_focus(&self) -> Result<(), InputError> {
+        let mut input = self.input.borrow_mut();
+        let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
+        backend.clear_focus();
+        Ok(())
+    }
+
+    pub fn enter_host_dialog(&self) -> Result<(), InputError> {
+        let mut input = self.input.borrow_mut();
+        let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
+        backend.enter_host_dialog();
+        Ok(())
+    }
+
+    pub fn leave_host_dialog(&self) -> Result<(), InputError> {
+        let next_sid = self
+            .shell
+            .borrow()
+            .as_ref()
+            .and_then(|(_, b)| b.active_id().and_then(|id| b.session_of(id).ok()));
+        self.leave_host_dialog_to(next_sid)
+    }
+
+    pub fn leave_host_dialog_to(&self, next: Option<SessionId>) -> Result<(), InputError> {
+        let mut input = self.input.borrow_mut();
+        let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
+        backend.leave_host_dialog(next);
+        Ok(())
+    }
+
+    pub fn dispatch_input(&self, event: InputEvent) -> Result<SessionId, InputError> {
+        let mut input = self.input.borrow_mut();
+        let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
+        backend.dispatch(event)
+    }
+
+    pub fn poll_input(&self, caller: SessionId) -> Result<Option<InputEvent>, InputError> {
+        let mut input = self.input.borrow_mut();
+        let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
+        backend.poll(caller)
+    }
+
+    pub fn poll_tab_input(&self, tab: TabId) -> Result<Option<InputEvent>, InputError> {
+        if self.input.borrow().is_none() {
+            return Err(InputError::Unavailable);
+        }
+        let sid = {
+            let shell = self.shell.borrow();
+            let (_, backend) = shell.as_ref().ok_or(InputError::Unavailable)?;
+            backend.session_of(tab).map_err(|err| match err {
+                ShellError::TabNotFound | ShellError::TabClosed => InputError::NotFocused,
+                _ => InputError::Unavailable,
+            })?
+        };
+        self.poll_input(sid)
+    }
+
+    pub fn remove_input(&self) -> bool {
+        let Some((id, mut backend)) = self.input.take() else {
+            return false;
+        };
+        backend.clear_all();
+        self.kernel.borrow_mut().unregister(id)
+    }
+}

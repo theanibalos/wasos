@@ -1,0 +1,1908 @@
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Mutex;
+use wasmparser::{Parser, ValType, Validator, types::EntityType};
+use wasmtime::{
+    Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, Trap,
+    TypedFunc,
+};
+use wasos_protocol::{
+    ABI_EVENT_BYTES, ABI_MAX_NAV_BYTES, ABI_MODULE, ABI_RESOURCE_INFO_BYTES, AbiError, AbiEvent,
+    AbiEventKind, AbiFrameReport, AbiInstanceId, AbiLimits, AbiNavRequest, BlockError, ByteRange,
+    GpuBridge, GpuBufferUsage, GpuError, GpuHandle, GpuPipelineDesc, GpuVertexLayout, NavMode,
+    Provider, ReadPoll, ReadRequestId, ResourceBridge, ResourceId, SessionId,
+};
+
+pub const ABI_PROVIDER_ID: u64 = 15;
+
+static ABI_COMPILER: Mutex<()> = Mutex::new(());
+
+/// Módulo Wasm core validado conforme al contrato `wasos_v0`.
+#[derive(Debug, Clone)]
+pub struct ValidatedAbiModule(Vec<u8>);
+
+impl ValidatedAbiModule {
+    pub fn parse(bytes: &[u8]) -> Result<Self, AbiError> {
+        if bytes.len() > crate::MAX_BYTES || !Parser::is_core_wasm(bytes) {
+            return Err(AbiError::InvalidModule);
+        }
+        let types = Validator::new()
+            .validate_all(bytes)
+            .map_err(|_| AbiError::InvalidModule)?;
+        let types = types.as_ref();
+
+        for (module, name, entity) in types.core_imports().ok_or(AbiError::InvalidModule)? {
+            if module != ABI_MODULE {
+                return Err(AbiError::ForbiddenImport);
+            }
+            let EntityType::Func(func_id) = entity else {
+                return Err(AbiError::ForbiddenImport);
+            };
+            let sig = types[func_id].unwrap_func();
+            let valid_sig = match name {
+                "surface_present" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "input_poll" => sig.params() == [ValType::I32] && sig.results() == [ValType::I32],
+                "time_now_ms" => sig.params().is_empty() && sig.results() == [ValType::I64],
+                "log" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "nav_request" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_create_buffer" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "gpu_write_buffer" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_create_shader" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "gpu_create_pipeline" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_submit" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "gpu_destroy" => sig.params() == [ValType::I32] && sig.results() == [ValType::I32],
+                "resource_info" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "resource_read_start" => {
+                    sig.params() == [ValType::I64, ValType::I64, ValType::I32]
+                        && sig.results() == [ValType::I64]
+                }
+                "resource_read_poll" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "resource_read_cancel" => {
+                    sig.params() == [ValType::I64] && sig.results() == [ValType::I32]
+                }
+                _ => false,
+            };
+            if !valid_sig {
+                return Err(AbiError::ForbiddenImport);
+            }
+        }
+
+        let mut has_memory = false;
+        let mut has_init = false;
+        let mut has_frame = false;
+        for (name, entity) in types.core_exports().ok_or(AbiError::InvalidModule)? {
+            match (name, entity) {
+                ("memory", EntityType::Memory(_)) => has_memory = true,
+                ("wasos_init", EntityType::Func(func_id)) => {
+                    let sig = types[func_id].unwrap_func();
+                    if sig.params() == [ValType::I32, ValType::I32] && sig.results().is_empty() {
+                        has_init = true;
+                    }
+                }
+                ("wasos_frame", EntityType::Func(func_id)) => {
+                    let sig = types[func_id].unwrap_func();
+                    if sig.params() == [ValType::I32] && sig.results().is_empty() {
+                        has_frame = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if !has_memory || !has_init || !has_frame {
+            return Err(AbiError::MissingExport);
+        }
+
+        Ok(Self(bytes.to_vec()))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+struct AbiHostState {
+    session: SessionId,
+    store_limits: StoreLimits,
+    limits: AbiLimits,
+    events: VecDeque<AbiEvent>,
+    events_consumed: usize,
+    now_ms: u64,
+    frame_seq: u64,
+    pending_frame: Option<(u32, u32, Vec<u8>)>,
+    logs: Vec<String>,
+    user_activated: bool,
+    pending_nav: Option<AbiNavRequest>,
+    gpu_bridge: Option<*mut dyn GpuBridge>,
+    gpu_submitted: bool,
+    owned_gpu_handles: Vec<GpuHandle>,
+    resource_bridge: Option<*mut dyn ResourceBridge>,
+    owned_read_requests: Vec<ReadRequestId>,
+}
+
+struct HostBridgeScope<'a> {
+    store: &'a mut Store<AbiHostState>,
+}
+
+impl Drop for HostBridgeScope<'_> {
+    fn drop(&mut self) {
+        let st = self.store.data_mut();
+        st.gpu_bridge = None;
+        st.resource_bridge = None;
+    }
+}
+
+fn map_gpu_err_code(err: GpuError) -> i32 {
+    match err {
+        GpuError::QuotaExceeded => -4,
+        GpuError::ShaderInvalid | GpuError::MalformedCommandStream => -3,
+        GpuError::PermissionDenied => -5,
+        _ => -1,
+    }
+}
+
+fn map_block_err_code(err: BlockError) -> i32 {
+    match err {
+        BlockError::InvalidLimits | BlockError::InvalidRange => -1,
+        BlockError::InvalidContentRange | BlockError::SizeMismatch | BlockError::HashMismatch => -3,
+        BlockError::QuotaExceeded => -4,
+        BlockError::WrongOwner => -5,
+        BlockError::Unavailable => -6,
+        BlockError::StaleGeneration => -7,
+        BlockError::NotFound => -8,
+        BlockError::Cancelled => -9,
+        BlockError::TransportFailed => -10,
+    }
+}
+
+pub(crate) struct AbiInstance {
+    store: Store<AbiHostState>,
+    limits: AbiLimits,
+    frame_fn: TypedFunc<i32, ()>,
+}
+
+impl AbiInstance {
+    pub(crate) fn build_engine(limits: &AbiLimits) -> Result<Engine, AbiError> {
+        let mut config = Config::new();
+        config
+            .consume_fuel(true)
+            .memory_reservation(limits.max_memory_bytes as u64)
+            .memory_reservation_for_growth(0)
+            .memory_guard_size(64 * 1024);
+        Engine::new(&config).map_err(|_| AbiError::ExecutionFailed)
+    }
+
+    pub(crate) fn instantiate(
+        owner: SessionId,
+        engine: &Engine,
+        validated: &ValidatedAbiModule,
+        limits: AbiLimits,
+        width: u32,
+        height: u32,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+    ) -> Result<Self, AbiError> {
+        let _ = limits.validate_surface_bytes(width, height)?;
+
+        let module = {
+            let _slot = ABI_COMPILER.lock().map_err(|_| AbiError::ExecutionFailed)?;
+            Module::from_binary(engine, validated.as_bytes())
+                .map_err(|_| AbiError::InvalidModule)?
+        };
+
+        let mut linker: Linker<AbiHostState> = Linker::new(engine);
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "surface_present",
+                |mut caller: Caller<'_, AbiHostState>, ptr: i32, w: i32, h: i32| -> i32 {
+                    let (Ok(w_u32), Ok(h_u32)) = (u32::try_from(w), u32::try_from(h)) else {
+                        return -1;
+                    };
+                    let Ok(byte_len) = caller.data().limits.validate_surface_bytes(w_u32, h_u32)
+                    else {
+                        return -1;
+                    };
+                    let Ok(start) = usize::try_from(ptr) else {
+                        return -2;
+                    };
+                    let Some(end) = start.checked_add(byte_len) else {
+                        return -2;
+                    };
+                    let Some(mem) = guest_memory(&mut caller) else {
+                        return -2;
+                    };
+                    let data = mem.data(&caller);
+                    let Some(slice) = data.get(start..end) else {
+                        return -2;
+                    };
+                    let copied = slice.to_vec();
+                    let state = caller.data_mut();
+                    state.frame_seq = state.frame_seq.saturating_add(1);
+                    state.pending_frame = Some((w_u32, h_u32, copied));
+                    state.frame_seq.min(i32::MAX as u64) as i32
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "input_poll",
+                |mut caller: Caller<'_, AbiHostState>, out_ptr: i32| -> i32 {
+                    let Ok(start) = usize::try_from(out_ptr) else {
+                        return -2;
+                    };
+                    let Some(end) = start.checked_add(ABI_EVENT_BYTES) else {
+                        return -2;
+                    };
+                    let Some(mem) = guest_memory(&mut caller) else {
+                        return -2;
+                    };
+                    if end > mem.data(&caller).len() {
+                        return -2;
+                    }
+                    let Some(ev) = caller.data_mut().events.pop_front() else {
+                        return 0;
+                    };
+                    if matches!(ev.kind, AbiEventKind::MouseDown | AbiEventKind::KeyDown) {
+                        caller.data_mut().user_activated = true;
+                    }
+                    let encoded = ev.encode();
+                    let data = mem.data_mut(&mut caller);
+                    data[start..end].copy_from_slice(&encoded);
+                    caller.data_mut().events_consumed += 1;
+                    1
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "time_now_ms",
+                |caller: Caller<'_, AbiHostState>| -> i64 {
+                    caller.data().now_ms.min(i64::MAX as u64) as i64
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "log",
+                |mut caller: Caller<'_, AbiHostState>, ptr: i32, len: i32| -> i32 {
+                    let (Ok(start), Ok(byte_len)) = (usize::try_from(ptr), usize::try_from(len))
+                    else {
+                        return -2;
+                    };
+                    let (max_len, max_logs, current_logs) = {
+                        let st = caller.data();
+                        (
+                            st.limits.max_log_bytes,
+                            st.limits.max_logs_per_frame,
+                            st.logs.len(),
+                        )
+                    };
+                    if byte_len > max_len || current_logs >= max_logs {
+                        return -1;
+                    }
+                    let Some(end) = start.checked_add(byte_len) else {
+                        return -2;
+                    };
+                    let Some(mem) = guest_memory(&mut caller) else {
+                        return -2;
+                    };
+                    let msg = {
+                        let data = mem.data(&caller);
+                        let Some(slice) = data.get(start..end) else {
+                            return -2;
+                        };
+                        let Ok(text) = std::str::from_utf8(slice) else {
+                            return -3;
+                        };
+                        if text.chars().any(|c| c.is_control() && c != '\t') {
+                            return -3;
+                        }
+                        text.to_owned()
+                    };
+                    caller.data_mut().logs.push(msg);
+                    len
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "nav_request",
+                |mut caller: Caller<'_, AbiHostState>, ptr: i32, len: i32, mode: i32| -> i32 {
+                    if !caller.data().user_activated {
+                        return -4;
+                    }
+                    if caller.data().pending_nav.is_some() {
+                        return -5;
+                    }
+                    let nav_mode = match mode {
+                        0 => NavMode::Push,
+                        1 => NavMode::Replace,
+                        _ => return -1,
+                    };
+                    let (Ok(start), Ok(byte_len)) = (usize::try_from(ptr), usize::try_from(len))
+                    else {
+                        return -2;
+                    };
+                    if byte_len == 0 || byte_len > ABI_MAX_NAV_BYTES {
+                        return -1;
+                    }
+                    let Some(end) = start.checked_add(byte_len) else {
+                        return -2;
+                    };
+                    let Some(mem) = guest_memory(&mut caller) else {
+                        return -2;
+                    };
+                    let req = {
+                        let data = mem.data(&caller);
+                        let Some(slice) = data.get(start..end) else {
+                            return -2;
+                        };
+                        let Ok(raw) = std::str::from_utf8(slice) else {
+                            return -3;
+                        };
+                        let Ok(parsed) = AbiNavRequest::parse(raw, nav_mode) else {
+                            return -3;
+                        };
+                        parsed
+                    };
+                    let st = caller.data_mut();
+                    st.user_activated = false;
+                    st.pending_nav = Some(req);
+                    1
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "gpu_create_buffer",
+                |mut caller: Caller<'_, AbiHostState>, usage_raw: i32, size_raw: i32| -> i32 {
+                    let (Ok(usage_u32), Ok(size)) =
+                        (u32::try_from(usage_raw), usize::try_from(size_raw))
+                    else {
+                        return -1;
+                    };
+                    let Some(usage) = GpuBufferUsage::from_u32(usage_u32) else {
+                        return -1;
+                    };
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().gpu_bridge else {
+                        return -1;
+                    };
+                    // SAFETY: `HostBridgeScope` garantiza que `gpu_bridge` apunta a un `&mut dyn GpuBridge` vivo durante esta llamada.
+                    let res = unsafe { (&mut *bridge_ptr).create_buffer(session, usage, size) };
+                    match res {
+                        Ok(handle) => {
+                            caller.data_mut().owned_gpu_handles.push(handle);
+                            i32::try_from(handle.0).unwrap_or(-1)
+                        }
+                        Err(err) => map_gpu_err_code(err),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "gpu_write_buffer",
+                |mut caller: Caller<'_, AbiHostState>,
+                 handle_raw: i32,
+                 offset_raw: i32,
+                 ptr: i32,
+                 len: i32|
+                 -> i32 {
+                    let (Ok(handle_u32), Ok(offset), Ok(start), Ok(byte_len)) = (
+                        u32::try_from(handle_raw),
+                        usize::try_from(offset_raw),
+                        usize::try_from(ptr),
+                        usize::try_from(len),
+                    ) else {
+                        return -2;
+                    };
+                    let Some(end) = start.checked_add(byte_len) else {
+                        return -2;
+                    };
+                    let Some(mem) = guest_memory(&mut caller) else {
+                        return -2;
+                    };
+                    let bytes = {
+                        let data = mem.data(&caller);
+                        let Some(slice) = data.get(start..end) else {
+                            return -2;
+                        };
+                        slice.to_vec()
+                    };
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().gpu_bridge else {
+                        return -1;
+                    };
+                    // SAFETY: `GpuBridgeScope` mantiene válido `bridge_ptr` durante la llamada al host.
+                    let res = unsafe {
+                        (&mut *bridge_ptr).write_buffer(
+                            session,
+                            GpuHandle(handle_u32),
+                            offset,
+                            &bytes,
+                        )
+                    };
+                    match res {
+                        Ok(()) => 0,
+                        Err(err) => map_gpu_err_code(err),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "gpu_create_shader",
+                |mut caller: Caller<'_, AbiHostState>, ptr: i32, len: i32| -> i32 {
+                    let (Ok(start), Ok(byte_len)) = (usize::try_from(ptr), usize::try_from(len))
+                    else {
+                        return -2;
+                    };
+                    let Some(end) = start.checked_add(byte_len) else {
+                        return -2;
+                    };
+                    let Some(mem) = guest_memory(&mut caller) else {
+                        return -2;
+                    };
+                    let wgsl = {
+                        let data = mem.data(&caller);
+                        let Some(slice) = data.get(start..end) else {
+                            return -2;
+                        };
+                        let Ok(text) = std::str::from_utf8(slice) else {
+                            return -3;
+                        };
+                        text.to_owned()
+                    };
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().gpu_bridge else {
+                        return -1;
+                    };
+                    // SAFETY: `GpuBridgeScope` mantiene válido `bridge_ptr` durante la llamada al host.
+                    let res = unsafe { (&mut *bridge_ptr).create_shader(session, &wgsl) };
+                    match res {
+                        Ok(handle) => {
+                            caller.data_mut().owned_gpu_handles.push(handle);
+                            i32::try_from(handle.0).unwrap_or(-1)
+                        }
+                        Err(err) => map_gpu_err_code(err),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "gpu_create_pipeline",
+                |mut caller: Caller<'_, AbiHostState>,
+                 shader_raw: i32,
+                 layout_raw: i32,
+                 flags_raw: i32|
+                 -> i32 {
+                    let (Ok(shader_u32), Ok(layout_u32), Ok(flags_u32)) = (
+                        u32::try_from(shader_raw),
+                        u32::try_from(layout_raw),
+                        u32::try_from(flags_raw),
+                    ) else {
+                        return -1;
+                    };
+                    let Some(vertex_layout) = GpuVertexLayout::from_u32(layout_u32) else {
+                        return -1;
+                    };
+                    let desc = GpuPipelineDesc {
+                        shader: GpuHandle(shader_u32),
+                        vertex_layout,
+                        depth_test: (flags_u32 & 1) != 0,
+                        cull_back: (flags_u32 & 2) != 0,
+                    };
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().gpu_bridge else {
+                        return -1;
+                    };
+                    // SAFETY: `GpuBridgeScope` mantiene válido `bridge_ptr` durante la llamada al host.
+                    let res = unsafe { (&mut *bridge_ptr).create_pipeline(session, desc) };
+                    match res {
+                        Ok(handle) => {
+                            caller.data_mut().owned_gpu_handles.push(handle);
+                            i32::try_from(handle.0).unwrap_or(-1)
+                        }
+                        Err(err) => map_gpu_err_code(err),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "gpu_submit",
+                |mut caller: Caller<'_, AbiHostState>, ptr: i32, len: i32| -> i32 {
+                    let (Ok(start), Ok(byte_len)) = (usize::try_from(ptr), usize::try_from(len))
+                    else {
+                        return -2;
+                    };
+                    let Some(end) = start.checked_add(byte_len) else {
+                        return -2;
+                    };
+                    let Some(mem) = guest_memory(&mut caller) else {
+                        return -2;
+                    };
+                    let cmd_bytes = {
+                        let data = mem.data(&caller);
+                        let Some(slice) = data.get(start..end) else {
+                            return -2;
+                        };
+                        slice.to_vec()
+                    };
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().gpu_bridge else {
+                        return -1;
+                    };
+                    // SAFETY: `GpuBridgeScope` mantiene válido `bridge_ptr` durante la llamada al host.
+                    let res = unsafe { (&mut *bridge_ptr).submit_commands(session, &cmd_bytes) };
+                    match res {
+                        Ok(()) => {
+                            caller.data_mut().gpu_submitted = true;
+                            0
+                        }
+                        Err(err) => map_gpu_err_code(err),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "gpu_destroy",
+                |mut caller: Caller<'_, AbiHostState>, handle_raw: i32| -> i32 {
+                    let Ok(handle_u32) = u32::try_from(handle_raw) else {
+                        return -1;
+                    };
+                    let handle = GpuHandle(handle_u32);
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().gpu_bridge else {
+                        return -1;
+                    };
+                    // SAFETY: `HostBridgeScope` mantiene válido `bridge_ptr` durante la llamada al host.
+                    let res = unsafe { (&mut *bridge_ptr).destroy_handle(session, handle) };
+                    match res {
+                        Ok(()) => {
+                            caller.data_mut().owned_gpu_handles.retain(|&h| h != handle);
+                            0
+                        }
+                        Err(err) => map_gpu_err_code(err),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "resource_info",
+                |mut caller: Caller<'_, AbiHostState>, index_raw: i32, out_ptr: i32| -> i32 {
+                    let Ok(index) = usize::try_from(index_raw) else {
+                        return -1;
+                    };
+                    let Ok(start) = usize::try_from(out_ptr) else {
+                        return -2;
+                    };
+                    let Some(end) = start.checked_add(ABI_RESOURCE_INFO_BYTES) else {
+                        return -2;
+                    };
+                    let Some(mem) = guest_memory(&mut caller) else {
+                        return -2;
+                    };
+                    if end > mem.data(&caller).len() {
+                        return -2;
+                    }
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().resource_bridge else {
+                        return -6;
+                    };
+                    // SAFETY: `HostBridgeScope` mantiene válido `resource_bridge` durante la llamada al host.
+                    let res = unsafe { (&*bridge_ptr).resource_info(session, index) };
+                    match res {
+                        Ok(Some(info)) => {
+                            let encoded = info.encode();
+                            mem.data_mut(&mut caller)[start..end].copy_from_slice(&encoded);
+                            1
+                        }
+                        Ok(None) => 0,
+                        Err(err) => map_block_err_code(err),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "resource_read_start",
+                |mut caller: Caller<'_, AbiHostState>,
+                 res_id_raw: i64,
+                 offset_raw: i64,
+                 len_raw: i32|
+                 -> i64 {
+                    if res_id_raw <= 0 || offset_raw < 0 || len_raw <= 0 {
+                        return -1;
+                    }
+                    let offset = offset_raw as u64;
+                    let len = len_raw as u64;
+                    let Some(end) = offset.checked_add(len - 1) else {
+                        return -1;
+                    };
+                    let Ok(range) = ByteRange::new(offset, end) else {
+                        return -1;
+                    };
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().resource_bridge else {
+                        return -6;
+                    };
+                    // SAFETY: `HostBridgeScope` mantiene válido `resource_bridge` durante la llamada al host.
+                    let res = unsafe {
+                        (&mut *bridge_ptr).start_read(session, ResourceId(res_id_raw as u64), range)
+                    };
+                    match res {
+                        Ok(req) => {
+                            let Ok(ret) = i64::try_from(req.0) else {
+                                // SAFETY: `HostBridgeScope` sigue vivo; cancelamos la lectura si no cabe en i64.
+                                let _ = unsafe { (&mut *bridge_ptr).cancel_read(session, req) };
+                                return -4;
+                            };
+                            caller.data_mut().owned_read_requests.push(req);
+                            ret
+                        }
+                        Err(err) => map_block_err_code(err) as i64,
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "resource_read_poll",
+                |mut caller: Caller<'_, AbiHostState>,
+                 req_id_raw: i64,
+                 out_ptr: i32,
+                 out_cap_raw: i32|
+                 -> i32 {
+                    if req_id_raw <= 0 {
+                        return -1;
+                    }
+                    let (Ok(start), Ok(cap)) =
+                        (usize::try_from(out_ptr), usize::try_from(out_cap_raw))
+                    else {
+                        return -2;
+                    };
+                    let Some(end) = start.checked_add(cap) else {
+                        return -2;
+                    };
+                    let Some(mem) = guest_memory(&mut caller) else {
+                        return -2;
+                    };
+                    if end > mem.data(&caller).len() {
+                        return -2;
+                    }
+                    if cap == 0 {
+                        return -3;
+                    }
+                    let req = ReadRequestId(req_id_raw as u64);
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().resource_bridge else {
+                        return -6;
+                    };
+                    // SAFETY: `HostBridgeScope` mantiene válido `resource_bridge` durante la llamada al host.
+                    let res = unsafe { (&mut *bridge_ptr).poll_read(session, req, cap) };
+                    match res {
+                        Ok(ReadPoll::Pending) => 0,
+                        Ok(ReadPoll::Ready(bytes)) => {
+                            caller.data_mut().owned_read_requests.retain(|&r| r != req);
+                            let Some(copy_end) = start.checked_add(bytes.len()) else {
+                                return -2;
+                            };
+                            if bytes.len() > cap || copy_end > mem.data(&caller).len() {
+                                return -3;
+                            }
+                            mem.data_mut(&mut caller)[start..copy_end].copy_from_slice(&bytes);
+                            i32::try_from(bytes.len()).unwrap_or(-3)
+                        }
+                        Err(err) => {
+                            if !matches!(err, BlockError::SizeMismatch | BlockError::WrongOwner) {
+                                caller.data_mut().owned_read_requests.retain(|&r| r != req);
+                            }
+                            map_block_err_code(err)
+                        }
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "resource_read_cancel",
+                |mut caller: Caller<'_, AbiHostState>, req_id_raw: i64| -> i32 {
+                    if req_id_raw <= 0 {
+                        return -1;
+                    }
+                    let req = ReadRequestId(req_id_raw as u64);
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().resource_bridge else {
+                        return -6;
+                    };
+                    // SAFETY: `HostBridgeScope` mantiene válido `resource_bridge` durante la llamada al host.
+                    let res = unsafe { (&mut *bridge_ptr).cancel_read(session, req) };
+                    match res {
+                        Ok(cancelled) => {
+                            caller.data_mut().owned_read_requests.retain(|&r| r != req);
+                            i32::from(cancelled)
+                        }
+                        Err(err) => map_block_err_code(err),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        let store_limits = StoreLimitsBuilder::new()
+            .instances(1)
+            .memories(1)
+            .memory_size(limits.max_memory_bytes)
+            .tables(1)
+            .table_elements(256)
+            .trap_on_grow_failure(true)
+            .build();
+        let state = AbiHostState {
+            session: owner,
+            store_limits,
+            limits,
+            events: VecDeque::new(),
+            events_consumed: 0,
+            now_ms: 0,
+            frame_seq: 0,
+            pending_frame: None,
+            logs: Vec::new(),
+            user_activated: false,
+            pending_nav: None,
+            gpu_bridge: None,
+            gpu_submitted: false,
+            owned_gpu_handles: Vec::new(),
+            resource_bridge: None,
+            owned_read_requests: Vec::new(),
+        };
+        let mut store = Store::new(engine, state);
+        store.limiter(|st| &mut st.store_limits);
+        store
+            .set_fuel(limits.max_fuel_per_init)
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        let instance = linker
+            .instantiate(&mut store, &module)
+            .map_err(map_wasm_err)?;
+        let init_fn = instance
+            .get_typed_func::<(i32, i32), ()>(&mut store, "wasos_init")
+            .map_err(|_| AbiError::MissingExport)?;
+        let frame_fn = instance
+            .get_typed_func::<i32, ()>(&mut store, "wasos_frame")
+            .map_err(|_| AbiError::MissingExport)?;
+
+        let init_res = {
+            if let Some(bridge) = gpu {
+                let raw: *mut (dyn GpuBridge + '_) = bridge;
+                // SAFETY: `HostBridgeScope` borra `gpu_bridge` en `Drop` antes de que finalice el préstamo `gpu`.
+                let erased: *mut (dyn GpuBridge + 'static) = unsafe { std::mem::transmute(raw) };
+                store.data_mut().gpu_bridge = Some(erased);
+            }
+            if let Some(bridge) = resources {
+                let raw: *mut (dyn ResourceBridge + '_) = bridge;
+                // SAFETY: `HostBridgeScope` borra `resource_bridge` en `Drop` antes de que finalice el préstamo `resources`.
+                let erased: *mut (dyn ResourceBridge + 'static) =
+                    unsafe { std::mem::transmute(raw) };
+                store.data_mut().resource_bridge = Some(erased);
+            }
+            let scope = HostBridgeScope { store: &mut store };
+            let res = init_fn
+                .call(
+                    &mut *scope.store,
+                    (
+                        i32::try_from(width).map_err(|_| AbiError::InvalidSurfaceDimensions)?,
+                        i32::try_from(height).map_err(|_| AbiError::InvalidSurfaceDimensions)?,
+                    ),
+                )
+                .map_err(map_wasm_err);
+            if res.is_err() {
+                if let Some(bridge_ptr) = scope.store.data().gpu_bridge {
+                    let handles = std::mem::take(&mut scope.store.data_mut().owned_gpu_handles);
+                    for h in handles.into_iter().rev() {
+                        // SAFETY: `bridge_ptr` sigue vivo mientras `scope` no se haya soltado.
+                        let _ = unsafe { (&mut *bridge_ptr).destroy_handle(owner, h) };
+                    }
+                }
+                if let Some(bridge_ptr) = scope.store.data().resource_bridge {
+                    let reqs = std::mem::take(&mut scope.store.data_mut().owned_read_requests);
+                    for r in reqs.into_iter().rev() {
+                        // SAFETY: `bridge_ptr` sigue vivo mientras `scope` no se haya soltado.
+                        let _ = unsafe { (&mut *bridge_ptr).cancel_read(owner, r) };
+                    }
+                }
+            }
+            res
+        };
+        init_res?;
+
+        let st = store.data_mut();
+        st.events.clear();
+        st.events_consumed = 0;
+        st.pending_frame = None;
+        st.logs.clear();
+        st.user_activated = false;
+        st.pending_nav = None;
+        st.gpu_submitted = false;
+
+        Ok(Self {
+            store,
+            limits,
+            frame_fn,
+        })
+    }
+
+    pub(crate) fn step_frame(
+        &mut self,
+        dt_ms: u32,
+        now_ms: u64,
+        events: Vec<AbiEvent>,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+    ) -> Result<AbiFrameReport, AbiError> {
+        {
+            let st = self.store.data_mut();
+            st.events.clear();
+            st.events.extend(events);
+            st.events_consumed = 0;
+            st.now_ms = now_ms;
+            st.pending_frame = None;
+            st.logs.clear();
+            st.user_activated = false;
+            st.pending_nav = None;
+            st.gpu_submitted = false;
+        }
+        self.store
+            .set_fuel(self.limits.max_fuel_per_frame)
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        let dt = i32::try_from(dt_ms).unwrap_or(i32::MAX);
+        {
+            if let Some(bridge) = gpu {
+                let raw: *mut (dyn GpuBridge + '_) = bridge;
+                // SAFETY: `HostBridgeScope` limpia `gpu_bridge` en `Drop` antes de salir de este bloque.
+                let erased: *mut (dyn GpuBridge + 'static) = unsafe { std::mem::transmute(raw) };
+                self.store.data_mut().gpu_bridge = Some(erased);
+            }
+            if let Some(bridge) = resources {
+                let raw: *mut (dyn ResourceBridge + '_) = bridge;
+                // SAFETY: `HostBridgeScope` limpia `resource_bridge` en `Drop` antes de salir de este bloque.
+                let erased: *mut (dyn ResourceBridge + 'static) =
+                    unsafe { std::mem::transmute(raw) };
+                self.store.data_mut().resource_bridge = Some(erased);
+            }
+            let scope = HostBridgeScope {
+                store: &mut self.store,
+            };
+            self.frame_fn
+                .call(&mut *scope.store, dt)
+                .map_err(map_wasm_err)?;
+        }
+
+        let st = self.store.data_mut();
+        st.events.clear();
+        st.user_activated = false;
+        Ok(AbiFrameReport {
+            presented: st.pending_frame.take(),
+            events_consumed: st.events_consumed,
+            logs: std::mem::take(&mut st.logs),
+            nav_request: st.pending_nav.take(),
+            gpu_submitted: st.gpu_submitted,
+        })
+    }
+
+    pub(crate) fn destroy_bridge_resources(
+        &mut self,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+    ) {
+        let handles = std::mem::take(&mut self.store.data_mut().owned_gpu_handles);
+        let reqs = std::mem::take(&mut self.store.data_mut().owned_read_requests);
+        let session = self.store.data().session;
+        if let Some(bridge) = gpu {
+            for h in handles.into_iter().rev() {
+                let _ = bridge.destroy_handle(session, h);
+            }
+        }
+        if let Some(bridge) = resources {
+            for r in reqs.into_iter().rev() {
+                let _ = bridge.cancel_read(session, r);
+            }
+        }
+    }
+}
+
+fn guest_memory(caller: &mut Caller<'_, AbiHostState>) -> Option<Memory> {
+    caller
+        .get_export("memory")
+        .and_then(|ext| ext.into_memory())
+}
+
+fn map_wasm_err(err: wasmtime::Error) -> AbiError {
+    if matches!(err.downcast_ref::<Trap>(), Some(Trap::OutOfFuel)) {
+        AbiError::OutOfFuel
+    } else {
+        AbiError::ExecutionFailed
+    }
+}
+
+struct ManagedInstance {
+    owner: SessionId,
+    instance: AbiInstance,
+}
+
+/// Gestor multi-sesión acotado de instancias `wasos_v0` (provider 15).
+pub struct AbiManager {
+    limits: AbiLimits,
+    engine: Option<Engine>,
+    next_id: u64,
+    instances: BTreeMap<u64, ManagedInstance>,
+}
+
+impl Default for AbiManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Provider for AbiManager {
+    fn id(&self) -> u64 {
+        ABI_PROVIDER_ID
+    }
+
+    fn stop(&mut self) {
+        self.clear_all();
+    }
+}
+
+impl AbiManager {
+    pub fn new() -> Self {
+        Self {
+            limits: AbiLimits::default(),
+            engine: None,
+            next_id: 1,
+            instances: BTreeMap::new(),
+        }
+    }
+
+    pub fn with_limits(limits: AbiLimits) -> Result<Self, AbiError> {
+        let validated = AbiLimits::new(
+            limits.max_instances,
+            limits.max_memory_bytes,
+            limits.max_fuel_per_init,
+            limits.max_fuel_per_frame,
+            limits.max_surface_width,
+            limits.max_surface_height,
+            limits.max_log_bytes,
+            limits.max_logs_per_frame,
+        )?;
+        Ok(Self {
+            limits: validated,
+            engine: None,
+            next_id: 1,
+            instances: BTreeMap::new(),
+        })
+    }
+
+    pub fn limits(&self) -> AbiLimits {
+        self.limits
+    }
+
+    pub fn active_instances(&self) -> usize {
+        self.instances.len()
+    }
+
+    pub fn session_instances(&self, owner: SessionId) -> usize {
+        self.instances
+            .values()
+            .filter(|entry| entry.owner == owner)
+            .count()
+    }
+
+    pub fn spawn(
+        &mut self,
+        owner: SessionId,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<AbiInstanceId, AbiError> {
+        self.spawn_with_gpu(owner, bytes, width, height, None)
+    }
+
+    pub fn spawn_with_gpu(
+        &mut self,
+        owner: SessionId,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        gpu: Option<&mut dyn GpuBridge>,
+    ) -> Result<AbiInstanceId, AbiError> {
+        self.spawn_with_bridges(owner, bytes, width, height, gpu, None)
+    }
+
+    pub fn spawn_with_bridges(
+        &mut self,
+        owner: SessionId,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+    ) -> Result<AbiInstanceId, AbiError> {
+        if self.instances.len() >= self.limits.max_instances {
+            return Err(AbiError::InstanceLimitExceeded);
+        }
+        let validated = ValidatedAbiModule::parse(bytes)?;
+        let engine = match &self.engine {
+            Some(engine) => engine,
+            None => {
+                let created = AbiInstance::build_engine(&self.limits)?;
+                self.engine.insert(created)
+            }
+        };
+        let next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or(AbiError::InstanceLimitExceeded)?;
+        let instance = AbiInstance::instantiate(
+            owner,
+            engine,
+            &validated,
+            self.limits,
+            width,
+            height,
+            gpu,
+            resources,
+        )?;
+        let id = AbiInstanceId(self.next_id);
+        self.next_id = next_id;
+        self.instances
+            .insert(id.0, ManagedInstance { owner, instance });
+        Ok(id)
+    }
+
+    pub fn step_frame(
+        &mut self,
+        caller: SessionId,
+        id: AbiInstanceId,
+        dt_ms: u32,
+        now_ms: u64,
+        events: Vec<AbiEvent>,
+    ) -> Result<AbiFrameReport, AbiError> {
+        self.step_frame_with_gpu(caller, id, dt_ms, now_ms, events, None)
+    }
+
+    pub fn step_frame_with_gpu(
+        &mut self,
+        caller: SessionId,
+        id: AbiInstanceId,
+        dt_ms: u32,
+        now_ms: u64,
+        events: Vec<AbiEvent>,
+        gpu: Option<&mut dyn GpuBridge>,
+    ) -> Result<AbiFrameReport, AbiError> {
+        self.step_frame_with_bridges(caller, id, dt_ms, now_ms, events, gpu, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_frame_with_bridges(
+        &mut self,
+        caller: SessionId,
+        id: AbiInstanceId,
+        dt_ms: u32,
+        now_ms: u64,
+        events: Vec<AbiEvent>,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+    ) -> Result<AbiFrameReport, AbiError> {
+        let entry = self
+            .instances
+            .get_mut(&id.0)
+            .ok_or(AbiError::InstanceNotFound)?;
+        if entry.owner != caller {
+            return Err(AbiError::WrongOwner);
+        }
+        entry
+            .instance
+            .step_frame(dt_ms, now_ms, events, gpu, resources)
+    }
+
+    pub fn destroy(&mut self, caller: SessionId, id: AbiInstanceId) -> Result<(), AbiError> {
+        self.destroy_with_gpu(caller, id, None)
+    }
+
+    pub fn destroy_with_gpu(
+        &mut self,
+        caller: SessionId,
+        id: AbiInstanceId,
+        gpu: Option<&mut dyn GpuBridge>,
+    ) -> Result<(), AbiError> {
+        self.destroy_with_bridges(caller, id, gpu, None)
+    }
+
+    pub fn destroy_with_bridges(
+        &mut self,
+        caller: SessionId,
+        id: AbiInstanceId,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+    ) -> Result<(), AbiError> {
+        let entry = self
+            .instances
+            .get(&id.0)
+            .ok_or(AbiError::InstanceNotFound)?;
+        if entry.owner != caller {
+            return Err(AbiError::WrongOwner);
+        }
+        if let Some(mut removed) = self.instances.remove(&id.0) {
+            removed.instance.destroy_bridge_resources(gpu, resources);
+        }
+        Ok(())
+    }
+
+    pub fn close_session(&mut self, session: SessionId) {
+        self.instances.retain(|_, entry| entry.owner != session);
+    }
+
+    pub fn clear_all(&mut self) {
+        self.instances.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasos_protocol::{ABI_EVENT_BYTES, AbiError, AbiEvent, AbiEventKind, AbiLimits};
+
+    fn compile(wat_src: &str) -> Vec<u8> {
+        wat::parse_str(wat_src).unwrap()
+    }
+
+    #[test]
+    fn abi_v0_frame() {
+        let guest = compile(
+            r#"(module
+                (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+                (import "wasos_v0" "input_poll" (func $poll (param i32) (result i32)))
+                (import "wasos_v0" "time_now_ms" (func $now (result i64)))
+                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (memory (export "memory") 1)
+                (data (i32.const 128) "tick")
+                (global $w (mut i32) (i32.const 0))
+                (global $h (mut i32) (i32.const 0))
+                (func (export "wasos_init") (param $pw i32) (param $ph i32)
+                    local.get $pw
+                    global.set $w
+                    local.get $ph
+                    global.set $h)
+                (func (export "wasos_frame") (param $dt i32)
+                    (local $tag i32)
+                    (drop (call $log (i32.const 128) (i32.const 4)))
+                    (if (i32.eq (call $poll (i32.const 0)) (i32.const 1))
+                        (then
+                            (local.set $tag (i32.load (i32.const 4)))
+                            (i32.store8 (i32.const 256) (local.get $tag))
+                            (i32.store8 (i32.const 257) (i32.wrap_i64 (call $now)))
+                            (i32.store8 (i32.const 258) (local.get $dt))
+                            (i32.store8 (i32.const 259) (i32.const 255))))
+                    (drop (call $present (i32.const 256) (global.get $w) (global.get $h))))
+            )"#,
+        );
+
+        let module = ValidatedAbiModule::parse(&guest).unwrap();
+        let limits = AbiLimits::default();
+        let engine = AbiInstance::build_engine(&limits).unwrap();
+        let mut instance =
+            AbiInstance::instantiate(SessionId(1), &engine, &module, limits, 1, 1, None, None)
+                .unwrap();
+        let ev = AbiEvent {
+            kind: AbiEventKind::KeyDown,
+            a: 42,
+            b: 0,
+            c: 0,
+        };
+        let report = instance.step_frame(16, 0x55, vec![ev], None, None).unwrap();
+        assert_eq!(report.events_consumed, 1);
+        assert_eq!(report.logs, vec!["tick"]);
+        assert_eq!(report.presented, Some((1, 1, vec![42, 0x55, 16, 255])));
+    }
+
+    #[test]
+    fn abi_v0_reject() {
+        let forbidden = [
+            r#"(module (import "env" "foo" (func))
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)))"#,
+            r#"(module (import "wasos_v0" "unknown" (func))
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)))"#,
+            r#"(module (import "wasos_v0" "input_poll" (func (param i64) (result i32)))
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)))"#,
+        ];
+        for src in forbidden {
+            assert_eq!(
+                ValidatedAbiModule::parse(&compile(src)).unwrap_err(),
+                AbiError::ForbiddenImport
+            );
+        }
+
+        let missing = [
+            r#"(module
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)))"#,
+            r#"(module
+                (memory (export "memory") 1)
+                (func (export "wasos_frame") (param i32)))"#,
+            r#"(module
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i64)))"#,
+        ];
+        for src in missing {
+            assert_eq!(
+                ValidatedAbiModule::parse(&compile(src)).unwrap_err(),
+                AbiError::MissingExport
+            );
+        }
+
+        assert_eq!(
+            ValidatedAbiModule::parse(b"not-wasm").unwrap_err(),
+            AbiError::InvalidModule
+        );
+
+        let limits = AbiLimits::new(2, 65536, 1000, 2000, 64, 64, 64, 2).unwrap();
+        let engine = AbiInstance::build_engine(&limits).unwrap();
+
+        let infinite = compile(
+            r#"(module
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32) loop br 0 end))"#,
+        );
+        let inf_mod = ValidatedAbiModule::parse(&infinite).unwrap();
+        let mut inf_inst =
+            AbiInstance::instantiate(SessionId(1), &engine, &inf_mod, limits, 1, 1, None, None)
+                .unwrap();
+        assert_eq!(
+            inf_inst.step_frame(16, 10, Vec::new(), None, None),
+            Err(AbiError::OutOfFuel)
+        );
+
+        let oob = compile(&format!(
+            r#"(module
+                (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+                (import "wasos_v0" "input_poll" (func $poll (param i32) (result i32)))
+                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)
+                    (drop (call $poll (i32.const {})))
+                    (drop (call $present (i32.const 65534) (i32.const 1) (i32.const 1)))
+                    (drop (call $log (i32.const 65530) (i32.const 16)))))"#,
+            65536 - ABI_EVENT_BYTES + 1
+        ));
+        let oob_mod = ValidatedAbiModule::parse(&oob).unwrap();
+        let mut oob_inst =
+            AbiInstance::instantiate(SessionId(1), &engine, &oob_mod, limits, 1, 1, None, None)
+                .unwrap();
+        let ev = AbiEvent {
+            kind: AbiEventKind::KeyDown,
+            a: 1,
+            b: 0,
+            c: 0,
+        };
+        let report = oob_inst.step_frame(16, 10, vec![ev], None, None).unwrap();
+        assert_eq!(report.presented, None);
+        assert_eq!(report.events_consumed, 0);
+        assert!(report.logs.is_empty());
+    }
+
+    fn minimal_app(trap_on_frame: bool) -> Vec<u8> {
+        let body = if trap_on_frame {
+            "unreachable"
+        } else {
+            r#"
+            (i32.store8 (i32.const 0) (i32.const 10))
+            (i32.store8 (i32.const 1) (i32.const 20))
+            (i32.store8 (i32.const 2) (i32.const 30))
+            (i32.store8 (i32.const 3) (i32.const 255))
+            (drop (call $present (i32.const 0) (i32.const 1) (i32.const 1)))"#
+        };
+        compile(&format!(
+            r#"(module
+                (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32) {body}))"#
+        ))
+    }
+
+    #[test]
+    fn abi_lifecycle() {
+        use wasos_protocol::{Provider, SessionId};
+
+        assert_eq!(ABI_PROVIDER_ID, 15);
+        let limits = AbiLimits::new(2, 65536, 10_000, 10_000, 64, 64, 64, 4).unwrap();
+        let mut mgr = AbiManager::with_limits(limits).unwrap();
+        assert_eq!(mgr.id(), 15);
+        assert_eq!(mgr.limits(), limits);
+        assert_eq!(mgr.active_instances(), 0);
+
+        let s1 = SessionId(1);
+        let s2 = SessionId(2);
+        let bytes = minimal_app(false);
+
+        let i1 = mgr.spawn(s1, &bytes, 1, 1).unwrap();
+        let i2 = mgr.spawn(s2, &bytes, 1, 1).unwrap();
+        assert_eq!(mgr.active_instances(), 2);
+        assert_eq!(mgr.session_instances(s1), 1);
+        assert_eq!(mgr.session_instances(s2), 1);
+        assert_eq!(
+            mgr.spawn(s1, &bytes, 1, 1),
+            Err(AbiError::InstanceLimitExceeded)
+        );
+
+        let rep = mgr.step_frame(s1, i1, 16, 1, Vec::new()).unwrap();
+        assert_eq!(rep.presented, Some((1, 1, vec![10, 20, 30, 255])));
+
+        mgr.destroy(s1, i1).unwrap();
+        assert_eq!(mgr.destroy(s1, i1), Err(AbiError::InstanceNotFound));
+        assert_eq!(mgr.session_instances(s1), 0);
+        assert_eq!(mgr.active_instances(), 1);
+
+        let i3 = mgr.spawn(s1, &bytes, 1, 1).unwrap();
+        mgr.close_session(s1);
+        mgr.close_session(s1);
+        assert_eq!(mgr.session_instances(s1), 0);
+        assert_eq!(
+            mgr.step_frame(s1, i3, 16, 2, Vec::new()),
+            Err(AbiError::InstanceNotFound)
+        );
+        assert_eq!(mgr.active_instances(), 1);
+        assert!(mgr.step_frame(s2, i2, 16, 2, Vec::new()).is_ok());
+
+        mgr.stop();
+        assert_eq!(mgr.active_instances(), 0);
+        assert_eq!(mgr.session_instances(s2), 0);
+    }
+
+    #[test]
+    fn abi_isolation() {
+        use wasos_protocol::SessionId;
+
+        let mut mgr = AbiManager::new();
+        let s1 = SessionId(10);
+        let s2 = SessionId(20);
+        let healthy = minimal_app(false);
+        let buggy = minimal_app(true);
+
+        let i1 = mgr.spawn(s1, &healthy, 1, 1).unwrap();
+        let i_bad = mgr.spawn(s2, &buggy, 1, 1).unwrap();
+
+        assert_eq!(
+            mgr.step_frame(s2, i1, 16, 1, Vec::new()),
+            Err(AbiError::WrongOwner)
+        );
+        assert_eq!(mgr.destroy(s2, i1), Err(AbiError::WrongOwner));
+
+        assert_eq!(
+            mgr.step_frame(s2, i_bad, 16, 1, Vec::new()),
+            Err(AbiError::ExecutionFailed)
+        );
+        let ok = mgr.step_frame(s1, i1, 16, 2, Vec::new()).unwrap();
+        assert_eq!(ok.presented, Some((1, 1, vec![10, 20, 30, 255])));
+    }
+
+    #[test]
+    fn abi_nav_request_valid() {
+        use wasos_protocol::{AbiNavRequest, NavMode, SessionId};
+
+        let guest = compile(
+            r#"(module
+                (import "wasos_v0" "input_poll" (func $poll (param i32) (result i32)))
+                (import "wasos_v0" "nav_request" (func $nav (param i32 i32 i32) (result i32)))
+                (memory (export "memory") 1)
+                (data (i32.const 128) "/blog.wasm?post=2")
+                (data (i32.const 256) "https://pay.example/checkout.wasm")
+                (global $rc (mut i32) (i32.const 0))
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)
+                    (block $done
+                        (loop $next
+                            (br_if $done (i32.eqz (call $poll (i32.const 0))))
+                            (if (i32.eq (i32.load (i32.const 0)) (i32.const 4))
+                                (then
+                                    (global.set $rc (call $nav (i32.const 128) (i32.const 17) (i32.const 0)))
+                                    (i32.store (i32.const 64) (global.get $rc))
+                                )
+                            )
+                            (if (i32.eq (i32.load (i32.const 0)) (i32.const 1))
+                                (then
+                                    (global.set $rc (call $nav (i32.const 256) (i32.const 33) (i32.const 1)))
+                                    (i32.store (i32.const 64) (global.get $rc))
+                                )
+                            )
+                            (br $next)
+                        )
+                    )
+                )
+            )"#,
+        );
+
+        let mut mgr = AbiManager::new();
+        let sid = SessionId(1);
+        let id = mgr.spawn(sid, &guest, 32, 32).unwrap();
+
+        let rep1 = mgr
+            .step_frame(
+                sid,
+                id,
+                16,
+                1,
+                vec![AbiEvent {
+                    kind: AbiEventKind::MouseDown,
+                    a: 10,
+                    b: 10,
+                    c: 0,
+                }],
+            )
+            .unwrap();
+        assert_eq!(
+            rep1.nav_request,
+            Some(AbiNavRequest::parse("/blog.wasm?post=2", NavMode::Push).unwrap())
+        );
+
+        let rep2 = mgr
+            .step_frame(
+                sid,
+                id,
+                16,
+                2,
+                vec![AbiEvent {
+                    kind: AbiEventKind::KeyDown,
+                    a: 13,
+                    b: 0,
+                    c: 0,
+                }],
+            )
+            .unwrap();
+        assert_eq!(
+            rep2.nav_request,
+            Some(
+                AbiNavRequest::parse("https://pay.example/checkout.wasm", NavMode::Replace)
+                    .unwrap()
+            )
+        );
+    }
+
+    #[test]
+    fn abi_nav_request_attack() {
+        use wasos_protocol::SessionId;
+
+        let silent_redirect = compile(
+            r#"(module
+                (import "wasos_v0" "nav_request" (func $nav (param i32 i32 i32) (result i32)))
+                (memory (export "memory") 1)
+                (data (i32.const 128) "/evil.wasm")
+                (func (export "wasos_init") (param i32 i32)
+                    (drop (call $nav (i32.const 128) (i32.const 10) (i32.const 0)))
+                )
+                (func (export "wasos_frame") (param i32)
+                    (drop (call $nav (i32.const 128) (i32.const 10) (i32.const 0)))
+                )
+            )"#,
+        );
+
+        let mut mgr = AbiManager::new();
+        let sid = SessionId(2);
+        let id = mgr.spawn(sid, &silent_redirect, 32, 32).unwrap();
+        // Ni sin eventos, ni con MouseMove, ni con Wheel debe conceder navegación.
+        for events in [
+            Vec::new(),
+            vec![AbiEvent {
+                kind: AbiEventKind::MouseMove,
+                a: 5,
+                b: 5,
+                c: 0,
+            }],
+            vec![AbiEvent {
+                kind: AbiEventKind::Wheel,
+                a: (-3i32) as u32,
+                b: 0,
+                c: 0,
+            }],
+        ] {
+            let rep = mgr.step_frame(sid, id, 16, 1, events).unwrap();
+            assert_eq!(rep.nav_request, None);
+        }
+
+        // Doble disparo con un solo clic, esquema http:// y puntero OOB.
+        let bad_target = compile(
+            r#"(module
+                (import "wasos_v0" "input_poll" (func $poll (param i32) (result i32)))
+                (import "wasos_v0" "nav_request" (func $nav (param i32 i32 i32) (result i32)))
+                (memory (export "memory") 1)
+                (data (i32.const 128) "http://evil.com/a.wasm")
+                (data (i32.const 200) "/ok.wasm")
+                (data (i32.const 240) "/second.wasm")
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)
+                    (if (i32.eq (call $poll (i32.const 0)) (i32.const 1))
+                        (then
+                            ;; OOB debe dar < 0 y no consumir navegación válida.
+                            (if (i32.ge_s (call $nav (i32.const 999999) (i32.const 8) (i32.const 0)) (i32.const 0))
+                                (then (unreachable))
+                            )
+                            ;; http:// prohibido debe dar < 0.
+                            (if (i32.ge_s (call $nav (i32.const 128) (i32.const 22) (i32.const 0)) (i32.const 0))
+                                (then (unreachable))
+                            )
+                            ;; Primera válida consume activación (devuelve 1).
+                            (if (i32.ne (call $nav (i32.const 200) (i32.const 8) (i32.const 0)) (i32.const 1))
+                                (then (unreachable))
+                            )
+                            ;; Segunda en el mismo clic debe rechazarse (< 0).
+                            (if (i32.ge_s (call $nav (i32.const 240) (i32.const 12) (i32.const 0)) (i32.const 0))
+                                (then (unreachable))
+                            )
+                        )
+                    )
+                )
+            )"#,
+        );
+        let id2 = mgr.spawn(sid, &bad_target, 32, 32).unwrap();
+        let rep = mgr
+            .step_frame(
+                sid,
+                id2,
+                16,
+                2,
+                vec![AbiEvent {
+                    kind: AbiEventKind::MouseDown,
+                    a: 1,
+                    b: 1,
+                    c: 0,
+                }],
+            )
+            .unwrap();
+        assert_eq!(
+            rep.nav_request,
+            Some(
+                wasos_protocol::AbiNavRequest::parse("/ok.wasm", wasos_protocol::NavMode::Push)
+                    .unwrap()
+            )
+        );
+    }
+
+    struct FakeResourceBridge {
+        info: wasos_protocol::AbiResourceInfo,
+        polls_until_ready: usize,
+        corrupt: bool,
+        next_req: u64,
+        cancelled: Vec<ReadRequestId>,
+        active: Option<(ReadRequestId, usize)>,
+    }
+
+    impl FakeResourceBridge {
+        fn new(size: u64, polls_until_ready: usize, corrupt: bool) -> Self {
+            Self {
+                info: wasos_protocol::AbiResourceInfo {
+                    id: ResourceId(7),
+                    size,
+                },
+                polls_until_ready,
+                corrupt,
+                next_req: 1,
+                cancelled: Vec::new(),
+                active: None,
+            }
+        }
+    }
+
+    impl ResourceBridge for FakeResourceBridge {
+        fn resource_info(
+            &self,
+            _session: SessionId,
+            index: usize,
+        ) -> Result<Option<wasos_protocol::AbiResourceInfo>, BlockError> {
+            Ok((index == 0).then_some(self.info))
+        }
+
+        fn start_read(
+            &mut self,
+            _session: SessionId,
+            resource: ResourceId,
+            range: ByteRange,
+        ) -> Result<ReadRequestId, BlockError> {
+            if resource != self.info.id || range.end >= self.info.size {
+                return Err(BlockError::InvalidRange);
+            }
+            let req = ReadRequestId(self.next_req);
+            self.next_req += 1;
+            self.active = Some((req, range.len() as usize));
+            Ok(req)
+        }
+
+        fn poll_read(
+            &mut self,
+            _session: SessionId,
+            request: ReadRequestId,
+            max_len: usize,
+        ) -> Result<ReadPoll, BlockError> {
+            let Some((active_req, len)) = self.active else {
+                return Err(BlockError::NotFound);
+            };
+            if active_req != request {
+                return Err(BlockError::NotFound);
+            }
+            if max_len < len {
+                return Err(BlockError::SizeMismatch);
+            }
+            if self.polls_until_ready > 0 {
+                self.polls_until_ready -= 1;
+                return Ok(ReadPoll::Pending);
+            }
+            self.active = None;
+            if self.corrupt {
+                return Err(BlockError::HashMismatch);
+            }
+            Ok(ReadPoll::Ready(vec![0x5A; len]))
+        }
+
+        fn cancel_read(
+            &mut self,
+            _session: SessionId,
+            request: ReadRequestId,
+        ) -> Result<bool, BlockError> {
+            self.cancelled.push(request);
+            if self.active.is_some_and(|(r, _)| r == request) {
+                self.active = None;
+                return Ok(true);
+            }
+            Ok(false)
+        }
+    }
+
+    #[test]
+    fn abi_resource_valid() {
+        let guest = compile(
+            r#"(module
+                (import "wasos_v0" "resource_info" (func $info (param i32 i32) (result i32)))
+                (import "wasos_v0" "resource_read_start" (func $start (param i64 i64 i32) (result i64)))
+                (import "wasos_v0" "resource_read_poll" (func $poll (param i64 i32 i32) (result i32)))
+                (import "wasos_v0" "resource_read_cancel" (func $cancel (param i64) (result i32)))
+                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (memory (export "memory") 1)
+                (data (i32.const 256) "pend")
+                (data (i32.const 264) "done")
+                (data (i32.const 272) "gone")
+                (global $req (mut i64) (i64.const 0))
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param $step i32)
+                    (local $rc i32)
+                    (if (i32.eq (local.get $step) (i32.const 0))
+                        (then
+                            (if (i32.ne (call $info (i32.const 0) (i32.const 0)) (i32.const 1))
+                                (then (unreachable)))
+                            (global.set $req (call $start (i64.load (i32.const 0)) (i64.const 0) (i32.const 8)))
+                            (if (i64.le_s (global.get $req) (i64.const 0))
+                                (then (unreachable)))))
+                    (local.set $rc (call $poll (global.get $req) (i32.const 64) (i32.const 8)))
+                    (if (i32.eq (local.get $rc) (i32.const 0))
+                        (then (drop (call $log (i32.const 256) (i32.const 4)))))
+                    (if (i32.eq (local.get $rc) (i32.const 8))
+                        (then
+                            (if (i32.ne (i32.load8_u (i32.const 64)) (i32.const 0x5A))
+                                (then (unreachable)))
+                            (drop (call $log (i32.const 264) (i32.const 4)))))
+                    (if (i32.eq (local.get $rc) (i32.const -8))
+                        (then (drop (call $log (i32.const 272) (i32.const 4))))))
+            )"#,
+        );
+
+        let mut mgr = AbiManager::new();
+        let sid = SessionId(1);
+        let mut bridge = FakeResourceBridge::new(64, 2, false);
+        let id = mgr
+            .spawn_with_bridges(sid, &guest, 16, 16, None, Some(&mut bridge))
+            .unwrap();
+
+        assert_eq!(
+            mgr.step_frame_with_bridges(sid, id, 0, 1, Vec::new(), None, Some(&mut bridge))
+                .unwrap()
+                .logs,
+            vec!["pend"]
+        );
+        assert_eq!(
+            mgr.step_frame_with_bridges(sid, id, 1, 2, Vec::new(), None, Some(&mut bridge))
+                .unwrap()
+                .logs,
+            vec!["pend"]
+        );
+        assert_eq!(
+            mgr.step_frame_with_bridges(sid, id, 2, 3, Vec::new(), None, Some(&mut bridge))
+                .unwrap()
+                .logs,
+            vec!["done"]
+        );
+        // Entrega única: un cuarto poll devuelve NotFound (-8).
+        assert_eq!(
+            mgr.step_frame_with_bridges(sid, id, 3, 4, Vec::new(), None, Some(&mut bridge))
+                .unwrap()
+                .logs,
+            vec!["gone"]
+        );
+        mgr.destroy_with_bridges(sid, id, None, Some(&mut bridge))
+            .unwrap();
+        assert!(bridge.cancelled.is_empty());
+    }
+
+    #[test]
+    fn abi_resource_attack() {
+        let bad_sigs = [
+            r#"(module (import "wasos_v0" "resource_info" (func (param i64 i32) (result i32)))
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)))"#,
+            r#"(module (import "wasos_v0" "resource_read_start" (func (param i32 i32 i32) (result i64)))
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)))"#,
+            r#"(module (import "wasos_v0" "resource_read_poll" (func (param i64 i32 i64) (result i32)))
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)))"#,
+            r#"(module (import "wasos_v0" "resource_read_cancel" (func (param i32) (result i32)))
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)))"#,
+        ];
+        for src in bad_sigs {
+            assert_eq!(
+                ValidatedAbiModule::parse(&compile(src)).unwrap_err(),
+                AbiError::ForbiddenImport
+            );
+        }
+
+        // Ausencia de bridge -> -6, OOB -> -2, out_cap insuficiente -> -3 sin consumir, corrupción -> -3 sin escribir.
+        let guest = compile(
+            r#"(module
+                (import "wasos_v0" "resource_info" (func $info (param i32 i32) (result i32)))
+                (import "wasos_v0" "resource_read_start" (func $start (param i64 i64 i32) (result i64)))
+                (import "wasos_v0" "resource_read_poll" (func $poll (param i64 i32 i32) (result i32)))
+                (import "wasos_v0" "resource_read_cancel" (func $cancel (param i64) (result i32)))
+                (memory (export "memory") 1)
+                (data (i32.const 64) "\A5\A5\A5\A5\A5\A5\A5\A5")
+                (global $req (mut i64) (i64.const 0))
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param $mode i32)
+                    (if (i32.eq (local.get $mode) (i32.const 0))
+                        (then
+                            (if (i32.ne (call $info (i32.const 0) (i32.const 0)) (i32.const -6))
+                                (then (unreachable)))
+                            (if (i64.ne (call $start (i64.const 1) (i64.const 0) (i32.const 4)) (i64.const -6))
+                                (then (unreachable)))
+                            (if (i32.ne (call $poll (i64.const 1) (i32.const 64) (i32.const 4)) (i32.const -6))
+                                (then (unreachable)))
+                            (if (i32.ne (call $cancel (i64.const 1)) (i32.const -6))
+                                (then (unreachable)))))
+                    (if (i32.eq (local.get $mode) (i32.const 1))
+                        (then
+                            (if (i32.ne (call $info (i32.const 0) (i32.const 65530)) (i32.const -2))
+                                (then (unreachable)))
+                            (if (i32.ne (call $info (i32.const 0) (i32.const 0)) (i32.const 1))
+                                (then (unreachable)))
+                            (global.set $req (call $start (i64.load (i32.const 0)) (i64.const 0) (i32.const 8)))
+                            (if (i32.ne (call $poll (global.get $req) (i32.const 65532) (i32.const 8)) (i32.const -2))
+                                (then (unreachable)))
+                            (if (i32.ne (call $poll (global.get $req) (i32.const 64) (i32.const 4)) (i32.const -3))
+                                (then (unreachable)))
+                            ;; Sigue viva tras -2/-3; al sondear con 8 bytes recibe -3 por corrupción sin tocar 0xA5.
+                            (if (i32.ne (call $poll (global.get $req) (i32.const 64) (i32.const 8)) (i32.const -3))
+                                (then (unreachable)))
+                            (if (i32.ne (i32.load8_u (i32.const 64)) (i32.const 0xA5))
+                                (then (unreachable)))))
+                    (if (i32.eq (local.get $mode) (i32.const 2))
+                        (then
+                            (drop (call $info (i32.const 0) (i32.const 0)))
+                            (global.set $req (call $start (i64.load (i32.const 0)) (i64.const 0) (i32.const 8))))))
+            )"#,
+        );
+        let mut mgr = AbiManager::new();
+        let sid = SessionId(2);
+        let id = mgr.spawn(sid, &guest, 16, 16).unwrap();
+        mgr.step_frame(sid, id, 0, 1, Vec::new()).unwrap();
+
+        let mut corrupt_bridge = FakeResourceBridge::new(64, 0, true);
+        mgr.step_frame_with_bridges(sid, id, 1, 2, Vec::new(), None, Some(&mut corrupt_bridge))
+            .unwrap();
+
+        // destroy_with_bridges cancela lectura pendiente.
+        let mut pending_bridge = FakeResourceBridge::new(64, 5, false);
+        mgr.step_frame_with_bridges(sid, id, 2, 3, Vec::new(), None, Some(&mut pending_bridge))
+            .unwrap();
+        assert!(pending_bridge.cancelled.is_empty());
+        mgr.destroy_with_bridges(sid, id, None, Some(&mut pending_bridge))
+            .unwrap();
+        assert_eq!(pending_bridge.cancelled, vec![ReadRequestId(1)]);
+
+        // Trap en wasos_init cancela lectura recién iniciada.
+        let init_trap = compile(
+            r#"(module
+                (import "wasos_v0" "resource_info" (func $info (param i32 i32) (result i32)))
+                (import "wasos_v0" "resource_read_start" (func $start (param i64 i64 i32) (result i64)))
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32)
+                    (drop (call $info (i32.const 0) (i32.const 0)))
+                    (drop (call $start (i64.load (i32.const 0)) (i64.const 0) (i32.const 8)))
+                    (unreachable))
+                (func (export "wasos_frame") (param i32)))"#,
+        );
+        let mut trap_bridge = FakeResourceBridge::new(64, 5, false);
+        assert_eq!(
+            mgr.spawn_with_bridges(sid, &init_trap, 16, 16, None, Some(&mut trap_bridge)),
+            Err(AbiError::ExecutionFailed)
+        );
+        assert_eq!(trap_bridge.cancelled, vec![ReadRequestId(1)]);
+    }
+}

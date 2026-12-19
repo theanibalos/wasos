@@ -1,8 +1,12 @@
 //! Cliente HTTP/1.1 sobre TLS real (`rustls` + `ring`) para WasOS.
+mod ranges;
+pub use ranges::{OwnedRangeTransport, PinnedRangeTransport};
 
+pub mod local_server;
 pub mod test_support;
 
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, ServerName};
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Write};
@@ -10,8 +14,8 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 use wasos_protocol::{
-    DownloadResult, HttpsError, HttpsLimits, NetError, NetMethod, NetRequest, NetResponse,
-    NetTransport, NetUrl, Provider, SessionId,
+    BlockError, DownloadResult, HttpsError, HttpsLimits, NetError, NetMethod, NetRequest,
+    NetResponse, NetTransport, NetUrl, Provider, SessionId,
 };
 
 pub const HTTPS_PROVIDER_ID: u64 = 11;
@@ -99,90 +103,128 @@ impl HttpsClient {
         let conn = ClientConnection::new(Arc::clone(&self.config), server_name)
             .map_err(|_| HttpsError::InvalidCertificate)?;
         let mut tls = StreamOwned::new(conn, tcp);
-
-        let method_str = match method {
-            NetMethod::Get => "GET",
-            NetMethod::Head => "HEAD",
-        };
-        let host_hdr = if url.port() == 443 {
-            url.host().to_owned()
-        } else {
-            format!("{}:{}", url.host(), url.port())
-        };
-        let req_text = format!(
-            "{method_str} {} HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: close\r\nAccept-Encoding: identity\r\n\r\n",
-            url.path_and_query()
-        );
-        tls.write_all(req_text.as_bytes())
-            .map_err(classify_io_err)?;
-        tls.flush().map_err(classify_io_err)?;
-
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 4096];
-        let header_end = loop {
-            if let Some(pos) = find_header_end(&buf) {
-                break pos;
-            }
-            if buf.len() >= self.limits.max_header_bytes {
-                return Err(HttpsError::TooLarge);
-            }
-            match tls.read(&mut chunk) {
-                Ok(0) => return Err(HttpsError::IncompleteDownload),
-                Ok(n) => buf.extend_from_slice(&chunk[..n]),
-                Err(err) => return Err(classify_io_err(err)),
-            }
-        };
-
-        if header_end > self.limits.max_header_bytes {
-            return Err(HttpsError::TooLarge);
-        }
-
-        let header_text =
-            std::str::from_utf8(&buf[..header_end]).map_err(|_| HttpsError::InvalidResponse)?;
-        let parsed = parse_headers(header_text)?;
-
-        let expected_len = match method {
-            NetMethod::Head => 0,
-            NetMethod::Get => parsed
-                .content_length
-                .ok_or(HttpsError::IncompleteDownload)?,
-        };
-
-        if expected_len > self.limits.max_download_bytes {
-            return Err(HttpsError::TooLarge);
-        }
-
-        let initial_body = &buf[header_end + 4..];
-        if initial_body.len() > expected_len {
-            return Err(HttpsError::InvalidResponse);
-        }
-
-        let mut body = Vec::with_capacity(expected_len);
-        body.extend_from_slice(initial_body);
-
-        while body.len() < expected_len {
-            match tls.read(&mut chunk) {
-                Ok(0) => return Err(HttpsError::IncompleteDownload),
-                Ok(n) => {
-                    let next_len = body.len().saturating_add(n);
-                    if next_len > expected_len {
-                        return Err(HttpsError::InvalidResponse);
-                    }
-                    body.extend_from_slice(&chunk[..n]);
-                }
-                Err(err) => match classify_io_err(err) {
-                    HttpsError::IncompleteDownload => return Err(HttpsError::IncompleteDownload),
-                    other => return Err(other),
-                },
-            }
-        }
-
-        if body.len() != expected_len {
-            return Err(HttpsError::IncompleteDownload);
-        }
-
-        Ok((parsed.status, parsed.content_type, parsed.location, body))
+        exchange_stream(&mut tls, self.limits, method, url)
     }
+}
+
+fn exchange_stream<S: Read + Write>(
+    stream: &mut S,
+    limits: HttpsLimits,
+    method: NetMethod,
+    url: &NetUrl,
+) -> Result<(u16, Option<String>, Option<String>, Vec<u8>), HttpsError> {
+    let method_str = match method {
+        NetMethod::Get => "GET",
+        NetMethod::Head => "HEAD",
+    };
+    let is_default_port = (!url.is_plain_loopback() && url.port() == 443)
+        || (url.is_plain_loopback() && url.port() == 80);
+    let host_hdr = if is_default_port {
+        url.host().to_owned()
+    } else {
+        format!("{}:{}", url.host(), url.port())
+    };
+    let req_text = format!(
+        "{method_str} {} HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: close\r\nAccept-Encoding: identity\r\n\r\n",
+        url.path_and_query()
+    );
+    stream
+        .write_all(req_text.as_bytes())
+        .map_err(classify_io_err)?;
+    stream.flush().map_err(classify_io_err)?;
+
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = find_header_end(&buf) {
+            break pos;
+        }
+        if buf.len() >= limits.max_header_bytes {
+            return Err(HttpsError::TooLarge);
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => return Err(HttpsError::IncompleteDownload),
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(err) => return Err(classify_io_err(err)),
+        }
+    };
+
+    if header_end > limits.max_header_bytes {
+        return Err(HttpsError::TooLarge);
+    }
+
+    let header_text =
+        std::str::from_utf8(&buf[..header_end]).map_err(|_| HttpsError::InvalidResponse)?;
+    let parsed = parse_headers(header_text)?;
+
+    let expected_len = match method {
+        NetMethod::Head => 0,
+        NetMethod::Get => parsed
+            .content_length
+            .ok_or(HttpsError::IncompleteDownload)?,
+    };
+
+    if expected_len > limits.max_download_bytes {
+        return Err(HttpsError::TooLarge);
+    }
+
+    let initial_body = &buf[header_end + 4..];
+    if initial_body.len() > expected_len {
+        return Err(HttpsError::InvalidResponse);
+    }
+
+    let mut body = Vec::with_capacity(expected_len);
+    body.extend_from_slice(initial_body);
+
+    while body.len() < expected_len {
+        match stream.read(&mut chunk) {
+            Ok(0) => return Err(HttpsError::IncompleteDownload),
+            Ok(n) => {
+                let next_len = body.len().saturating_add(n);
+                if next_len > expected_len {
+                    return Err(HttpsError::InvalidResponse);
+                }
+                body.extend_from_slice(&chunk[..n]);
+            }
+            Err(err) => match classify_io_err(err) {
+                HttpsError::IncompleteDownload => return Err(HttpsError::IncompleteDownload),
+                other => return Err(other),
+            },
+        }
+    }
+
+    if body.len() != expected_len {
+        return Err(HttpsError::IncompleteDownload);
+    }
+
+    Ok((parsed.status, parsed.content_type, parsed.location, body))
+}
+
+fn download_loopback_http(
+    addr: SocketAddr,
+    url: &NetUrl,
+    limits: HttpsLimits,
+) -> Result<DownloadResult, HttpsError> {
+    if !url.is_plain_loopback() || !addr.ip().is_loopback() {
+        return Err(HttpsError::TransportFailed);
+    }
+    let timeout = Duration::from_millis(limits.timeout_ms);
+    let mut tcp =
+        TcpStream::connect_timeout(&addr, timeout).map_err(|_| HttpsError::TransportFailed)?;
+    tcp.set_read_timeout(Some(timeout))
+        .map_err(|_| HttpsError::TransportFailed)?;
+    tcp.set_write_timeout(Some(timeout))
+        .map_err(|_| HttpsError::TransportFailed)?;
+    let (status, content_type, _location, body) =
+        exchange_stream(&mut tcp, limits, NetMethod::Get, url)?;
+    if status != 200 {
+        return Err(HttpsError::HttpStatus(status));
+    }
+    Ok(DownloadResult {
+        status,
+        content_type,
+        body,
+    })
 }
 
 struct ParsedHeaders {
@@ -345,6 +387,36 @@ impl HttpsService {
         Ok(())
     }
 
+    pub fn add_system_root_cas_from_pem(&mut self, pem: &[u8]) -> Result<usize, HttpsError> {
+        let mut probe = RootCertStore::empty();
+        let mut loaded = Vec::new();
+        for item in CertificateDer::pem_slice_iter(pem) {
+            let Ok(cert) = item else {
+                continue;
+            };
+            if probe.add(cert.clone()).is_ok() {
+                loaded.push(cert.to_vec());
+            }
+        }
+        if loaded.is_empty() {
+            return Err(HttpsError::InvalidCertificate);
+        }
+        let count = loaded.len();
+        self.trusted_cas.extend(loaded);
+        Ok(count)
+    }
+
+    pub fn add_system_root_cas(&mut self) -> Result<usize, HttpsError> {
+        const MAX_BUNDLE_BYTES: u64 = 2 * 1024 * 1024;
+        let path = std::path::Path::new("/etc/ssl/certs/ca-certificates.crt");
+        let meta = std::fs::metadata(path).map_err(|_| HttpsError::InvalidCertificate)?;
+        if meta.len() > MAX_BUNDLE_BYTES {
+            return Err(HttpsError::InvalidCertificate);
+        }
+        let pem = std::fs::read(path).map_err(|_| HttpsError::InvalidCertificate)?;
+        self.add_system_root_cas_from_pem(&pem)
+    }
+
     pub fn trusted_ca_count(&self) -> usize {
         self.trusted_cas.len()
     }
@@ -355,9 +427,12 @@ impl HttpsService {
         addr: SocketAddr,
         url: &NetUrl,
     ) -> Result<DownloadResult, HttpsError> {
-        let refs: Vec<&[u8]> = self.trusted_cas.iter().map(Vec::as_slice).collect();
-        let outcome =
-            HttpsClient::new(&refs, self.limits).and_then(|client| client.download(addr, url));
+        let outcome = if url.is_plain_loopback() {
+            download_loopback_http(addr, url, self.limits)
+        } else {
+            let refs: Vec<&[u8]> = self.trusted_cas.iter().map(Vec::as_slice).collect();
+            HttpsClient::new(&refs, self.limits).and_then(|client| client.download(addr, url))
+        };
         match &outcome {
             Ok(_) => {
                 *self.ok_by_session.entry(session.0).or_insert(0) += 1;
@@ -367,6 +442,21 @@ impl HttpsService {
             }
         }
         outcome
+    }
+
+    pub fn range_transport(
+        &self,
+        addr: SocketAddr,
+        url: NetUrl,
+        total: u64,
+    ) -> Result<OwnedRangeTransport, BlockError> {
+        if url.is_plain_loopback() {
+            return OwnedRangeTransport::new(None, self.limits, addr, url, total);
+        }
+        let refs: Vec<&[u8]> = self.trusted_cas.iter().map(Vec::as_slice).collect();
+        let client =
+            HttpsClient::new(&refs, self.limits).map_err(|_| BlockError::TransportFailed)?;
+        OwnedRangeTransport::new(Some(client.config), self.limits, addr, url, total)
     }
 
     pub fn total_ok(&self) -> usize {

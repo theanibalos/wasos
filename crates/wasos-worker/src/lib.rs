@@ -11,6 +11,8 @@ mod child;
 pub use child::{ChildRunner, ProcessWorker, run_child_stdio};
 mod profile;
 pub use profile::ValidatedModule;
+mod abi;
+pub use abi::{ABI_PROVIDER_ID, AbiManager, ValidatedAbiModule};
 use std::io::{self, Read};
 
 pub(crate) const MAX_BYTES: usize = 1024 * 1024;

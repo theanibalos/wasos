@@ -2,84 +2,14 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
+pub use wasos_protocol::is_public_ip;
 use wasos_protocol::{
     DnsResolver, NetError, NetLimits, NetRequest, NetResponse, NetTransport, NetUrl, Provider,
     RequestKind, SessionId,
 };
 
 pub const NET_PROVIDER_ID: u64 = 10;
-
-pub fn is_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_public_ipv4(v4),
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_public_ipv4(v4);
-            }
-            let segs = v6.segments();
-            if segs[0..6] == [0, 0, 0, 0, 0, 0] {
-                let v4 = Ipv4Addr::new(
-                    (segs[6] >> 8) as u8,
-                    segs[6] as u8,
-                    (segs[7] >> 8) as u8,
-                    segs[7] as u8,
-                );
-                return !v6.is_unspecified() && !v6.is_loopback() && is_public_ipv4(v4);
-            }
-            if segs[0] == 0x0064
-                && segs[1] == 0xff9b
-                && segs[2] == 0
-                && segs[3] == 0
-                && segs[4] == 0
-                && segs[5] == 0
-            {
-                let v4 = Ipv4Addr::new(
-                    (segs[6] >> 8) as u8,
-                    segs[6] as u8,
-                    (segs[7] >> 8) as u8,
-                    segs[7] as u8,
-                );
-                return is_public_ipv4(v4);
-            }
-            let is_ula = (segs[0] & 0xfe00) == 0xfc00;
-            let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
-            let is_doc = segs[0] == 0x2001 && segs[1] == 0x0db8;
-            !v6.is_unspecified()
-                && !v6.is_loopback()
-                && !v6.is_multicast()
-                && !is_ula
-                && !is_link_local
-                && !is_doc
-        }
-    }
-}
-
-fn is_public_ipv4(v4: Ipv4Addr) -> bool {
-    let [a, b, c, _] = v4.octets();
-    let is_this_net = a == 0;
-    let is_cgnat = a == 100 && (b & 0xc0) == 64;
-    let is_ietf_protocol = a == 192 && b == 0 && c == 0;
-    let is_test_net_1 = a == 192 && b == 0 && c == 2;
-    let is_benchmark = a == 198 && (b & 0xfe) == 18;
-    let is_test_net_2 = a == 198 && b == 51 && c == 100;
-    let is_test_net_3 = a == 203 && b == 0 && c == 113;
-    let is_reserved_or_broadcast = a >= 240;
-
-    !v4.is_private()
-        && !v4.is_loopback()
-        && !v4.is_link_local()
-        && !v4.is_multicast()
-        && !v4.is_broadcast()
-        && !is_this_net
-        && !is_cgnat
-        && !is_ietf_protocol
-        && !is_test_net_1
-        && !is_benchmark
-        && !is_test_net_2
-        && !is_test_net_3
-        && !is_reserved_or_broadcast
-}
 
 /// Servicio de red con validación previa de esquema, política por sesión, IP fija y redirecciones.
 pub struct NetService {

@@ -16,6 +16,8 @@ wasos-https = { path = "../wasos-https", optional = true }
 wasos-nav = { path = "../wasos-nav", optional = true }
 wasos-cache = { path = "../wasos-cache", optional = true }
 wasos-blocks = { path = "../wasos-blocks", optional = true }
+wasos-display = { path = "../wasos-display", optional = true }
+wasos-gpu = { path = "../wasos-gpu", optional = true }
 wasos-protocol = { path = "../wasos-protocol" }
 wasos-alpha = { path = "../../fixtures/alpha", optional = true }
 wasos-beta = { path = "../../fixtures/beta", optional = true }
@@ -37,5 +39,8 @@ https = ["dep:wasos-https"]
 nav = ["dep:wasos-nav"]
 cache = ["dep:wasos-cache"]
 blocks = ["dep:wasos-blocks"]
+abi = ["dep:wasos-worker"]
+display = ["dep:wasos-display"]
+gpu = ["dep:wasos-gpu"]
 alpha = ["dep:wasos-alpha"]
 beta = ["dep:wasos-beta"]

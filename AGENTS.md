@@ -1,8 +1,8 @@
 # Instrucciones para trabajar en WasOS
 
-Primero leer [visión](VISION.md), [principios](PRINCIPLES.md), [arquitectura](ARCHITECTURE.md), [amenazas](SECURITY.md) y [checklist](ROADMAP_CHECKLIST.md). Consultar [decisiones pendientes](OPEN_QUESTIONS.md) antes de resolver una cuestión aplazada.
+Primero leer el [mapa vivo de contexto](AI_CONTEXT.md), [visión](VISION.md), [principios](PRINCIPLES.md), [arquitectura](ARCHITECTURE.md), [amenazas](SECURITY.md) y [checklist](ROADMAP_CHECKLIST.md). Consultar [decisiones pendientes](OPEN_QUESTIONS.md) antes de resolver una cuestión aplazada. Tras cambiar crates, features, contratos en `wasos-protocol` o módulos en `wasos-app/src/{wiring,host}/`, ejecutar `python3 scripts/gen-ai-context.py` y comprobar fronteras/deriva con `python3 scripts/gen-ai-context.py --check`.
 
-**Estado** · Fase 0 cerrada. M01 se trabaja en orden de W01 a W09. Consultar ROADMAP_CHECKLIST.md para el siguiente ID habilitado.
+**Estado** · Fase 0 y M01–M20 cerrados (ver [ROADMAP_DONE.md](ROADMAP_DONE.md)). Trabajo activo en [ROADMAP_CHECKLIST.md](ROADMAP_CHECKLIST.md) (siguiente ID habilitado: `AU01`).
 
 ## Un encargo por vez
 

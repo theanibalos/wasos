@@ -1,6 +1,6 @@
 use wasos_protocol::{
     DnsResolver, NetError, NetLimits, NetMethod, NetRequest, NetResponse, NetTransport, NetUrl,
-    RequestKind,
+    RequestKind, ShellError, VerifiedOrigin,
 };
 
 #[test]
@@ -78,4 +78,38 @@ fn malformed_url() {
 
     assert_eq!(NetLimits::new(0, 5, 16), Err(NetError::InvalidLimits));
     assert_eq!(NetLimits::new(1024, 5, 0), Err(NetError::InvalidLimits));
+}
+
+#[test]
+fn loopback_http_dev_types() {
+    let u_loc = NetUrl::parse_https_or_loopback_http("http://localhost:8080/index.wasm").unwrap();
+    assert!(u_loc.is_plain_loopback());
+    assert_eq!(u_loc.host(), "localhost");
+    assert_eq!(u_loc.port(), 8080);
+
+    let u_ip = NetUrl::parse_https_or_loopback_http("http://127.0.0.1/paddle.wasm").unwrap();
+    assert!(u_ip.is_plain_loopback());
+    assert_eq!(u_ip.port(), 80);
+
+    let o1 = VerifiedOrigin::http_loopback("localhost", Some(8080)).unwrap();
+    let o2 = VerifiedOrigin::http_loopback("127.0.0.1", Some(8080)).unwrap();
+    assert_ne!(o1, o2);
+    assert_eq!(o1.as_str(), "http://localhost:8080");
+
+    for bad in [
+        "http://evil.com/a.wasm",
+        "http://apps.wasos.local/a.wasm",
+        "http://192.168.1.1/a.wasm",
+        "http://10.0.0.1/a.wasm",
+    ] {
+        assert_eq!(
+            NetUrl::parse_https_or_loopback_http(bad),
+            Err(NetError::UnsupportedScheme),
+            "{bad} no es loopback HTTP permitido"
+        );
+    }
+    assert_eq!(
+        VerifiedOrigin::http_loopback("evil.com", None),
+        Err(ShellError::InvalidOrigin)
+    );
 }

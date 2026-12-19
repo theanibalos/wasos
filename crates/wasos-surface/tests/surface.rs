@@ -157,3 +157,47 @@ fn surface_budget() {
     assert_eq!(mgr.pixel(s2, id1, 0, 0), Err(SurfaceError::WrongOwner));
     assert_eq!(mgr.destroy(s2, id1), Err(SurfaceError::WrongOwner));
 }
+
+#[test]
+fn surface_present_rgba() {
+    let limits = SurfaceLimits::new(2, 16, 16, 16, 64, 4).unwrap();
+    let mut mgr = SurfaceManager::with_limits(limits).unwrap();
+    let s1 = SessionId(1);
+    let s2 = SessionId(2);
+    let id1 = mgr.create(s1, 4, 4).unwrap();
+    let id2 = mgr.create(s2, 4, 4).unwrap();
+
+    let mut rgba = vec![0u8; 4 * 4 * 4];
+    rgba[0..4].copy_from_slice(&[11, 22, 33, 255]);
+    rgba[60..64].copy_from_slice(&[99, 88, 77, 255]);
+
+    assert_eq!(mgr.present_rgba(s1, id1, 4, 4, &rgba), Ok(1));
+    assert_eq!(mgr.state(s1, id1), Ok(SurfaceState::Ready));
+    assert_eq!(mgr.allocated_bytes(), 64);
+    assert_eq!(
+        mgr.pixel(s1, id1, 0, 0),
+        Ok(Some(ColorRgba::new(11, 22, 33, 255)))
+    );
+    assert_eq!(
+        mgr.pixel(s1, id1, 3, 3),
+        Ok(Some(ColorRgba::new(99, 88, 77, 255)))
+    );
+
+    assert_eq!(
+        mgr.present_rgba(s1, id1, 2, 4, &rgba[..32]),
+        Err(SurfaceError::InvalidDimensions)
+    );
+    assert_eq!(
+        mgr.present_rgba(s1, id1, 4, 4, &rgba[..60]),
+        Err(SurfaceError::InvalidCommand)
+    );
+    assert_eq!(
+        mgr.present_rgba(s2, id1, 4, 4, &rgba),
+        Err(SurfaceError::WrongOwner)
+    );
+    assert_eq!(
+        mgr.present_rgba(s2, id2, 4, 4, &rgba),
+        Err(SurfaceError::BudgetExceeded)
+    );
+    assert_eq!(mgr.state(s2, id2), Ok(SurfaceState::Uninitialized));
+}

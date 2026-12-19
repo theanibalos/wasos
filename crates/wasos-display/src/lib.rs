@@ -1,0 +1,33 @@
+//! Ventana nativa de escritorio de WasOS sobre SDL3 GPU y barra de cromo del host.
+
+mod chrome_rgba;
+mod layout;
+mod sdl;
+
+pub use chrome_rgba::{render_chrome_rgba, render_empty_content_rgba};
+
+pub use layout::{
+    CHROME_TAB_MAX_SLOT_WIDTH, CHROME_TABS_START_X, ChromeHit, SCANCODE_1, SCANCODE_2, SCANCODE_3,
+    SCANCODE_A, SCANCODE_BACKSPACE, SCANCODE_D, SCANCODE_DELETE, SCANCODE_DOWN, SCANCODE_END,
+    SCANCODE_ESCAPE, SCANCODE_H, SCANCODE_HOME, SCANCODE_L, SCANCODE_LEFT, SCANCODE_R,
+    SCANCODE_RETURN, SCANCODE_RIGHT, SCANCODE_S, SCANCODE_TAB, SCANCODE_UP, SCANCODE_W,
+    TAB_MAX_SLOT_WIDTH, ViewportRect, chrome_tab_slot_width, content_viewport,
+    format_address_with_cursor, hit_test_chrome, hit_test_tab, hit_test_tab_in_window,
+    map_address_scancode, map_confirm_scancode, map_pointer, map_pointer_in_window, map_scancode,
+    map_wheel, sanitize_address_text, tab_slot_width, tab_slot_width_in_window,
+    validate_present_buffer, validate_sized_buffer,
+};
+pub use sdl::SdlWindow;
+use wasos_protocol::Provider;
+
+pub const DISPLAY_PROVIDER_ID: u64 = 16;
+
+/// Proveedor del servicio de ventana nativa (ID `16`).
+#[derive(Default)]
+pub struct DisplayProvider;
+
+impl Provider for DisplayProvider {
+    fn id(&self) -> u64 {
+        DISPLAY_PROVIDER_ID
+    }
+}

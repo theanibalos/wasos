@@ -1,0 +1,292 @@
+use wasos_protocol::{DisplayConfig, DisplayError, DisplayEvent, InputEvent, KeyAction};
+
+pub const SCANCODE_A: u32 = 4;
+pub const SCANCODE_D: u32 = 7;
+pub const SCANCODE_H: u32 = 11;
+pub const SCANCODE_L: u32 = 15;
+pub const SCANCODE_R: u32 = 21;
+pub const SCANCODE_S: u32 = 22;
+pub const SCANCODE_W: u32 = 26;
+pub const SCANCODE_1: u32 = 30;
+pub const SCANCODE_2: u32 = 31;
+pub const SCANCODE_3: u32 = 32;
+pub const SCANCODE_RETURN: u32 = 40;
+pub const SCANCODE_ESCAPE: u32 = 41;
+pub const SCANCODE_BACKSPACE: u32 = 42;
+pub const SCANCODE_TAB: u32 = 43;
+pub const SCANCODE_HOME: u32 = 74;
+pub const SCANCODE_DELETE: u32 = 76;
+pub const SCANCODE_END: u32 = 77;
+pub const SCANCODE_RIGHT: u32 = 79;
+pub const SCANCODE_LEFT: u32 = 80;
+pub const SCANCODE_DOWN: u32 = 81;
+pub const SCANCODE_UP: u32 = 82;
+
+pub const TAB_MAX_SLOT_WIDTH: u32 = 220;
+pub const CHROME_TABS_START_X: u32 = 92;
+pub const CHROME_TAB_MAX_SLOT_WIDTH: u32 = 180;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChromeHit {
+    Tab(usize),
+    Back,
+    Forward,
+    Reload,
+    AddressBar,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewportRect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+pub fn content_viewport(cfg: DisplayConfig, win_w: u32, win_h: u32) -> Option<ViewportRect> {
+    let avail_h = win_h.checked_sub(cfg.chrome_height)?;
+    if win_w == 0 || avail_h == 0 || cfg.width == 0 || cfg.height == 0 {
+        return None;
+    }
+    let lhs = (win_w as u64).checked_mul(cfg.height as u64)?;
+    let rhs = (avail_h as u64).checked_mul(cfg.width as u64)?;
+    let (w, h) = if lhs >= rhs {
+        let scaled_w = ((avail_h as u64) * (cfg.width as u64) / (cfg.height as u64))
+            .max(1)
+            .min(win_w as u64) as u32;
+        (scaled_w, avail_h)
+    } else {
+        let scaled_h = ((win_w as u64) * (cfg.height as u64) / (cfg.width as u64))
+            .max(1)
+            .min(avail_h as u64) as u32;
+        (win_w, scaled_h)
+    };
+    let x = (win_w - w) / 2;
+    let y = cfg.chrome_height + (avail_h - h) / 2;
+    Some(ViewportRect { x, y, w, h })
+}
+
+pub fn tab_slot_width_in_window(win_w: u32, tab_count: usize) -> u32 {
+    if tab_count == 0 || win_w == 0 {
+        return 0;
+    }
+    (win_w / tab_count as u32).min(TAB_MAX_SLOT_WIDTH).max(1)
+}
+
+pub fn tab_slot_width(cfg: DisplayConfig, tab_count: usize) -> u32 {
+    tab_slot_width_in_window(cfg.window_width(), tab_count)
+}
+
+pub fn chrome_tab_slot_width(win_w: u32, tab_count: usize) -> u32 {
+    if tab_count == 0 || win_w <= CHROME_TABS_START_X + 4 {
+        return 0;
+    }
+    ((win_w - CHROME_TABS_START_X - 4) / tab_count as u32)
+        .min(CHROME_TAB_MAX_SLOT_WIDTH)
+        .max(1)
+}
+
+pub fn hit_test_chrome(
+    cfg: DisplayConfig,
+    win_w: u32,
+    tab_count: usize,
+    win_x: f32,
+    win_y: f32,
+) -> Option<ChromeHit> {
+    if !win_x.is_finite() || !win_y.is_finite() || win_x < 0.0 || win_y < 0.0 {
+        return None;
+    }
+    if win_x >= win_w as f32 || win_y >= cfg.chrome_height as f32 {
+        return None;
+    }
+    if win_y < 26.0 {
+        if win_y < 4.0 || win_y >= 24.0 {
+            return None;
+        }
+        if (4.0..28.0).contains(&win_x) {
+            return Some(ChromeHit::Back);
+        }
+        if (32.0..56.0).contains(&win_x) {
+            return Some(ChromeHit::Forward);
+        }
+        if (60.0..84.0).contains(&win_x) {
+            return Some(ChromeHit::Reload);
+        }
+        if win_x >= CHROME_TABS_START_X as f32 && tab_count > 0 {
+            let slot = chrome_tab_slot_width(win_w, tab_count);
+            if slot == 0 {
+                return None;
+            }
+            let rel = (win_x as u32) - CHROME_TABS_START_X;
+            let idx = (rel / slot) as usize;
+            return (idx < tab_count).then_some(ChromeHit::Tab(idx));
+        }
+        return None;
+    }
+    Some(ChromeHit::AddressBar)
+}
+
+pub fn sanitize_address_text(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if ch.is_control() || ch == '\0' {
+            continue;
+        }
+        if out.len() + ch.len_utf8() > 64 {
+            break;
+        }
+        out.push(ch);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+pub fn map_address_scancode(scancode: u32, down: bool) -> Option<DisplayEvent> {
+    if !down {
+        return None;
+    }
+    match scancode {
+        SCANCODE_RETURN => Some(DisplayEvent::AddressSubmit),
+        SCANCODE_BACKSPACE => Some(DisplayEvent::AddressBackspace),
+        SCANCODE_DELETE => Some(DisplayEvent::AddressDelete),
+        SCANCODE_LEFT => Some(DisplayEvent::AddressCursorLeft),
+        SCANCODE_RIGHT => Some(DisplayEvent::AddressCursorRight),
+        SCANCODE_HOME => Some(DisplayEvent::AddressHome),
+        SCANCODE_END => Some(DisplayEvent::AddressEnd),
+        SCANCODE_ESCAPE => Some(DisplayEvent::AddressCancel),
+        _ => None,
+    }
+}
+
+pub fn map_confirm_scancode(scancode: u32, down: bool) -> Option<DisplayEvent> {
+    if !down {
+        return None;
+    }
+    match scancode {
+        SCANCODE_RETURN => Some(DisplayEvent::HostConfirm),
+        SCANCODE_ESCAPE => Some(DisplayEvent::HostDeny),
+        _ => None,
+    }
+}
+
+pub fn format_address_with_cursor(text: &str, cursor_chars: usize) -> String {
+    let total = text.chars().count();
+    let clamped = cursor_chars.min(total);
+    let byte_idx = text
+        .char_indices()
+        .nth(clamped)
+        .map_or(text.len(), |(idx, _)| idx);
+    let mut out = String::with_capacity(text.len() + 1);
+    out.push_str(&text[..byte_idx]);
+    out.push('|');
+    out.push_str(&text[byte_idx..]);
+    out
+}
+
+pub fn map_wheel(y: f32, direction: u32) -> Option<InputEvent> {
+    if !y.is_finite() || y == 0.0 {
+        return None;
+    }
+    let adjusted = if direction == 1 { -y } else { y };
+    let rounded = if adjusted > 0.0 {
+        adjusted.ceil()
+    } else {
+        adjusted.floor()
+    };
+    let dy = rounded.clamp(-120.0, 120.0) as i32;
+    InputEvent::wheel(dy).ok()
+}
+
+pub fn map_pointer_in_window(
+    cfg: DisplayConfig,
+    win_w: u32,
+    win_h: u32,
+    win_x: f32,
+    win_y: f32,
+) -> Option<(u32, u32)> {
+    if !win_x.is_finite() || !win_y.is_finite() || win_x < 0.0 || win_y < 0.0 {
+        return None;
+    }
+    let vp = content_viewport(cfg, win_w, win_h)?;
+    let x0 = vp.x as f32;
+    let y0 = vp.y as f32;
+    let x1 = (vp.x + vp.w) as f32;
+    let y1 = (vp.y + vp.h) as f32;
+    if win_x < x0 || win_x >= x1 || win_y < y0 || win_y >= y1 {
+        return None;
+    }
+    let gx = (((win_x - x0) * (cfg.width as f32)) / (vp.w as f32)) as u32;
+    let gy = (((win_y - y0) * (cfg.height as f32)) / (vp.h as f32)) as u32;
+    Some((gx.min(cfg.width - 1), gy.min(cfg.height - 1)))
+}
+
+pub fn map_pointer(cfg: DisplayConfig, win_x: f32, win_y: f32) -> Option<(u32, u32)> {
+    map_pointer_in_window(cfg, cfg.window_width(), cfg.window_height(), win_x, win_y)
+}
+
+pub fn hit_test_tab_in_window(
+    cfg: DisplayConfig,
+    win_w: u32,
+    tab_count: usize,
+    win_x: f32,
+    win_y: f32,
+) -> Option<usize> {
+    if tab_count == 0 || !win_x.is_finite() || !win_y.is_finite() || win_x < 0.0 || win_y < 0.0 {
+        return None;
+    }
+    if win_x >= win_w as f32 || win_y >= cfg.chrome_height as f32 {
+        return None;
+    }
+    let slot = tab_slot_width_in_window(win_w, tab_count);
+    let idx = ((win_x as u32) / slot) as usize;
+    (idx < tab_count).then_some(idx)
+}
+
+pub fn hit_test_tab(cfg: DisplayConfig, tab_count: usize, win_x: f32, win_y: f32) -> Option<usize> {
+    hit_test_tab_in_window(cfg, cfg.window_width(), tab_count, win_x, win_y)
+}
+
+pub fn map_scancode(scancode: u32, down: bool) -> Option<DisplayEvent> {
+    let action = if down { KeyAction::Down } else { KeyAction::Up };
+    let key_code = match scancode {
+        SCANCODE_ESCAPE => return down.then_some(DisplayEvent::Quit),
+        SCANCODE_1 => return down.then_some(DisplayEvent::SwitchTab(0)),
+        SCANCODE_2 => return down.then_some(DisplayEvent::SwitchTab(1)),
+        SCANCODE_3 => return down.then_some(DisplayEvent::SwitchTab(2)),
+        SCANCODE_H => return down.then_some(DisplayEvent::ToggleHostDialog),
+        SCANCODE_L => return down.then_some(DisplayEvent::FocusAddressBar),
+        SCANCODE_R => return down.then_some(DisplayEvent::NavReload),
+        SCANCODE_LEFT | SCANCODE_A => 1,
+        SCANCODE_RIGHT | SCANCODE_D => 2,
+        SCANCODE_UP | SCANCODE_W => 3,
+        SCANCODE_DOWN | SCANCODE_S => 4,
+        _ => return None,
+    };
+    InputEvent::key(key_code, action)
+        .ok()
+        .map(DisplayEvent::Input)
+}
+
+pub fn validate_present_buffer(cfg: DisplayConfig, byte_len: usize) -> Result<(), DisplayError> {
+    if byte_len == cfg.framebuffer_bytes() {
+        Ok(())
+    } else {
+        Err(DisplayError::RenderFailed)
+    }
+}
+
+pub fn validate_sized_buffer(width: u32, height: u32, byte_len: usize) -> Result<(), DisplayError> {
+    if width == 0 || height == 0 || width > 2048 || height > 2048 {
+        return Err(DisplayError::RenderFailed);
+    }
+    let Some(pixels) = (width as usize).checked_mul(height as usize) else {
+        return Err(DisplayError::RenderFailed);
+    };
+    let Some(expected) = pixels.checked_mul(4) else {
+        return Err(DisplayError::RenderFailed);
+    };
+    if byte_len == expected {
+        Ok(())
+    } else {
+        Err(DisplayError::RenderFailed)
+    }
+}

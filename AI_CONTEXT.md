@@ -1,0 +1,125 @@
+# AI_CONTEXT — Mapa vivo del microkernel WasOS
+
+> Generado automáticamente por `scripts/gen-ai-context.py` (Python stdlib, retirable).
+> Regenerar tras cambios estructurales: `python3 scripts/gen-ai-context.py` · Verificar deriva y fronteras: `python3 scripts/gen-ai-context.py --check`.
+
+## Fronteras invariantes
+
+- `wasos-protocol`: 0 dependencias externas o del workspace y 0 `unsafe`.
+- `wasos-kernel`: solo depende de `wasos-protocol`.
+- Servicios y fixtures: sin acoplamiento lateral entre sí; solo dependen de `wasos-protocol` (+ deps externas confinadas).
+- `#[cfg(feature = ...)]` y `cfg!(feature = ...)` confinados exclusivamente a `crates/wasos-app/src/wiring/`.
+- `Provider::id()` único por proveedor.
+
+## Servicios y proveedores
+
+| ID | Crate | Proveedor | Feature(s) | Contrato | Wiring | Host | Deps externas |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `1` | `wasos-alpha` | `Stub` | `alpha` | — | `crates/wasos-app/src/wiring/mod.rs` | — | — |
+| `2` | `wasos-beta` | `Stub` | `beta` | — | `crates/wasos-app/src/wiring/mod.rs` | — | — |
+| `3` | `wasos-worker` | `LocalWorker` | `worker-local` | `crates/wasos-protocol/src/worker.rs` | `crates/wasos-app/src/wiring/worker.rs` | `crates/wasos-app/src/host/worker.rs` | `libc`, `wasmparser`, `wasmtime` |
+| `4` | `wasos-worker` | `ProcessWorker` | `worker-process` | `crates/wasos-protocol/src/worker.rs` | `crates/wasos-app/src/wiring/worker.rs` | `crates/wasos-app/src/host/worker.rs` | `libc`, `wasmparser`, `wasmtime` |
+| `5` | `wasos-shell` | `Shell` | `shell` | `crates/wasos-protocol/src/shell.rs` | `crates/wasos-app/src/wiring/shell.rs` | `crates/wasos-app/src/host/shell.rs` | — |
+| `6` | `wasos-data` | `DataPlane` | `data-plane` | `crates/wasos-protocol/src/data.rs` | `crates/wasos-app/src/wiring/data.rs` | `crates/wasos-app/src/host/data.rs` | — |
+| `7` | `wasos-surface` | `SurfaceManager` | `surface` | `crates/wasos-protocol/src/surface.rs` | `crates/wasos-app/src/wiring/surface.rs` | `crates/wasos-app/src/host/surface.rs` | — |
+| `8` | `wasos-input` | `InputRouter` | `input` | `crates/wasos-protocol/src/input.rs` | `crates/wasos-app/src/wiring/input.rs` | `crates/wasos-app/src/host/input.rs` | — |
+| `9` | `wasos-fs` | `FileService` | `fs` | `crates/wasos-protocol/src/fs.rs` | `crates/wasos-app/src/wiring/fs.rs` | `crates/wasos-app/src/host/fs.rs` | — |
+| `10` | `wasos-net` | `NetService` | `net` | `crates/wasos-protocol/src/net.rs` | `crates/wasos-app/src/wiring/net.rs` | `crates/wasos-app/src/host/net.rs` | — |
+| `11` | `wasos-https` | `HttpsService` | `https` | `crates/wasos-protocol/src/https.rs` | `crates/wasos-app/src/wiring/https.rs` | `crates/wasos-app/src/host/https.rs` | `rustls`, `rustls-pki-types` |
+| `12` | `wasos-nav` | `NavManager` | `nav` | `crates/wasos-protocol/src/nav.rs` | `crates/wasos-app/src/wiring/nav.rs` | `crates/wasos-app/src/host/nav.rs` | — |
+| `13` | `wasos-cache` | `ContentCache` | `cache` | `crates/wasos-protocol/src/cache.rs` | `crates/wasos-app/src/wiring/cache.rs` | `crates/wasos-app/src/host/cache.rs` | — |
+| `14` | `wasos-blocks` | `BlockReader` | `blocks` | `crates/wasos-protocol/src/blocks.rs` | `crates/wasos-app/src/wiring/blocks.rs` | `crates/wasos-app/src/host/blocks.rs` | `bao` |
+| `15` | `wasos-worker` | `AbiManager` | `abi` | `crates/wasos-protocol/src/abi.rs` | `crates/wasos-app/src/wiring/abi.rs` | `crates/wasos-app/src/host/abi.rs` | `libc`, `wasmparser`, `wasmtime` |
+| `16` | `wasos-display` | `DisplayProvider` | `display` | `crates/wasos-protocol/src/display.rs` | `crates/wasos-app/src/wiring/display.rs` | `crates/wasos-app/src/host/display.rs` | — |
+| `17` | `wasos-gpu` | `GpuService` | `gpu` | `crates/wasos-protocol/src/gpu.rs` | `crates/wasos-app/src/wiring/gpu.rs` | `crates/wasos-app/src/host/gpu.rs` | `wgpu` |
+
+## Núcleo (`wasos-kernel`)
+
+- `crates/wasos-kernel/src/lib.rs` (171 líneas) — tipos: `ProviderPort`, `Kernel`, `Port`; métodos: `provider_count`, `provider_ids`, `register`, `provider_port`, `unregister`, `grant`, `open_session`, `open_session_with_clock`, `id`, `revoke`
+- `crates/wasos-kernel/src/queue.rs` (423 líneas) — tipos: `Limits`, `Pending`, `ReplySlot`; métodos: `sender`, `dispatch`, `route`, `complete`, `with_limits`, `close_session`, `try_send`, `pop_pending`
+
+## Contratos por dominio (`crates/wasos-protocol/src/`)
+
+- `abi.rs` (335 líneas): `AbiInstanceId`, `AbiEventKind`, `AbiEvent`, `AbiError`, `AbiNavRequest`, `NavDecision`, `AbiLimits`, `AbiFrameReport` (+2)
+- `blocks.rs` (407 líneas): `BlockError`, `Blake3Hash`, `ResourceId`, `ReadRequestId`, `ReadPoll`, `AsyncBlockLimits`, `BlockDiskCacheLimits`, `BlockDiskCacheStats` (+10)
+- `cache.rs` (144 líneas): `ContentHash`, `StagingId`, `CacheError`, `CacheLimits`
+- `data.rs` (106 líneas): `BufferHandle`, `LeaseId`, `BufferRights`, `BufferError`, `BufferRange`, `DataPlaneLimits`
+- `display.rs` (166 líneas): `DisplayError`, `DisplayConfig`, `DisplayEvent`, `ChromeTabBarItem`, `ChromeBarState`, `LoadSource`, `LoadError`, `LoadedWasmApp`
+- `fs.rs` (74 líneas): `FileHandle`, `FileRights`, `FileError`, `FileLimits`
+- `gpu.rs` (391 líneas): `GpuHandle`, `GpuBufferUsage`, `GpuVertexLayout`, `GpuPipelineDesc`, `GpuLimits`, `GpuError`, `GpuCommand`, `NativeWindowHandle` (+1)
+- `https.rs` (52 líneas): `HttpsError`, `HttpsLimits`, `DownloadResult`
+- `input.rs` (147 líneas): `KeyAction`, `PointerAction`, `InputEvent`, `FocusTarget`, `InputError`, `InputLimits`
+- `kernel.rs` (86 líneas): `FrameError`, `Frame`, `SessionId`, `Scope`, `Token`, `SendError`, `RequestId`, `Provider` (+1)
+- `nav.rs` (149 líneas): `NavMode`, `NavGeneration`, `NavError`, `AppRoute`, `HistoryEntry`, `NavLimits`
+- `net.rs` (305 líneas): `NetError`, `NetUrl`, `NetMethod`, `RequestKind`, `NetRequest`, `NetResponse`, `NetLimits`, `DnsResolver` (+1)
+- `shell.rs` (177 líneas): `TabId`, `ShellError`, `Rect`, `VerifiedOrigin`
+- `surface.rs` (127 líneas): `SurfaceId`, `ColorRgba`, `DrawCommand`, `SurfaceError`, `SurfaceLimits`
+- `worker.rs` (54 líneas): `WorkerError`, `Executor`, `WorkerReply`
+
+## Ensamblaje y fachada `Host` (`crates/wasos-app/src/`)
+
+- `crates/wasos-app/src/lib.rs` (16 líneas): fachada pública y re-exportaciones.
+- `crates/wasos-app/src/wiring/`: `abi.rs` (82), `blocks.rs` (291), `cache.rs` (117), `data.rs` (123), `display.rs` (25), `fs.rs` (84), `gpu.rs` (160), `https.rs` (75), `input.rs` (82), `mod.rs` (183), `nav.rs` (97), `net.rs` (73), `shell.rs` (79), `surface.rs` (133), `worker.rs` (39)
+- `crates/wasos-app/src/desktop.rs` (693 líneas)
+- `crates/wasos-app/src/serve.rs` (33 líneas)
+- `crates/wasos-app/src/main.rs` (67 líneas)
+- `crates/wasos-app/src/host/`:
+  - `abi.rs` (259 líneas): trait `AbiBackend`; pub fn `abi_stats`, `abi_session_instances`, `spawn_abi_app`, `step_abi_app`, `destroy_abi_app`, `step_interactive_session` (+2)
+  - `blocks.rs` (559 líneas): trait `BlocksBackend`; pub fn `blocks_stats`, `blocks_session_bytes`, `read_block`, `set_blocks_async_limits`, `set_blocks_compression_limits`, `blocks_compression_limits` (+25)
+  - `browser.rs` (166 líneas): pub fn `navigate_and_load_wasm`, `load_wasm_without_nav`, `evaluate_nav_request`
+  - `cache.rs` (176 líneas): trait `CacheBackend`; pub fn `cache_stats`, `cache_begin_stage`, `cache_write_stage`, `cache_commit_stage`, `cache_put_verified`, `cache_get` (+4)
+  - `data.rs` (172 líneas): trait `DataBackend`; pub fn `data_plane_stats`, `session_buffer_bytes`, `allocate_buffer`, `write_buffer`, `read_buffer`, `seal_buffer` (+5)
+  - `display.rs` (46 líneas): trait `DisplayBackend`; pub fn `display_stats`, `remove_display`
+  - `fs.rs` (118 líneas): trait `FsBackend`; pub fn `fs_stats`, `grant_file`, `read_file`, `write_file`, `export_file`, `revoke_file` (+1)
+  - `gpu.rs` (155 líneas): trait `GpuBackend`; pub fn `has_gpu_backend`, `gpu_stats`, `attach_gpu_window`, `detach_gpu_window`, `render_gpu_offscreen`, `present_gpu_3d` (+2)
+  - `https.rs` (95 líneas): trait `HttpsBackend`; pub fn `https_stats`, `add_https_trusted_ca`, `add_https_system_roots`, `https_download`, `remove_https`
+  - `input.rs` (144 líneas): trait `InputBackend`; pub fn `input_stats`, `input_queued_for`, `focus_session`, `clear_input_focus`, `enter_host_dialog`, `leave_host_dialog` (+5)
+  - `mod.rs` (272 líneas): pub fn `provider_ids`, `active_sessions`, `open_session`, `shutdown`, `id`, `take_result`
+  - `nav.rs` (190 líneas): trait `NavBackend`; pub fn `nav_stats`, `host_navigate`, `app_route`, `nav_reload`, `nav_back`, `nav_forward` (+4)
+  - `net.rs` (111 líneas): trait `NetBackend`; pub fn `net_stats`, `net_grant_count`, `allow_net_destination`, `revoke_net_destination`, `net_fetch`, `remove_net`
+  - `shell.rs` (193 líneas): trait `ShellBackend`; pub fn `open_tab`, `open_tab_job`, `take_tab_result`, `activate_tab`, `close_tab`, `active_tab_id` (+5)
+  - `surface.rs` (217 líneas): trait `SurfaceBackend`; pub fn `surface_stats`, `create_surface`, `create_tab_surface`, `surface_initialized`, `surface_frame_seq`, `present_surface` (+7)
+  - `worker.rs` (66 líneas): pub fn `open`, `remove_worker`, `execute`, `run`
+
+## Contrato guest `wasos_v0` (`crates/wasos-worker/src/abi.rs`)
+
+- Exports requeridos: `memory` `memory`, `wasos_init` `(i32, i32) -> ()`, `wasos_frame` `(i32) -> ()`
+- Imports permitidos:
+  - `surface_present` `(i32, i32, i32) -> i32`
+  - `input_poll` `(i32) -> i32`
+  - `time_now_ms` `() -> i64`
+  - `log` `(i32, i32) -> i32`
+  - `nav_request` `(i32, i32, i32) -> i32`
+  - `gpu_create_buffer` `(i32, i32) -> i32`
+  - `gpu_write_buffer` `(i32, i32, i32, i32) -> i32`
+  - `gpu_create_shader` `(i32, i32) -> i32`
+  - `gpu_create_pipeline` `(i32, i32, i32) -> i32`
+  - `gpu_submit` `(i32, i32) -> i32`
+  - `gpu_destroy` `(i32) -> i32`
+  - `resource_info` `(i32, i32) -> i32`
+  - `resource_read_start` `(i64, i64, i32) -> i64`
+  - `resource_read_poll` `(i64, i32, i32) -> i32`
+  - `resource_read_cancel` `(i64) -> i32`
+
+## Dependencias externas confinadas
+
+| Crate | Sección | Dependencia | Especificación |
+| --- | --- | --- | --- |
+| `wasos-app` | `dev-dependencies` | `serde_json` | `1` |
+| `wasos-blocks` | `dependencies` | `bao` | `0.13.1` |
+| `wasos-gpu` | `dependencies` | `wgpu` | `31 (std,vulkan,wgsl)` |
+| `wasos-https` | `dependencies` | `rustls` | `0.23 (ring,std,tls12)` |
+| `wasos-https` | `dependencies` | `rustls-pki-types` | `1 (std)` |
+| `wasos-worker` | `dependencies` | `libc` | `0.2` |
+| `wasos-worker` | `dependencies` | `wasmparser` | `0.264 (std,validate,simd)` |
+| `wasos-worker` | `dependencies` | `wasmtime` | `51 (runtime,std,cranelift)` |
+| `wasos-worker` | `dev-dependencies` | `wat` | `1.264` |
+
+## Plantilla mínima para añadir un servicio nuevo
+
+1. **Contrato**: añadir `crates/wasos-protocol/src/<svc>.rs` (0 deps, 0 `unsafe`) y re-exportarlo en `crates/wasos-protocol/src/lib.rs`.
+2. **Crate proveedor**: crear `crates/wasos-<svc>/` dependiendo únicamente de `wasos-protocol` (+ deps externas confinadas), definir `<SVC>_PROVIDER_ID: u64` único e implementar `Provider`.
+3. **Workspace**: añadir `"crates/wasos-<svc>"` en `Cargo.toml` y la dependencia/feature opcional en `crates/wasos-app/Cargo.toml`.
+4. **Host**: añadir `crates/wasos-app/src/host/<svc>.rs` (trait `<Svc>Backend`, `*Stats`, métodos públicos y `remove_<svc>`) sin `#[cfg(feature)]`, y declararlo en `host/mod.rs` y `lib.rs`.
+5. **Wiring**: crear `crates/wasos-app/src/wiring/<svc>.rs` y registrar `#[cfg(feature = "<svc>")] mod <svc>;` + `host.install_<svc>()?;` en `crates/wasos-app/src/wiring/mod.rs`.
+6. **Pruebas y mapa**: añadir pruebas válida/adversarial y retirada física en `crates/wasos-app/tests/removal.rs`, regenerar con `python3 scripts/gen-ai-context.py` y validar con `python3 scripts/gen-ai-context.py --check`.

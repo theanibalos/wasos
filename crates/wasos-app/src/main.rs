@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -6,7 +7,46 @@ fn main() -> ExitCode {
         if arg == "--worker-child" && args.next().is_none() {
             return wasos_app::run_child();
         }
-        eprintln!("uso: wasos-app [--worker-child]");
+        if arg == "--desktop" {
+            let path = args.next().map(PathBuf::from);
+            if args.next().is_none() {
+                return wasos_app::run_desktop(path.as_deref());
+            }
+        }
+        if arg == "--serve"
+            && let Some(dir) = args.next().map(PathBuf::from)
+        {
+            let port = match args.next() {
+                None => 8443,
+                Some(flag) if flag == "--port" => {
+                    let Some(raw_port) = args.next() else {
+                        eprintln!("falta número de puerto tras --port");
+                        return ExitCode::from(2);
+                    };
+                    let Ok(parsed) = raw_port.to_string_lossy().parse::<u16>() else {
+                        eprintln!("puerto inválido");
+                        return ExitCode::from(2);
+                    };
+                    if args.next().is_some() {
+                        eprintln!(
+                            "uso: wasos-app [--worker-child | --desktop [url|app.wasm] | --serve <dir> [--port 8443]]"
+                        );
+                        return ExitCode::from(2);
+                    }
+                    parsed
+                }
+                Some(_) => {
+                    eprintln!(
+                        "uso: wasos-app [--worker-child | --desktop [url|app.wasm] | --serve <dir> [--port 8443]]"
+                    );
+                    return ExitCode::from(2);
+                }
+            };
+            return wasos_app::run_serve(&dir, port);
+        }
+        eprintln!(
+            "uso: wasos-app [--worker-child | --desktop [url|app.wasm] | --serve <dir> [--port 8443]]"
+        );
         return ExitCode::from(2);
     }
 

@@ -1,0 +1,272 @@
+mod abi;
+mod blocks;
+mod browser;
+mod cache;
+mod data;
+mod display;
+mod fs;
+mod gpu;
+mod https;
+mod input;
+mod nav;
+mod net;
+mod shell;
+mod surface;
+mod worker;
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::sync::mpsc::Receiver;
+use wasos_kernel::{Kernel, Port};
+use wasos_protocol::{Executor, Provider, SessionId, WorkerError};
+
+pub use abi::AbiStats;
+pub use blocks::{AsyncBlocksStats, BlocksStats};
+pub use cache::CacheStats;
+pub use data::DataPlaneStats;
+pub use display::DisplayStats;
+pub use fs::FsStats;
+pub use gpu::GpuStats;
+pub use https::HttpsStats;
+pub use input::InputStats;
+pub use nav::NavStats;
+pub use net::NetStats;
+pub use shell::ChromeSnapshot;
+pub use surface::SurfaceStats;
+pub use worker::Job;
+
+#[allow(unused_imports)]
+pub(crate) use abi::AbiBackend;
+#[allow(unused_imports)]
+pub(crate) use blocks::BlocksBackend;
+#[allow(unused_imports)]
+pub(crate) use cache::CacheBackend;
+#[allow(unused_imports)]
+pub(crate) use data::DataBackend;
+#[allow(unused_imports)]
+pub(crate) use display::DisplayBackend;
+#[allow(unused_imports)]
+pub(crate) use fs::FsBackend;
+#[allow(unused_imports)]
+pub(crate) use gpu::GpuBackend;
+#[allow(unused_imports)]
+pub(crate) use https::HttpsBackend;
+#[allow(unused_imports)]
+pub(crate) use input::InputBackend;
+#[allow(unused_imports)]
+pub(crate) use nav::NavBackend;
+#[allow(unused_imports)]
+pub(crate) use net::NetBackend;
+#[allow(unused_imports)]
+pub(crate) use shell::ShellBackend;
+#[allow(unused_imports)]
+pub(crate) use surface::SurfaceBackend;
+
+pub(super) type Outcome = Result<i32, WorkerError>;
+pub(super) type Launch = Box<dyn Fn() -> (Box<dyn Executor>, Box<dyn Provider>)>;
+
+#[derive(Default)]
+pub struct Host {
+    pub(crate) kernel: RefCell<Kernel>,
+    pub(crate) worker: RefCell<Option<(u64, Launch)>>,
+    shell: RefCell<Option<(u64, Box<dyn ShellBackend>)>>,
+    data_plane: RefCell<Option<(u64, Box<dyn DataBackend>)>>,
+    surface: RefCell<Option<(u64, Box<dyn SurfaceBackend>)>>,
+    input: RefCell<Option<(u64, Box<dyn InputBackend>)>>,
+    fs: RefCell<Option<(u64, Box<dyn FsBackend>)>>,
+    net: RefCell<Option<(u64, Box<dyn NetBackend>)>>,
+    https: RefCell<Option<(u64, Box<dyn HttpsBackend>)>>,
+    nav: RefCell<Option<(u64, Box<dyn NavBackend>)>>,
+    cache: RefCell<Option<(u64, Box<dyn CacheBackend>)>>,
+    blocks: RefCell<Option<(u64, Box<dyn BlocksBackend>)>>,
+    abi: RefCell<Option<(u64, Box<dyn AbiBackend>)>>,
+    display: RefCell<Option<(u64, Box<dyn DisplayBackend>)>>,
+    gpu: RefCell<Option<(u64, Box<dyn GpuBackend>)>>,
+    sessions: RefCell<BTreeMap<u64, Active>>,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+pub struct Session<'a> {
+    host: &'a Host,
+    id: SessionId,
+}
+
+pub(super) struct Active {
+    pub(super) port: Port,
+    pub(super) control: Option<Box<dyn Provider>>,
+    pub(super) replies: Option<Receiver<Outcome>>,
+}
+
+impl Host {
+    pub fn provider_ids(&self) -> Vec<u64> {
+        self.kernel.borrow().provider_ids().collect()
+    }
+
+    pub fn active_sessions(&self) -> usize {
+        self.sessions.borrow().len()
+    }
+
+    pub fn open_session(&self) -> Option<Session<'_>> {
+        let port = self.kernel.borrow_mut().open_session()?;
+        let id = port.id();
+        self.sessions.borrow_mut().insert(
+            id.0,
+            Active {
+                port,
+                control: None,
+                replies: None,
+            },
+        );
+        Some(Session { host: self, id })
+    }
+
+    /// Cierra de forma idempotente todas las pestañas, sesiones, tareas en vuelo y proveedores.
+    /// Usa `try_borrow_mut` para seguir siendo seguro durante `Drop`/unwind.
+    pub fn shutdown(&self) {
+        if let Ok(mut shell) = self.shell.try_borrow_mut()
+            && let Some((_, backend)) = shell.as_mut()
+        {
+            let _ = backend.close_all();
+        }
+        let active_sessions: Vec<Active> = match self.sessions.try_borrow_mut() {
+            Ok(mut sessions) => {
+                let keys: Vec<u64> = sessions.keys().copied().collect();
+                keys.into_iter()
+                    .filter_map(|k| sessions.remove(&k))
+                    .collect()
+            }
+            Err(_) => Vec::new(),
+        };
+        for active in active_sessions {
+            self.close(active);
+        }
+        if let Ok(mut blocks) = self.blocks.try_borrow_mut()
+            && let Some((_, backend)) = blocks.as_mut()
+        {
+            backend.clear_all();
+        }
+        if let Ok(mut abi) = self.abi.try_borrow_mut()
+            && let Some((_, backend)) = abi.as_mut()
+        {
+            backend.clear_all();
+        }
+        if let Ok(mut gpu) = self.gpu.try_borrow_mut()
+            && let Some((_, backend)) = gpu.as_mut()
+        {
+            backend.clear_all();
+        }
+        if let Ok(mut surface) = self.surface.try_borrow_mut()
+            && let Some((_, backend)) = surface.as_mut()
+        {
+            backend.clear_all();
+        }
+        if let Ok(mut input) = self.input.try_borrow_mut()
+            && let Some((_, backend)) = input.as_mut()
+        {
+            backend.clear_all();
+        }
+        if let Ok(mut fs) = self.fs.try_borrow_mut()
+            && let Some((_, backend)) = fs.as_mut()
+        {
+            backend.clear_all();
+        }
+        if let Ok(mut net) = self.net.try_borrow_mut()
+            && let Some((_, backend)) = net.as_mut()
+        {
+            backend.clear_all();
+        }
+        if let Ok(mut https) = self.https.try_borrow_mut()
+            && let Some((_, backend)) = https.as_mut()
+        {
+            backend.clear_all();
+        }
+        if let Ok(mut nav) = self.nav.try_borrow_mut()
+            && let Some((_, backend)) = nav.as_mut()
+        {
+            backend.clear_all();
+        }
+        if let Ok(mut cache) = self.cache.try_borrow_mut()
+            && let Some((_, backend)) = cache.as_mut()
+        {
+            backend.clear_all();
+        }
+        if let Ok(mut data_plane) = self.data_plane.try_borrow_mut()
+            && let Some((_, backend)) = data_plane.as_mut()
+        {
+            backend.clear_all();
+        }
+    }
+
+    pub(super) fn close(&self, mut active: Active) {
+        let sid = active.port.id();
+        if let Some((_, backend)) = self.abi.borrow_mut().as_mut() {
+            backend.close_session(sid);
+        }
+        if let Some((_, backend)) = self.gpu.borrow_mut().as_mut() {
+            backend.close_session(sid);
+        }
+        if let Some((_, backend)) = self.blocks.borrow_mut().as_mut() {
+            backend.close_session(sid);
+        }
+        if let Some((_, backend)) = self.cache.borrow_mut().as_mut() {
+            backend.close_session(sid);
+        }
+        if let Some((_, backend)) = self.nav.borrow_mut().as_mut() {
+            backend.close_session(sid);
+        }
+        if let Some((_, backend)) = self.https.borrow_mut().as_mut() {
+            backend.close_session(sid);
+        }
+        if let Some((_, backend)) = self.net.borrow_mut().as_mut() {
+            backend.close_session(sid);
+        }
+        if let Some((_, backend)) = self.fs.borrow_mut().as_mut() {
+            backend.close_session(sid);
+        }
+        if let Some((_, backend)) = self.input.borrow_mut().as_mut() {
+            backend.close_session(sid);
+        }
+        if let Some((_, backend)) = self.surface.borrow_mut().as_mut() {
+            backend.close_session(sid);
+        }
+        if let Some((_, backend)) = self.data_plane.borrow_mut().as_mut() {
+            backend.close_session(sid);
+        }
+        self.kernel.borrow_mut().close_session(&mut active.port);
+        drop(active.replies);
+        if let Some(mut control) = active.control.take() {
+            control.stop();
+        }
+    }
+}
+
+impl Session<'_> {
+    pub fn id(&self) -> SessionId {
+        self.id
+    }
+
+    pub fn take_result(&self) -> Option<Outcome> {
+        self.host
+            .sessions
+            .borrow()
+            .get(&self.id.0)?
+            .replies
+            .as_ref()?
+            .try_recv()
+            .ok()
+    }
+}
+
+impl Drop for Session<'_> {
+    fn drop(&mut self) {
+        let active = self.host.sessions.borrow_mut().remove(&self.id.0);
+        if let Some(active) = active {
+            self.host.close(active);
+        }
+    }
+}
