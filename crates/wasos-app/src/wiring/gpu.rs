@@ -46,6 +46,34 @@ impl wasos_protocol::GpuBridge for GpuAdapter {
         self.inner.write_buffer(session, handle, offset, data)
     }
 
+    fn create_texture(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        desc: wasos_protocol::GpuTextureDesc,
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner.create_texture(session, desc)
+    }
+
+    fn write_texture(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        handle: wasos_protocol::GpuHandle,
+        bytes_per_row: u32,
+        data: &[u8],
+    ) -> Result<(), wasos_protocol::GpuError> {
+        self.inner
+            .write_texture(session, handle, bytes_per_row, data)
+    }
+
+    fn create_texture_pipeline(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        desc: wasos_protocol::GpuPipelineDesc,
+        planes: &[wasos_protocol::GpuHandle],
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner.create_texture_pipeline(session, desc, planes)
+    }
+
     fn create_shader(
         &mut self,
         session: wasos_protocol::SessionId,
@@ -156,5 +184,101 @@ impl crate::GpuBackend for GpuAdapter {
 
     fn clear_all(&mut self) {
         self.inner.clear_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GpuAdapter;
+    use crate::GpuBackend;
+    use wasos_protocol::{
+        GpuBridge, GpuError, GpuPipelineDesc, GpuTextureDesc, GpuTextureFormat, GpuVertexLayout,
+        SessionId,
+    };
+
+    const PLANE: GpuTextureDesc = GpuTextureDesc {
+        width: 2,
+        height: 2,
+        format: GpuTextureFormat::R8Unorm,
+    };
+
+    fn pipeline(bridge: &mut dyn GpuBridge, session: SessionId) -> GpuPipelineDesc {
+        let shader = bridge
+            .create_shader(
+                session,
+                r#"
+            @group(0) @binding(0) var y: texture_2d<f32>;
+            @group(0) @binding(1) var u: texture_2d<f32>;
+            @group(0) @binding(2) var v: texture_2d<f32>;
+            @vertex fn vs_main(@location(0) p: vec3f) -> @builtin(position) vec4f {
+                return vec4f(p, 1.);
+            }
+            @fragment fn fs_main() -> @location(0) vec4f {
+                let p = vec2i(0);
+                return vec4f(textureLoad(y,p,0).r, textureLoad(u,p,0).r, textureLoad(v,p,0).r, 1.);
+            }
+        "#,
+            )
+            .unwrap();
+        GpuPipelineDesc {
+            shader,
+            vertex_layout: GpuVertexLayout::Pos3Color3,
+            depth_test: false,
+            cull_back: false,
+        }
+    }
+
+    #[test]
+    fn gpu_texture_bridge_planes() {
+        let mut adapter = GpuAdapter {
+            inner: Default::default(),
+        };
+        let session = SessionId(1);
+        let bridge = adapter.as_bridge_mut();
+        let planes = [76, 84, 255].map(|value| {
+            let plane = bridge.create_texture(session, PLANE).unwrap();
+            bridge
+                .write_texture(session, plane, 2, &[value; 4])
+                .unwrap();
+            plane
+        });
+        let desc = pipeline(bridge, session);
+        bridge
+            .create_texture_pipeline(session, desc, &planes)
+            .unwrap();
+        assert_eq!(adapter.stats().total_vram_bytes, 12);
+        assert_eq!(adapter.stats().active_pipelines, 1);
+        adapter.close_session(session);
+        assert_eq!(adapter.stats().total_vram_bytes, 0);
+        assert_eq!(adapter.stats().active_pipelines, 0);
+    }
+
+    #[test]
+    fn gpu_texture_bridge_owner_attack() {
+        let mut adapter = GpuAdapter {
+            inner: Default::default(),
+        };
+        let (owner, other) = (SessionId(1), SessionId(2));
+        let foreign = adapter.create_texture(owner, PLANE).unwrap();
+        let y = adapter.create_texture(other, PLANE).unwrap();
+        let u = adapter.create_texture(other, PLANE).unwrap();
+        let desc = pipeline(&mut adapter, other);
+        assert_eq!(
+            adapter.write_texture(other, foreign, 2, &[1; 4]),
+            Err(GpuError::PermissionDenied)
+        );
+        assert_eq!(
+            adapter.create_texture_pipeline(other, desc, &[y, u, foreign]),
+            Err(GpuError::PermissionDenied)
+        );
+        assert_eq!(adapter.stats().active_pipelines, 0);
+        adapter.close_session(other);
+        assert_eq!(adapter.stats().total_vram_bytes, 4);
+        adapter
+            .as_bridge_mut()
+            .write_texture(owner, foreign, 2, &[2; 4])
+            .unwrap();
+        adapter.close_session(owner);
+        assert_eq!(adapter.stats().total_vram_bytes, 0);
     }
 }

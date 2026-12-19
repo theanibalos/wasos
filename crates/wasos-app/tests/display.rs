@@ -102,7 +102,7 @@ mod desktop_suite {
     };
 
     fn demo_wasm() -> Vec<u8> {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/demo_v0.wasm");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../www/canvas.wasm");
         std::fs::read(path).unwrap()
     }
 

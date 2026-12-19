@@ -48,7 +48,7 @@
 - `data.rs` (106 líneas): `BufferHandle`, `LeaseId`, `BufferRights`, `BufferError`, `BufferRange`, `DataPlaneLimits`
 - `display.rs` (166 líneas): `DisplayError`, `DisplayConfig`, `DisplayEvent`, `ChromeTabBarItem`, `ChromeBarState`, `LoadSource`, `LoadError`, `LoadedWasmApp`
 - `fs.rs` (74 líneas): `FileHandle`, `FileRights`, `FileError`, `FileLimits`
-- `gpu.rs` (391 líneas): `GpuHandle`, `GpuBufferUsage`, `GpuVertexLayout`, `GpuPipelineDesc`, `GpuLimits`, `GpuError`, `GpuCommand`, `NativeWindowHandle` (+1)
+- `gpu.rs` (548 líneas): `GpuHandle`, `GpuTextureFormat`, `GpuTextureDesc`, `GpuTextureCommand`, `GpuBufferUsage`, `GpuVertexLayout`, `GpuPipelineDesc`, `GpuLimits` (+4)
 - `https.rs` (52 líneas): `HttpsError`, `HttpsLimits`, `DownloadResult`
 - `input.rs` (147 líneas): `KeyAction`, `PointerAction`, `InputEvent`, `FocusTarget`, `InputError`, `InputLimits`
 - `kernel.rs` (86 líneas): `FrameError`, `Frame`, `SessionId`, `Scope`, `Token`, `SendError`, `RequestId`, `Provider` (+1)
@@ -61,7 +61,7 @@
 ## Ensamblaje y fachada `Host` (`crates/wasos-app/src/`)
 
 - `crates/wasos-app/src/lib.rs` (16 líneas): fachada pública y re-exportaciones.
-- `crates/wasos-app/src/wiring/`: `abi.rs` (86), `audio.rs` (135), `blocks.rs` (291), `cache.rs` (117), `data.rs` (123), `display.rs` (25), `fs.rs` (84), `gpu.rs` (160), `https.rs` (75), `input.rs` (82), `mod.rs` (188), `nav.rs` (97), `net.rs` (73), `shell.rs` (79), `surface.rs` (133), `worker.rs` (39)
+- `crates/wasos-app/src/wiring/`: `abi.rs` (86), `audio.rs` (135), `blocks.rs` (291), `cache.rs` (117), `data.rs` (123), `display.rs` (25), `fs.rs` (84), `gpu.rs` (284), `https.rs` (75), `input.rs` (82), `mod.rs` (188), `nav.rs` (97), `net.rs` (73), `shell.rs` (79), `surface.rs` (133), `worker.rs` (39)
 - `crates/wasos-app/src/desktop.rs` (717 líneas)
 - `crates/wasos-app/src/serve.rs` (33 líneas)
 - `crates/wasos-app/src/main.rs` (67 líneas)
@@ -95,6 +95,9 @@
   - `nav_request` `(i32, i32, i32) -> i32`
   - `gpu_create_buffer` `(i32, i32) -> i32`
   - `gpu_write_buffer` `(i32, i32, i32, i32) -> i32`
+  - `gpu_create_texture` `(i32, i32, i32) -> i32`
+  - `gpu_write_texture` `(i32, i32, i32, i32) -> i32`
+  - `gpu_create_texture_pipeline` `(i32, i32, i32, i32, i32) -> i32`
   - `gpu_create_shader` `(i32, i32) -> i32`
   - `gpu_create_pipeline` `(i32, i32, i32) -> i32`
   - `gpu_submit` `(i32, i32) -> i32`
@@ -113,6 +116,7 @@
 | Crate | Sección | Dependencia | Especificación |
 | --- | --- | --- | --- |
 | `wasos-app` | `dev-dependencies` | `serde_json` | `1` |
+| `wasos-app` | `dev-dependencies` | `wat` | `1.264` |
 | `wasos-audio` | `dependencies` | `cpal` | `0.18` |
 | `wasos-blocks` | `dependencies` | `bao` | `0.13.1` |
 | `wasos-gpu` | `dependencies` | `wgpu` | `31 (std,vulkan,wgsl)` |

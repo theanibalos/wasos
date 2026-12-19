@@ -1,0 +1,7 @@
+[build]
+jobs = 4
+
+[env]
+# Cada prueba de retirada lanza Cargo en su propia copia del workspace.
+RUST_TEST_THREADS = "2"
+CARGO_BUILD_JOBS = "4"

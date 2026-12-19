@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# El árbol remoto ~/wasos/src es un espejo desechable del código local.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode=${1:-build}
+case "$mode" in
+    build|test|browser|check|status|wasm|gate) ;;
+    case) [[ $# -ge 3 && -n "$2" && -n "$3" ]] || { echo "Faltan paquete y caso" >&2; exit 2; } ;;
+    *) echo "Uso: $0 [build|test|browser|check|status|wasm|gate|case]" >&2; exit 2 ;;
+esac
+builder=$PWD/infra/builder
+for file in inventory.ini known_hosts private/id_ed25519; do
+    [[ -s "$builder/$file" ]] || { echo "Falta infra/builder/$file. Consulta docs/DESARROLLO.md" >&2; exit 1; }
+done
+ip=$(awk '/^([0-9]+\.){3}[0-9]+ / {print $1}' "$builder/inventory.ini")
+[[ $ip =~ ^192\.168\.1\.[0-9]+$ ]] || exit 1
+remote=anibalos@$ip
+opts=(-F /dev/null -i "$builder/private/id_ed25519" -o IdentitiesOnly=yes -o ConnectTimeout=8 -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$builder/known_hosts" -o ServerAliveInterval=30)
+if [[ $mode == status ]]; then
+    exec ssh "${opts[@]}" "$remote" 'set -e; hostname; rustc -V; nproc; free -h; mountpoint -q /mnt/wasos-tmp; df -h / /mnt/wasos-tmp'
+fi
+printf -v transport '%q ' ssh "${opts[@]}"
+mkdir -p target
+exec 9>target/remote-build.lock
+flock -n 9 || { echo "Ya hay un trabajo remoto en curso" >&2; exit 1; }
+rsync -a --checksum --safe-links --delete -e "$transport" \
+    --include='/.cargo/' --include='/.cargo/config.toml' --include='/Cargo.toml' --include='/Cargo.lock' --include='/dev' \
+    --include='/crates/***' --include='/fixtures/***' --include='/www/***' \
+    --include='/examples/***' --include='/scripts/***' --include='/*.md' --exclude='*' \
+    ./ "$remote:wasos/src/"
+jobs=10
+threads=2
+if [[ $mode == build ]]; then
+    jobs=24
+elif [[ $mode == test || $mode == gate || $mode == case ]]; then
+    # Hasta ocho retiradas simultáneas con tres trabajos de Cargo cada una.
+    jobs=3
+    threads=8
+fi
+printf -v args '%q ' "${@:-build}"
+ssh "${opts[@]}" "$remote" "cd ~/wasos/src && mountpoint -q /mnt/wasos-tmp &&
+    TMPDIR=/mnt/wasos-tmp CARGO_TARGET_DIR=\$HOME/wasos/target CARGO_BUILD_JOBS=$jobs RUST_TEST_THREADS=$threads ./scripts/build-workflow.sh $args"
+if [[ $mode == build ]]; then
+    rsync -a -e "$transport" "$remote:wasos/src/target/wasos-desktop" target/wasos-desktop
+    echo "Ejecuta ./dev run"
+elif [[ $mode == wasm ]]; then
+    rsync -a --checksum -e "$transport" --include='*.wasm' --exclude='*' "$remote:wasos/src/www/" www/
+fi

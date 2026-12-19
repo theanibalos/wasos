@@ -9,8 +9,9 @@ use wasos_protocol::{
     ABI_EVENT_BYTES, ABI_MAX_NAV_BYTES, ABI_MODULE, ABI_RESOURCE_INFO_BYTES, AbiError, AbiEvent,
     AbiEventKind, AbiFrameReport, AbiInstanceId, AbiLimits, AbiNavRequest, AudioBridge, AudioError,
     AudioFormat, AudioSampleFormat, AudioStreamId, BlockError, ByteRange, GpuBridge,
-    GpuBufferUsage, GpuError, GpuHandle, GpuPipelineDesc, GpuVertexLayout, NavMode, Provider,
-    ReadPoll, ReadRequestId, ResourceBridge, ResourceId, SessionId,
+    GpuBufferUsage, GpuError, GpuHandle, GpuPipelineDesc, GpuTextureDesc, GpuTextureFormat,
+    GpuVertexLayout, NavMode, Provider, ReadPoll, ReadRequestId, ResourceBridge, ResourceId,
+    SessionId,
 };
 
 pub const ABI_PROVIDER_ID: u64 = 15;
@@ -58,6 +59,25 @@ impl ValidatedAbiModule {
                 }
                 "gpu_write_buffer" => {
                     sig.params() == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_create_texture" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_write_texture" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_create_texture_pipeline" => {
+                    sig.params()
+                        == [
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                        ]
                         && sig.results() == [ValType::I32]
                 }
                 "gpu_create_shader" => {
@@ -152,7 +172,8 @@ struct AbiHostState {
     pending_nav: Option<AbiNavRequest>,
     gpu_bridge: Option<*mut dyn GpuBridge>,
     gpu_submitted: bool,
-    owned_gpu_handles: Vec<GpuHandle>,
+    // Al destruir un plano el servicio también retira sus pipelines dependientes.
+    owned_gpu_handles: Vec<(GpuHandle, [GpuHandle; 3])>,
     resource_bridge: Option<*mut dyn ResourceBridge>,
     owned_read_requests: Vec<ReadRequestId>,
     audio_bridge: Option<*mut dyn AudioBridge>,
@@ -183,6 +204,42 @@ fn map_audio_err_code(err: AudioError) -> i32 {
         AudioError::StreamNotFound => -8,
         AudioError::OutputFailed => -10,
     }
+}
+
+fn gpu_pipeline_desc(shader: i32, layout: i32, flags: i32) -> Option<GpuPipelineDesc> {
+    let flags = u32::try_from(flags).ok()?;
+    Some(GpuPipelineDesc {
+        shader: GpuHandle(u32::try_from(shader).ok()?),
+        vertex_layout: GpuVertexLayout::from_u32(u32::try_from(layout).ok()?)?,
+        depth_test: flags & 1 != 0,
+        cull_back: flags & 2 != 0,
+    })
+}
+
+fn record_gpu_handle(
+    st: &mut AbiHostState,
+    result: Result<GpuHandle, GpuError>,
+    planes: &[GpuHandle],
+) -> i32 {
+    match result {
+        Ok(handle) => {
+            let mut bindings = [GpuHandle(0); 3];
+            bindings[..planes.len()].copy_from_slice(planes);
+            st.owned_gpu_handles.push((handle, bindings));
+            i32::try_from(handle.0).unwrap_or(-1)
+        }
+        Err(err) => map_gpu_err_code(err),
+    }
+}
+
+fn guest_bytes<'a>(
+    caller: &'a mut Caller<'_, AbiHostState>,
+    ptr: i32,
+    len: i32,
+) -> Option<&'a [u8]> {
+    let start = usize::try_from(ptr).ok()?;
+    let end = start.checked_add(usize::try_from(len).ok()?)?;
+    guest_memory(caller)?.data(&*caller).get(start..end)
 }
 
 fn map_gpu_err_code(err: GpuError) -> i32 {
@@ -435,13 +492,7 @@ impl AbiInstance {
                     };
                     // SAFETY: `HostBridgeScope` garantiza que `gpu_bridge` apunta a un `&mut dyn GpuBridge` vivo durante esta llamada.
                     let res = unsafe { (&mut *bridge_ptr).create_buffer(session, usage, size) };
-                    match res {
-                        Ok(handle) => {
-                            caller.data_mut().owned_gpu_handles.push(handle);
-                            i32::try_from(handle.0).unwrap_or(-1)
-                        }
-                        Err(err) => map_gpu_err_code(err),
-                    }
+                    record_gpu_handle(caller.data_mut(), res, &[])
                 },
             )
             .map_err(|_| AbiError::ExecutionFailed)?;
@@ -501,6 +552,111 @@ impl AbiInstance {
         linker
             .func_wrap(
                 ABI_MODULE,
+                "gpu_create_texture",
+                |mut caller: Caller<'_, AbiHostState>,
+                 width: i32,
+                 height: i32,
+                 format: i32|
+                 -> i32 {
+                    let (Ok(width), Ok(height), Some(format)) = (
+                        u32::try_from(width),
+                        u32::try_from(height),
+                        GpuTextureFormat::from_u32(format as u32),
+                    ) else {
+                        return -1;
+                    };
+                    let desc = GpuTextureDesc {
+                        width,
+                        height,
+                        format,
+                    };
+                    let session = caller.data().session;
+                    let Some(bridge) = caller.data().gpu_bridge else {
+                        return -1;
+                    };
+                    // SAFETY: HostBridgeScope mantiene el préstamo exclusivo durante la llamada.
+                    let result = unsafe { (&mut *bridge).create_texture(session, desc) };
+                    record_gpu_handle(caller.data_mut(), result, &[])
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "gpu_write_texture",
+                |mut caller: Caller<'_, AbiHostState>,
+                 handle: i32,
+                 stride: i32,
+                 ptr: i32,
+                 len: i32|
+                 -> i32 {
+                    let (Ok(handle), Ok(stride)) = (u32::try_from(handle), u32::try_from(stride))
+                    else {
+                        return -1;
+                    };
+                    let session = caller.data().session;
+                    let Some(bridge) = caller.data().gpu_bridge else {
+                        return -1;
+                    };
+                    let Some(bytes) = guest_bytes(&mut caller, ptr, len) else {
+                        return -2;
+                    };
+                    // SAFETY: HostBridgeScope mantiene vivo el puente. La subida es síncrona
+                    // y el invitado no puede modificar la memoria prestada durante la llamada.
+                    let result = unsafe {
+                        (&mut *bridge).write_texture(session, GpuHandle(handle), stride, bytes)
+                    };
+                    result.map_or_else(map_gpu_err_code, |_| 0)
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "gpu_create_texture_pipeline",
+                |mut caller: Caller<'_, AbiHostState>,
+                 shader: i32,
+                 layout: i32,
+                 flags: i32,
+                 ptr: i32,
+                 count: i32|
+                 -> i32 {
+                    let Some(desc) = gpu_pipeline_desc(shader, layout, flags) else {
+                        return -1;
+                    };
+                    // Lista compacta de handles u32 LE: RGBA o Y, U, V.
+                    if !matches!(count, 1 | 3) {
+                        return -1;
+                    }
+                    let Some(bytes) = guest_bytes(&mut caller, ptr, count * 4) else {
+                        return -2;
+                    };
+                    let mut planes = [GpuHandle(0); 3];
+                    for (handle, raw) in planes.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                        *handle = GpuHandle(u32::from_le_bytes(*raw));
+                    }
+                    let session = caller.data().session;
+                    let Some(bridge) = caller.data().gpu_bridge else {
+                        return -1;
+                    };
+                    // SAFETY: HostBridgeScope mantiene el préstamo exclusivo durante la llamada.
+                    let result = unsafe {
+                        (&mut *bridge).create_texture_pipeline(
+                            session,
+                            desc,
+                            &planes[..count as usize],
+                        )
+                    };
+                    record_gpu_handle(caller.data_mut(), result, &planes[..count as usize])
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
                 "gpu_create_shader",
                 |mut caller: Caller<'_, AbiHostState>, ptr: i32, len: i32| -> i32 {
                     let (Ok(start), Ok(byte_len)) = (usize::try_from(ptr), usize::try_from(len))
@@ -529,13 +685,7 @@ impl AbiInstance {
                     };
                     // SAFETY: `GpuBridgeScope` mantiene válido `bridge_ptr` durante la llamada al host.
                     let res = unsafe { (&mut *bridge_ptr).create_shader(session, &wgsl) };
-                    match res {
-                        Ok(handle) => {
-                            caller.data_mut().owned_gpu_handles.push(handle);
-                            i32::try_from(handle.0).unwrap_or(-1)
-                        }
-                        Err(err) => map_gpu_err_code(err),
-                    }
+                    record_gpu_handle(caller.data_mut(), res, &[])
                 },
             )
             .map_err(|_| AbiError::ExecutionFailed)?;
@@ -549,21 +699,8 @@ impl AbiInstance {
                  layout_raw: i32,
                  flags_raw: i32|
                  -> i32 {
-                    let (Ok(shader_u32), Ok(layout_u32), Ok(flags_u32)) = (
-                        u32::try_from(shader_raw),
-                        u32::try_from(layout_raw),
-                        u32::try_from(flags_raw),
-                    ) else {
+                    let Some(desc) = gpu_pipeline_desc(shader_raw, layout_raw, flags_raw) else {
                         return -1;
-                    };
-                    let Some(vertex_layout) = GpuVertexLayout::from_u32(layout_u32) else {
-                        return -1;
-                    };
-                    let desc = GpuPipelineDesc {
-                        shader: GpuHandle(shader_u32),
-                        vertex_layout,
-                        depth_test: (flags_u32 & 1) != 0,
-                        cull_back: (flags_u32 & 2) != 0,
                     };
                     let session = caller.data().session;
                     let Some(bridge_ptr) = caller.data().gpu_bridge else {
@@ -571,13 +708,7 @@ impl AbiInstance {
                     };
                     // SAFETY: `GpuBridgeScope` mantiene válido `bridge_ptr` durante la llamada al host.
                     let res = unsafe { (&mut *bridge_ptr).create_pipeline(session, desc) };
-                    match res {
-                        Ok(handle) => {
-                            caller.data_mut().owned_gpu_handles.push(handle);
-                            i32::try_from(handle.0).unwrap_or(-1)
-                        }
-                        Err(err) => map_gpu_err_code(err),
-                    }
+                    record_gpu_handle(caller.data_mut(), res, &[])
                 },
             )
             .map_err(|_| AbiError::ExecutionFailed)?;
@@ -638,7 +769,10 @@ impl AbiInstance {
                     let res = unsafe { (&mut *bridge_ptr).destroy_handle(session, handle) };
                     match res {
                         Ok(()) => {
-                            caller.data_mut().owned_gpu_handles.retain(|&h| h != handle);
+                            caller
+                                .data_mut()
+                                .owned_gpu_handles
+                                .retain(|(h, planes)| *h != handle && !planes.contains(&handle));
                             0
                         }
                         Err(err) => map_gpu_err_code(err),
@@ -1038,7 +1172,7 @@ impl AbiInstance {
             if res.is_err() {
                 if let Some(bridge_ptr) = scope.store.data().gpu_bridge {
                     let handles = std::mem::take(&mut scope.store.data_mut().owned_gpu_handles);
-                    for h in handles.into_iter().rev() {
+                    for (h, _) in handles.into_iter().rev() {
                         // SAFETY: `bridge_ptr` sigue vivo mientras `scope` no se haya soltado.
                         let _ = unsafe { (&mut *bridge_ptr).destroy_handle(owner, h) };
                     }
@@ -1155,7 +1289,7 @@ impl AbiInstance {
         let streams = std::mem::take(&mut self.store.data_mut().owned_audio_streams);
         let session = self.store.data().session;
         if let Some(bridge) = gpu {
-            for h in handles.into_iter().rev() {
+            for (h, _) in handles.into_iter().rev() {
                 let _ = bridge.destroy_handle(session, h);
             }
         }

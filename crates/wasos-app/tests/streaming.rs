@@ -113,7 +113,7 @@ fn streaming_unavailable() {
         assert_eq!((w, h), (4, 4));
         assert_eq!(&rgba[0..4], &[80, 80, 80, 255]);
 
-        let desktop_wasm = include_bytes!("fixtures/progressive_desktop_v0.wasm");
+        let desktop_wasm = include_bytes!("../../../www/progressive.wasm");
         assert!(desktop_wasm.len() < 8192);
         let d_inst = host.spawn_abi_app(s.id(), desktop_wasm, 160, 100).unwrap();
         let d_rep = host
@@ -2899,7 +2899,7 @@ mod wasm_streaming_suite {
     pub fn run_desktop_progressive_and_standalone_boot() {
         use wasos_protocol::{InputEvent, KeyAction, PointerAction, sha256};
 
-        let desktop_wasm = include_bytes!("fixtures/progressive_desktop_v0.wasm");
+        let desktop_wasm = include_bytes!("../../../www/progressive.wasm");
         assert!(desktop_wasm.len() < 8192, "wasm={} B", desktop_wasm.len());
 
         // 1. Arranque autocontenido sin recursos externos y sin blocks.
@@ -3139,7 +3139,7 @@ mod wasm_streaming_suite {
     }
 
     pub fn run_desktop_shutdown_under_load_and_tamper() {
-        let desktop_wasm = include_bytes!("fixtures/progressive_desktop_v0.wasm");
+        let desktop_wasm = include_bytes!("../../../www/progressive.wasm");
         let host = wasos_app::boot().unwrap();
         let cache_dir = TempCacheDir::new("t09-attack-cache");
         host.enable_blocks_disk_cache(

@@ -80,7 +80,7 @@ struct AppCard {
     kind: CardKind,
 }
 
-const CARDS: [AppCard; 7] = [
+const CARDS: [AppCard; 11] = [
     AppCard {
         title: "Blog WasOS",
         desc: "Lectura responsive #![no_std] con scroll y enlaces",
@@ -128,6 +128,34 @@ const CARDS: [AppCard; 7] = [
         desc: "Motor Vulkan wgpu con Z-buffer, shaders WGSL y camara",
         target: "/scene3d.wasm",
         tag: "GPU VULKAN",
+        kind: CardKind::SameOrigin,
+    },
+    AppCard {
+        title: "Cyberrun",
+        desc: "Carrera en 3D",
+        target: "/cyberrun.wasm",
+        tag: "GPU",
+        kind: CardKind::SameOrigin,
+    },
+    AppCard {
+        title: "Raymarch",
+        desc: "Escena generada por shader",
+        target: "/raymarch.wasm",
+        tag: "GPU",
+        kind: CardKind::SameOrigin,
+    },
+    AppCard {
+        title: "Audio PCM",
+        desc: "Prueba de sonido por pestana",
+        target: "/audio.wasm",
+        tag: "AUDIO",
+        kind: CardKind::SameOrigin,
+    },
+    AppCard {
+        title: "Progresiva",
+        desc: "Requiere un recurso montado",
+        target: "/progressive.wasm",
+        tag: "STREAM",
         kind: CardKind::SameOrigin,
     },
 ];

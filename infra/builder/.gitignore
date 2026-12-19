@@ -1,0 +1,10 @@
+.terraform/
+*.tfstate*
+*.tfvars
+*.plan
+inventory.ini
+known_hosts
+*.log
+private/
+*.tfvars.json
+*.tfplan

@@ -1,0 +1,59 @@
+- name: Preparar compilador de WasOS
+  hosts: builder
+  gather_facts: false
+  tasks:
+    - name: Esperar a cloud-init
+      become: true
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+
+    - name: Autorizar la clave de compilación de WasOS
+      ansible.builtin.lineinfile:
+        path: /home/anibalos/.ssh/authorized_keys
+        line: "{{ lookup('ansible.builtin.file', playbook_dir + '/private/id_ed25519.pub') }}"
+        mode: '0600'
+
+    - name: Instalar herramientas y bibliotecas de desarrollo
+      become: true
+      ansible.builtin.apt:
+        name: [build-essential, pkg-config, libasound2-dev, libsdl3-dev, mesa-vulkan-drivers,
+               libvulkan1, ca-certificates, git, rsync, sccache, rustup, curl, brotli, lld]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+        install_recommends: false
+
+    - name: Instalar Rust del proyecto
+      ansible.builtin.command:
+        cmd: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --target wasm32-unknown-unknown
+        creates: /home/anibalos/.rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustfmt
+
+    - name: Seleccionar la versión del compilador
+      ansible.builtin.command: rustup default 1.99.1
+      changed_when: false
+
+    - name: Reservar directorio temporal para pruebas
+      become: true
+      ansible.builtin.file:
+        path: /mnt/wasos-tmp
+        state: directory
+        mode: '1777'
+
+    - name: Definir tmpfs con límite de 28 GiB
+      become: true
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: '^tmpfs /mnt/wasos-tmp '
+        line: 'tmpfs /mnt/wasos-tmp tmpfs rw,nosuid,nodev,size=28G,mode=1777 0 0'
+
+    - name: Montar espacio de trabajo temporal
+      become: true
+      ansible.builtin.shell: mountpoint -q /mnt/wasos-tmp || mount /mnt/wasos-tmp
+      changed_when: false
+
+    - name: Crear directorios de compilación persistentes
+      ansible.builtin.file:
+        path: "/home/anibalos/wasos/{{ item }}"
+        state: directory
+        mode: '0700'
+      loop: [src, target]

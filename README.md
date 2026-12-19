@@ -2,11 +2,54 @@
 
 Un navegador nativo para abrir aplicaciones WebAssembly desde una URL o un archivo local. La apuesta es que publicar software sea tan sencillo como compartir un enlace.
 
-**Estado** · Fase 0 completada, K01–K13 verificados. El binario arranca sin proveedores por defecto. Las features alpha y beta activan los dobles de prueba. Aún no ejecuta Wasm.
+## Desarrollo
+
+[Manual de desarrollo](docs/DESARROLLO.md) · `./dev --help`
+
+La compilación local es la predeterminada. Usa `./dev up` para compilar y abrir WasOS, `./dev --remote up` para compilar en el Xeon y abrir aquí, o `./dev run` para usar la última compilación. Cada comando selecciona su propio destino.
+
+## Laboratorio local
+
+Desde la raíz, inicia Nginx y abre el directorio de aplicaciones en WasOS.
+
+```sh
+./dev up
+```
+
+El directorio es otra aplicación Wasm. Usa la rueda o las flechas para ver todas las tarjetas. También puedes abrir directamente `http://localhost:8080/cyberrun.wasm` o `http://localhost:8080/raymarch.wasm`. La prueba de bloqueo abre deliberadamente un módulo inválido para WasOS. La demo progresiva requiere un recurso montado para mostrar datos.
+
+- `examples/<nombre>/main.rs` contiene cada aplicación independiente. Para añadir una, crea su carpeta y añade una tarjeta en `examples/index/main.rs`.
+- `www/` contiene los binarios publicados, incluido el caso de bloqueo `evil.wasm`. Las pruebas de integración usan estos mismos archivos sin necesitar Docker. Los módulos sintéticos específicos de las pruebas siguen en `crates/wasos-app/tests/fixtures/`.
+- Nginx monta `www/` en solo lectura y solo publica rutas de la forma `/nombre.wasm` en la interfaz local. Negocia Brotli y gzip al vuelo. WasOS solicita `identity` y recibe los bytes originales, también en peticiones de rango.
+
+Para recompilar las aplicaciones, comprobar el laboratorio y detener el servidor cuando termines, usa los siguientes comandos. La prueba de compresión utiliza el ejecutable `brotli`.
+
+```sh
+rustup target add wasm32-unknown-unknown
+./dev wasm
+./dev lab
+./dev down
+```
+
+## Compilar en Proxmox
+
+Con la [VM Debian configurada](infra/builder/README.md), ejecuta `./dev --remote build` y abre el resultado con `./target/wasos-desktop --desktop`. Los modos `check`, `browser` y `test` ejecutan las comprobaciones en el servidor sin compilar en el portátil.
+
+## Compilación local
+
+Los perfiles de desarrollo y pruebas omiten símbolos de depuración y conservan las aserciones y la detección de desbordamientos. Para depurar con símbolos completos, ejecuta `CARGO_PROFILE_DEV_DEBUG=2 cargo build --locked -p wasos-app --all-features`. Para una prueba usa `CARGO_PROFILE_TEST_DEBUG=2 cargo test --locked -p wasos-app --all-features --test browser`.
+
+Por defecto Cargo usa cuatro trabajos y cada ejecutable de pruebas usa dos hilos. Cada prueba de retirada puede lanzar su propia compilación. Ajusta `CARGO_BUILD_JOBS` y `RUST_TEST_THREADS` según la memoria disponible. El script `scripts/test-cached.sh` usa un hilo de pruebas por defecto y aprovecha sccache cuando está instalado.
+
+Para verificar los perfiles ejecuta `python3 scripts/check-build-profiles.py -v`. Cambiar de perfil conserva los artefactos anteriores en `target/`.
+
+## Arranque mínimo y pruebas
+
+El binario arranca sin proveedores por defecto. Las features alpha y beta activan los dobles de prueba.
 
 ```sh
 cargo run --locked -p wasos-app
-cargo test --workspace --locked
+./dev test
 cargo test --locked -p wasos-app --test scenario
 ```
 
@@ -22,4 +65,4 @@ cargo test --locked -p wasos-app --test scenario
 
 Para continuar con otro agente
 
-> Lee AGENTS.md y toma solo el primer ID abierto de M01 en ROADMAP_CHECKLIST.md.
+> Lee AGENTS.md y toma solo el primer ID abierto de la fase activa en ROADMAP_CHECKLIST.md.

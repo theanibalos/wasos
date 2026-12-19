@@ -2,11 +2,25 @@
 
 **Fase 0 (`K01`–`K13`) y M01–M20 (`W01`–`X05`) completados** · Histórico completo de los 118 IDs cerrados en [ROADMAP_DONE.md](ROADMAP_DONE.md).
 
-**Siguiente ID habilitado** · **`TX01`** (`M22 · Texturas 2D / YUV en wasos-gpu para video fluido`).
+**Siguiente ID habilitado** · **`AV01`** (M23, manifiesto de recursos verificados).
+
+## BUILD02 · Paralelismo del compilador remoto
+
+- [x] **BUILD02** Medir la compilación limpia y la retirada en la VM. Ajustar solo los límites remotos con mejora observada, sin alterar el destino local, el contrato de las pruebas ni la caché persistente. Alcance en scripts/remote-build.sh, scripts/test-dev.py, manual y evidencia. Válida `test_remote_build_jobs` comprueba la orden de compilación. Adversarial `test_remote_nested_limit` evita multiplicar el máximo de trabajos en las compilaciones anidadas. Puerta acumulativa en Debian. [Evidencia](docs/evidence/BUILD02.md).
+
+## BUILD01 · Compilación acotada y ejecución remota
+
+- [x] **BUILD01** Reducir los símbolos de desarrollo y pruebas y limitar la concurrencia predeterminada de Cargo. Tras la interrupción térmica, ejecutar la regresión en una VM Debian aislada y recuperar el binario. Alcance en Cargo.toml, .cargo/config.toml, infra/builder, dev, scripts, manual, AGENTS.md, README y evidencia. Conservar release, aserciones, comprobaciones de desbordamiento y todas las pruebas de retirada. Válida `test_compact_profiles` verifica la configuración efectiva en desarrollo y pruebas. Adversarial `test_overflow_rejected` exige detectar el desbordamiento en ambos perfiles. Comparar browser con todas las features y pasar la puerta acumulativa. [Evidencia](docs/evidence/BUILD01.md).
+
+## LAB01 · Laboratorio local de aplicaciones externas
+
+- [x] **LAB01** Separar las demos en `examples/`, compartir los binarios de `www/` con A/tests y servirlos desde `infra/` por loopback. Mantener sin cambios el contrato wasos_v0 y los límites del host. Nginx en solo lectura, retirada con Compose down. Válida `test_lab_apps` comprueba catálogo, contenido y rangos. Negociación `test_lab_compression` compara los bytes tras descomprimir. Adversarial `test_lab_private_files` rechaza archivos ajenos y listados. Puerta acumulativa, pruebas afectadas y [evidencia](docs/evidence/LAB01.md).
 
 ## Puerta de cada ID
 
 Orden estricto de arriba abajo. Un ID queda habilitado cuando el anterior tiene evidencia y está verde. Cada fila exige ambas pruebas y la regresión acumulada. Alcance P = `crates/wasos-protocol`, K = `crates/wasos-kernel`, W = `crates/wasos-worker`, Q = `crates/wasos-gpu`, A = `crates/wasos-app`, F = `fixtures`. Las pruebas de integración residen en `A/tests`. Los controles de arquitectura pueden emplear `cargo metadata` y fixtures sintéticos.
+
+Usar `./dev gate` por defecto o `./dev --remote gate` para el destino remoto solicitado. Los dos ejecutan la siguiente puerta con la suite de navegación adicional. Usar `case` para los casos individuales según el [manual](docs/DESARROLLO.md).
 
 Ejecutar en cada ID:
 
@@ -49,9 +63,10 @@ Ejecutar además cada caso por nombre con `cargo test --locked -p PAQUETE NOMBRE
 
 **Alcance** · P, Q, W, A, `AI_CONTEXT.md` y sus pruebas por fila. K y `OPEN_QUESTIONS.md` intactos. Puerta acumulativa y evidencia en `docs/evidence/TXnn.md` por cambio.
 
-- [ ] **TX01 · P** Extender `crates/wasos-protocol/src/gpu.rs` con `GpuTextureFormat::{Rgba8Unorm, R8Unorm}`, `GpuTextureDesc`, comandos de textura y límites VRAM/dimensiones. Válida `gpu_texture_types` comprueba roundtrip y cuotas. Adversarial `malformed_gpu_texture_commands` rechaza dimensiones nulas/excesivas, formatos inválidos y truncamientos.
-- [ ] **TX02 · Q** Implementar texturas 2D mutables y planos RGBA/YUV en `crates/wasos-gpu` contabilizadas en VRAM, zero-readback, validación Naga y limpieza por sesión. Válida `gpu_texture_quad_render`. Adversarial `gpu_texture_vram_and_owner_attack` bloquea exceso de VRAM, handles ajenos y subidas con stride/tamaño erróneo.
-- [ ] **TX03 · W, A** Exponer imports `wasos_v0::{gpu_create_texture, gpu_write_texture}` en `crates/wasos-worker/src/abi.rs`, probar shader WGSL YUV→RGB y actualizar `AI_CONTEXT.md`. Válida `gpu_wasm_video_texture_frame`. Adversarial `gpu_wasm_texture_oob_attack` rechaza punteros OOB, exceso de cuota y handles inválidos. Retirada `remove_gpu`.
+- [x] **TX01 · P** Extender `crates/wasos-protocol/src/gpu.rs` con `GpuTextureFormat::{Rgba8Unorm, R8Unorm}`, `GpuTextureDesc`, comandos de textura y límites VRAM/dimensiones. Válida `gpu_texture_types` comprueba roundtrip y cuotas. Adversarial `malformed_gpu_texture_commands` rechaza dimensiones nulas/excesivas, formatos inválidos y truncamientos. [Evidencia](docs/evidence/TX01.md).
+- [x] **TX02 · Q** Implementar texturas 2D mutables y planos RGBA/YUV en `crates/wasos-gpu` contabilizadas en VRAM, zero-readback, validación Naga y limpieza por sesión. Válida `gpu_texture_quad_render`. Adversarial `gpu_texture_vram_and_owner_attack` bloquea exceso de VRAM, handles ajenos y subidas con stride/tamaño erróneo. [Evidencia](docs/evidence/TX02.md).
+- [x] **TX02B · P, Q, A** Exponer creación, escritura y enlace de planos mediante `GpuBridge`. Prerrequisito de TX03 porque el trabajador solo recibe el puente y los métodos de TX02 son exclusivos del servicio concreto. Alcance en el contrato GPU, su implementación y el adaptador de la app. Válida `gpu_texture_bridge_planes` crea y enlaza planos a través del puente. Adversarial `gpu_texture_bridge_owner_attack` rechaza escrituras y mezclas de planos ajenos. Retirada `remove_gpu`. [Evidencia](docs/evidence/TX02B.md).
+- [x] **TX03 · W, A** Exponer imports `wasos_v0::{gpu_create_texture, gpu_write_texture}` en `crates/wasos-worker/src/abi.rs`, probar shader WGSL YUV→RGB y actualizar `AI_CONTEXT.md`. Válida `gpu_wasm_video_texture_frame`. Adversarial `gpu_wasm_texture_oob_attack` rechaza punteros OOB, exceso de cuota y handles inválidos. Retirada `remove_gpu`. [Evidencia](docs/evidence/TX03.md).
 
 ## M23 · Manifiesto de recursos verificados y reproductor A/V progresivo
 
@@ -65,7 +80,7 @@ Ejecutar además cada caso por nombre con `cargo test --locked -p PAQUETE NOMBRE
 
 **Alcance** · P, A, `www/player.wasm`, `AI_CONTEXT.md` y sus pruebas por fila. K y `OPEN_QUESTIONS.md` intactos. Puerta acumulativa y evidencia en `docs/evidence/AVnn.md` por cambio.
 
-- [ ] **AV01 · P, A** Definir y parsear el formato de manifiesto verificable opcional en `crates/wasos-protocol/src/manifest.rs` (metadatos sin permisos ni secretos + lista `(nombre, url, root_blake3, size, index_url)`). Válida `manifest_parse_and_bind`. Adversarial `malformed_manifest_and_origin_spoof` rechaza manifiestos truncados, exceso de entradas, URLs prohibidas e intentos de suplantar origen.
+- [ ] **AV01 · P, A · en curso** Definir y parsear el formato de manifiesto verificable opcional en `crates/wasos-protocol/src/manifest.rs` (metadatos sin permisos ni secretos + lista `(nombre, url, root_blake3, size, index_url)`). Válida `manifest_parse_and_bind`. Adversarial `malformed_manifest_and_origin_spoof` rechaza manifiestos truncados, exceso de entradas, URLs prohibidas e intentos de suplantar origen. [Checklist de relevo](docs/evidence/AV01.md).
 - [ ] **AV02 · A** Integrar auto-montaje de recursos verificados en `Host` y `desktop.rs` al navegar/cargar una app, invalidando al cambiar `NavGeneration` o cerrar pestaña (apps sin manifiesto siguen funcionando). Válida `host_manifest_progressive_mount`. Adversarial `host_manifest_tamper_and_stale_gen` rechaza índice/raíz alterados y uso tras navegación. Retirada `remove_blocks`, `remove_https`, `remove_nav`.
 - [ ] **AV03 · A, www** Compilar reproductor A/V `#![no_std]` (`www/player.wasm`) con streaming progresivo verificado (`WASBAO02`), video por textura GPU y audio sincronizado por reloj de `wasos-audio`, con pausa/cierre limpio bajo carga. Válida `progressive_av_sync_playback`. Adversarial `progressive_av_tamper_and_shutdown_attack`. Retirada `remove_audio`, `remove_gpu`, `remove_blocks`.
 

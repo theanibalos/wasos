@@ -1,6 +1,9 @@
 //! Servicio GPU 3D acelerado por hardware (`wgpu 31` Vulkan + validación Naga WGSL).
 
 mod present;
+mod texture;
+#[cfg(test)]
+mod texture_tests;
 
 use present::{WindowPresenter, create_surface_from_native};
 use std::collections::BTreeMap;
@@ -53,14 +56,17 @@ struct GpuPipelineResource {
     owner: SessionId,
     layout: GpuVertexLayout,
     pipeline: wgpu::RenderPipeline,
+    textures: Option<texture::TextureBindings>,
 }
 
 pub(crate) struct GpuDeviceState {
     _instance: wgpu::Instance,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    upload_bytes: usize,
     uniform_bgl: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
+    textures: BTreeMap<u32, texture::Texture>,
     buffers: BTreeMap<u32, GpuBufferResource>,
     shaders: BTreeMap<u32, GpuShaderResource>,
     pipelines: BTreeMap<u32, GpuPipelineResource>,
@@ -69,6 +75,7 @@ pub(crate) struct GpuDeviceState {
 #[derive(Default)]
 struct SessionCounts {
     vram_bytes: usize,
+    textures: usize,
     buffers: usize,
     shaders: usize,
     pipelines: usize,
@@ -165,22 +172,16 @@ impl GpuService {
 
     pub fn close_session(&mut self, session: SessionId) {
         self.pending_frames.remove(&session.0);
-        self.session_counts.remove(&session.0);
+        if let Some(counts) = self.session_counts.remove(&session.0) {
+            self.total_vram_bytes -= counts.vram_bytes;
+        }
         let Some(state) = self.state.as_mut() else {
             return;
         };
-        let mut freed_vram = 0usize;
-        state.buffers.retain(|_, buf| {
-            if buf.owner == session {
-                freed_vram = freed_vram.saturating_add(buf.size);
-                false
-            } else {
-                true
-            }
-        });
+        state.buffers.retain(|_, buf| buf.owner != session);
+        state.textures.retain(|_, tex| tex.owner != session);
         state.shaders.retain(|_, sh| sh.owner != session);
         state.pipelines.retain(|_, pl| pl.owner != session);
-        self.total_vram_bytes = self.total_vram_bytes.saturating_sub(freed_vram);
     }
 
     pub fn clear_all(&mut self) {
@@ -189,6 +190,7 @@ impl GpuService {
         self.total_vram_bytes = 0;
         if let Some(state) = self.state.as_mut() {
             state.buffers.clear();
+            state.textures.clear();
             state.shaders.clear();
             state.pipelines.clear();
         }
@@ -398,6 +400,138 @@ impl GpuService {
         Ok(pixels)
     }
 
+    fn build_pipeline(
+        &mut self,
+        session: SessionId,
+        desc: GpuPipelineDesc,
+        planes: Option<&[GpuHandle]>,
+    ) -> Result<GpuHandle, GpuError> {
+        if desc.shader.0 == 0 {
+            return Err(GpuError::InvalidHandle);
+        }
+        let cur_pipes = self
+            .session_counts
+            .get(&session.0)
+            .map_or(0, |c| c.pipelines);
+        if cur_pipes >= self.limits.max_pipelines_per_session {
+            return Err(GpuError::QuotaExceeded);
+        }
+
+        let state = self.state.as_ref().ok_or(GpuError::DeviceUnavailable)?;
+        let shader_res = state
+            .shaders
+            .get(&desc.shader.0)
+            .ok_or(GpuError::InvalidHandle)?;
+        if shader_res.owner != session {
+            return Err(GpuError::PermissionDenied);
+        }
+
+        let textures = planes.map(|p| state.bind_planes(session, p)).transpose()?;
+        let attrs_pos_col = [
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 0,
+                shader_location: 0,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 12,
+                shader_location: 1,
+            },
+        ];
+        let attrs_pos_norm_col = [
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 0,
+                shader_location: 0,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 12,
+                shader_location: 1,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 24,
+                shader_location: 2,
+            },
+        ];
+        let attributes: &[wgpu::VertexAttribute] = match desc.vertex_layout {
+            GpuVertexLayout::Pos3Color3 => &attrs_pos_col,
+            GpuVertexLayout::Pos3Normal3Color3 => &attrs_pos_norm_col,
+        };
+        let vertex_buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: desc.vertex_layout.stride_bytes() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes,
+        })];
+
+        let scope = state.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipeline = state
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: Some(
+                    textures
+                        .as_ref()
+                        .map_or(&state.pipeline_layout, |t| &t.layout),
+                ),
+                vertex: wgpu::VertexState {
+                    module: &shader_res.module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &vertex_buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: desc.cull_back.then_some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(desc.depth_test),
+                    depth_compare: Some(if desc.depth_test {
+                        wgpu::CompareFunction::Less
+                    } else {
+                        wgpu::CompareFunction::Always
+                    }),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader_res.module,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+        if block_on(scope.pop()).is_some() {
+            return Err(GpuError::ShaderInvalid);
+        }
+
+        let handle = self.alloc_handle()?;
+        let state = self.state.as_mut().ok_or(GpuError::DeviceUnavailable)?;
+        state.pipelines.insert(
+            handle.0,
+            GpuPipelineResource {
+                owner: session,
+                layout: desc.vertex_layout,
+                pipeline,
+                textures,
+            },
+        );
+        self.session_counts.entry(session.0).or_default().pipelines += 1;
+        Ok(handle)
+    }
+
     fn ensure_device(&mut self) -> Result<(), GpuError> {
         if self.state.is_some() {
             return Ok(());
@@ -437,7 +571,7 @@ impl GpuBridge for GpuService {
         }
 
         let cur = self.session_counts.get(&session.0);
-        let cur_buffers = cur.map_or(0, |c| c.buffers);
+        let cur_buffers = cur.map_or(0, |c| c.buffers + c.textures);
         let cur_vram = cur.map_or(0, |c| c.vram_bytes);
         if cur_buffers >= self.limits.max_buffers_per_session {
             return Err(GpuError::QuotaExceeded);
@@ -531,6 +665,33 @@ impl GpuBridge for GpuService {
         Ok(())
     }
 
+    fn create_texture(
+        &mut self,
+        session: SessionId,
+        desc: wasos_protocol::GpuTextureDesc,
+    ) -> Result<GpuHandle, GpuError> {
+        GpuService::create_texture(self, session, desc)
+    }
+
+    fn write_texture(
+        &mut self,
+        session: SessionId,
+        handle: GpuHandle,
+        bytes_per_row: u32,
+        data: &[u8],
+    ) -> Result<(), GpuError> {
+        GpuService::write_texture(self, session, handle, bytes_per_row, data)
+    }
+
+    fn create_texture_pipeline(
+        &mut self,
+        session: SessionId,
+        desc: GpuPipelineDesc,
+        planes: &[GpuHandle],
+    ) -> Result<GpuHandle, GpuError> {
+        GpuService::create_texture_pipeline(self, session, desc, planes)
+    }
+
     fn create_shader(&mut self, session: SessionId, wgsl: &str) -> Result<GpuHandle, GpuError> {
         if wgsl.is_empty() {
             return Err(GpuError::ShaderInvalid);
@@ -574,124 +735,7 @@ impl GpuBridge for GpuService {
         session: SessionId,
         desc: GpuPipelineDesc,
     ) -> Result<GpuHandle, GpuError> {
-        if desc.shader.0 == 0 {
-            return Err(GpuError::InvalidHandle);
-        }
-        let cur_pipes = self
-            .session_counts
-            .get(&session.0)
-            .map_or(0, |c| c.pipelines);
-        if cur_pipes >= self.limits.max_pipelines_per_session {
-            return Err(GpuError::QuotaExceeded);
-        }
-
-        let state = self.state.as_ref().ok_or(GpuError::DeviceUnavailable)?;
-        let shader_res = state
-            .shaders
-            .get(&desc.shader.0)
-            .ok_or(GpuError::InvalidHandle)?;
-        if shader_res.owner != session {
-            return Err(GpuError::PermissionDenied);
-        }
-
-        let attrs_pos_col = [
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 0,
-                shader_location: 0,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 12,
-                shader_location: 1,
-            },
-        ];
-        let attrs_pos_norm_col = [
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 0,
-                shader_location: 0,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 12,
-                shader_location: 1,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 24,
-                shader_location: 2,
-            },
-        ];
-        let attributes: &[wgpu::VertexAttribute] = match desc.vertex_layout {
-            GpuVertexLayout::Pos3Color3 => &attrs_pos_col,
-            GpuVertexLayout::Pos3Normal3Color3 => &attrs_pos_norm_col,
-        };
-        let vertex_buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: desc.vertex_layout.stride_bytes() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes,
-        })];
-
-        let scope = state.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let pipeline = state
-            .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: None,
-                layout: Some(&state.pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader_res.module,
-                    entry_point: Some("vs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &vertex_buffers,
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: desc.cull_back.then_some(wgpu::Face::Back),
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(desc.depth_test),
-                    depth_compare: Some(if desc.depth_test {
-                        wgpu::CompareFunction::Less
-                    } else {
-                        wgpu::CompareFunction::Always
-                    }),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader_res.module,
-                    entry_point: Some("fs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
-        if block_on(scope.pop()).is_some() {
-            return Err(GpuError::ShaderInvalid);
-        }
-
-        let handle = self.alloc_handle()?;
-        let state = self.state.as_mut().ok_or(GpuError::DeviceUnavailable)?;
-        state.pipelines.insert(
-            handle.0,
-            GpuPipelineResource {
-                owner: session,
-                layout: desc.vertex_layout,
-                pipeline,
-            },
-        );
-        self.session_counts.entry(session.0).or_default().pipelines += 1;
-        Ok(handle)
+        self.build_pipeline(session, desc, None)
     }
 
     fn submit_commands(&mut self, session: SessionId, cmd_bytes: &[u8]) -> Result<(), GpuError> {
@@ -699,6 +743,7 @@ impl GpuBridge for GpuService {
         self.ensure_device()?;
         let state = self.state.as_ref().ok_or(GpuError::DeviceUnavailable)?;
 
+        let mut textured = false;
         let mut cur_layout: Option<GpuVertexLayout> = None;
         let mut cur_vbuf_size: Option<usize> = None;
         let mut cur_ibuf_size: Option<usize> = None;
@@ -711,6 +756,7 @@ impl GpuBridge for GpuService {
                     if pl.owner != session {
                         return Err(GpuError::PermissionDenied);
                     }
+                    textured = pl.textures.is_some();
                     cur_layout = Some(pl.layout);
                 }
                 GpuCommand::SetVertexBuffer { buffer, .. } => {
@@ -727,6 +773,9 @@ impl GpuBridge for GpuService {
                     cur_vbuf_size = Some(buf.size);
                 }
                 GpuCommand::SetUniformBuffer { buffer, .. } => {
+                    if textured {
+                        return Err(GpuError::InvalidArgument);
+                    }
                     let buf = state
                         .buffers
                         .get(&buffer.0)
@@ -796,6 +845,33 @@ impl GpuBridge for GpuService {
             return Err(GpuError::InvalidHandle);
         }
         let state = self.state.as_mut().ok_or(GpuError::InvalidHandle)?;
+        if let Some(tex) = state.textures.get(&handle.0) {
+            if tex.owner != session {
+                return Err(GpuError::PermissionDenied);
+            }
+            let size = tex.size;
+            state.textures.remove(&handle.0);
+            // Los bind groups retienen vistas. Invalidar también las pipelines dependientes.
+            let before = state.pipelines.len();
+            state.pipelines.retain(|_, pl| {
+                !pl.textures
+                    .as_ref()
+                    .is_some_and(|t| t.planes.contains(&handle))
+            });
+            let removed = before - state.pipelines.len();
+            if removed > 0 && self.pending_frames.get(&session.0).is_some_and(|cmds| {
+                cmds.iter().any(|cmd| matches!(cmd, GpuCommand::SetPipeline(h) if !state.pipelines.contains_key(&h.0)))
+            }) {
+                self.pending_frames.remove(&session.0);
+            }
+            self.total_vram_bytes -= size;
+            if let Some(c) = self.session_counts.get_mut(&session.0) {
+                c.pipelines -= removed;
+                c.textures -= 1;
+                c.vram_bytes -= size;
+            }
+            return Ok(());
+        }
         if let Some(buf) = state.buffers.get(&handle.0) {
             if buf.owner != session {
                 return Err(GpuError::PermissionDenied);
@@ -902,8 +978,10 @@ fn build_device_state(
         _instance: instance,
         device,
         queue,
+        upload_bytes: 0,
         uniform_bgl,
         pipeline_layout,
+        textures: BTreeMap::new(),
         buffers: BTreeMap::new(),
         shaders: BTreeMap::new(),
         pipelines: BTreeMap::new(),
@@ -981,6 +1059,9 @@ pub(crate) fn encode_session_pass(
                     GpuCommand::SetPipeline(h) => {
                         if let Some(pl) = state.pipelines.get(&h.0) {
                             pass.set_pipeline(&pl.pipeline);
+                            if let Some(t) = &pl.textures {
+                                pass.set_bind_group(0, &t.group, &[]);
+                            }
                             bound_pipeline = true;
                         }
                     }

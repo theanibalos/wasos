@@ -144,7 +144,7 @@ mod interactive_suite {
 
     pub fn run_interactive_app() {
         let host = wasos_app::boot().unwrap();
-        let app_bytes = wasm_fixture("interactive_v0");
+        let app_bytes = include_bytes!("../../../www/cursor.wasm").as_slice();
 
         let tab_a = host
             .open_tab(VerifiedOrigin::https("app-a.example", None).unwrap())
@@ -167,8 +167,8 @@ mod interactive_suite {
             .create_tab_surface(tab_b, Rect::new(0, 48, 32, 32).unwrap())
             .unwrap();
 
-        let inst_a = host.spawn_abi_app(s_a, &app_bytes, 32, 32).unwrap();
-        let inst_b = host.spawn_abi_app(s_b, &app_bytes, 32, 32).unwrap();
+        let inst_a = host.spawn_abi_app(s_a, app_bytes, 32, 32).unwrap();
+        let inst_b = host.spawn_abi_app(s_b, app_bytes, 32, 32).unwrap();
 
         host.activate_tab(tab_a).unwrap();
         host.dispatch_input(InputEvent::key(2, KeyAction::Down).unwrap())
@@ -219,7 +219,7 @@ mod interactive_suite {
 
     pub fn run_sandbox_attack() {
         let host = wasos_app::boot().unwrap();
-        let healthy = wasm_fixture("interactive_v0");
+        let healthy = include_bytes!("../../../www/cursor.wasm").as_slice();
         let oob = wasm_fixture("abi_oob");
         let loop_wasm = wasm_fixture("abi_loop");
         let import_wasm = wasm_fixture("import");
@@ -250,7 +250,7 @@ mod interactive_suite {
             Err(AbiError::MissingExport)
         );
 
-        let inst_ok = host.spawn_abi_app(s_ok, &healthy, 32, 32).unwrap();
+        let inst_ok = host.spawn_abi_app(s_ok, healthy, 32, 32).unwrap();
         let inst_oob = host.spawn_abi_app(s_bad, &oob, 32, 32).unwrap();
         let inst_loop = host.spawn_abi_app(s_bad, &loop_wasm, 32, 32).unwrap();
 

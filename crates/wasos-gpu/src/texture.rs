@@ -1,0 +1,235 @@
+use super::*;
+use wasos_protocol::{GpuTextureDesc, GpuTextureFormat};
+
+pub(super) struct Texture {
+    pub owner: SessionId,
+    pub size: usize,
+    desc: GpuTextureDesc,
+    image: wgpu::Texture,
+}
+
+pub(super) struct TextureBindings {
+    pub planes: Vec<GpuHandle>,
+    pub group: wgpu::BindGroup,
+    pub layout: wgpu::PipelineLayout,
+}
+
+impl GpuDeviceState {
+    fn owned_texture(&self, session: SessionId, handle: GpuHandle) -> Result<&Texture, GpuError> {
+        let tex = self
+            .textures
+            .get(&handle.0)
+            .ok_or(GpuError::InvalidHandle)?;
+        if tex.owner != session {
+            return Err(GpuError::PermissionDenied);
+        }
+        Ok(tex)
+    }
+
+    // Grupo 0: RGBA o Y/U/V en 0..=2, sampler lineal en 3.
+    pub(super) fn bind_planes(
+        &self,
+        session: SessionId,
+        planes: &[GpuHandle],
+    ) -> Result<TextureBindings, GpuError> {
+        let format = match planes.len() {
+            1 => GpuTextureFormat::Rgba8Unorm,
+            3 => GpuTextureFormat::R8Unorm,
+            _ => return Err(GpuError::InvalidArgument),
+        };
+        let mut views = Vec::new();
+        let mut entries = Vec::new();
+        for (binding, &handle) in planes.iter().enumerate() {
+            let tex = self.owned_texture(session, handle)?;
+            if tex.desc.format != format {
+                return Err(GpuError::InvalidArgument);
+            }
+            views.push(tex.image.create_view(&Default::default()));
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: binding as u32,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            });
+        }
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        });
+        let bgl = self
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("video"),
+                entries: &entries,
+            });
+        let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let mut resources: Vec<_> = views
+            .iter()
+            .enumerate()
+            .map(|(i, view)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: wgpu::BindingResource::TextureView(view),
+            })
+            .collect();
+        resources.push(wgpu::BindGroupEntry {
+            binding: 3,
+            resource: wgpu::BindingResource::Sampler(&sampler),
+        });
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("video"),
+            layout: &bgl,
+            entries: &resources,
+        });
+        let layout = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("video"),
+                bind_group_layouts: &[Some(&bgl)],
+                immediate_size: 0,
+            });
+        Ok(TextureBindings {
+            planes: planes.to_vec(),
+            group,
+            layout,
+        })
+    }
+}
+
+impl GpuService {
+    pub fn active_textures(&self) -> usize {
+        self.state.as_ref().map_or(0, |s| s.textures.len())
+    }
+
+    pub fn create_texture(
+        &mut self,
+        session: SessionId,
+        desc: GpuTextureDesc,
+    ) -> Result<GpuHandle, GpuError> {
+        let size = desc.vram_bytes(
+            &self.limits,
+            self.session_vram_bytes(session),
+            self.total_vram_bytes,
+        )?;
+        // Las texturas diminutas también consumen una plaza de recurso.
+        if self
+            .session_counts
+            .get(&session.0)
+            .is_some_and(|c| c.buffers + c.textures >= self.limits.max_buffers_per_session)
+        {
+            return Err(GpuError::QuotaExceeded);
+        }
+        self.ensure_device()?;
+        let handle = self.alloc_handle()?;
+        let state = self.state.as_mut().ok_or(GpuError::DeviceUnavailable)?;
+        if desc.width.max(desc.height) > state.device.limits().max_texture_dimension_2d {
+            return Err(GpuError::QuotaExceeded);
+        }
+        let scope = state
+            .device
+            .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let image = state.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("video-plane"),
+            size: wgpu::Extent3d {
+                width: desc.width,
+                height: desc.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: match desc.format {
+                GpuTextureFormat::Rgba8Unorm => wgpu::TextureFormat::Rgba8Unorm,
+                GpuTextureFormat::R8Unorm => wgpu::TextureFormat::R8Unorm,
+            },
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            texture_binding_view_dimension: None,
+            view_formats: &[],
+        });
+        if block_on(scope.pop()).is_some() {
+            return Err(GpuError::QuotaExceeded);
+        }
+        state.textures.insert(
+            handle.0,
+            Texture {
+                owner: session,
+                desc,
+                size,
+                image,
+            },
+        );
+        let counts = self.session_counts.entry(session.0).or_default();
+        counts.textures += 1;
+        counts.vram_bytes += size;
+        self.total_vram_bytes += size;
+        Ok(handle)
+    }
+
+    /// Sustituye el plano completo, sin padding ni lectura de vuelta.
+    pub fn write_texture(
+        &mut self,
+        session: SessionId,
+        handle: GpuHandle,
+        bytes_per_row: u32,
+        data: &[u8],
+    ) -> Result<(), GpuError> {
+        let state = self.state.as_mut().ok_or(GpuError::InvalidHandle)?;
+        let tex = state.owned_texture(session, handle)?;
+        if bytes_per_row as usize != tex.desc.width as usize * tex.desc.format.bytes_per_pixel()
+            || data.len() != tex.size
+        {
+            return Err(GpuError::InvalidArgument);
+        }
+        // wgpu retiene las subidas hasta submit. Acotar también las ráfagas sin dibujo.
+        // Un coste mínimo limita el número de transferencias diminutas por lote.
+        let row = bytes_per_row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let charge = (row as usize * tex.desc.height as usize).max(64 * 1024);
+        let budget = wasos_protocol::GPU_DEFAULT_SESSION_VRAM_BYTES;
+        if state.upload_bytes > 0 && state.upload_bytes + charge > budget {
+            let index = state.queue.submit([]);
+            state
+                .device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: index,
+                    timeout: Some(std::time::Duration::from_secs(2)),
+                })
+                .map_err(|_| GpuError::RenderFailed)?;
+        }
+        let next = if state.upload_bytes + charge > budget {
+            charge
+        } else {
+            state.upload_bytes + charge
+        };
+        state.queue.write_texture(
+            tex.image.as_image_copy(),
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: None,
+            },
+            tex.image.size(),
+        );
+        state.upload_bytes = next;
+        Ok(())
+    }
+
+    /// Fija los planos a la pipeline. La actualización de píxeles reutiliza los bindings.
+    pub fn create_texture_pipeline(
+        &mut self,
+        session: SessionId,
+        desc: GpuPipelineDesc,
+        planes: &[GpuHandle],
+    ) -> Result<GpuHandle, GpuError> {
+        self.build_pipeline(session, desc, Some(planes))
+    }
+}

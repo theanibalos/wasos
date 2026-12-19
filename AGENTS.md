@@ -2,7 +2,13 @@
 
 Primero leer el [mapa vivo de contexto](AI_CONTEXT.md), [visión](VISION.md), [principios](PRINCIPLES.md), [arquitectura](ARCHITECTURE.md), [amenazas](SECURITY.md) y [checklist](ROADMAP_CHECKLIST.md). Consultar [decisiones pendientes](OPEN_QUESTIONS.md) antes de resolver una cuestión aplazada. Tras cambiar crates, features, contratos en `wasos-protocol` o módulos en `wasos-app/src/{wiring,host}/`, ejecutar `python3 scripts/gen-ai-context.py` y comprobar fronteras/deriva con `python3 scripts/gen-ai-context.py --check`.
 
-**Estado** · Fase 0 y M01–M20 cerrados (ver [ROADMAP_DONE.md](ROADMAP_DONE.md)). Trabajo activo en [ROADMAP_CHECKLIST.md](ROADMAP_CHECKLIST.md) (siguiente ID habilitado: `AU01`).
+## Destino de compilación y pruebas
+
+Leer el [manual de desarrollo](docs/DESARROLLO.md). El ID activo se obtiene de ROADMAP_CHECKLIST.md.
+
+1. Por defecto usar `./dev` o `./dev --local`. Si el usuario pide compilar o probar en red, Debian, Proxmox o el Xeon, usar `./dev --remote` durante ese encargo. Una petición posterior de cambiar destino prevalece. No inferir el destino de la disponibilidad de la VM.
+2. Mantener el destino elegido para `build`, `wasm`, `check`, `browser`, `case`, `test` y `gate`. Si falla, comunicar el bloqueo sin cambiar automáticamente de máquina. El escritorio y Nginx se ejecutan aquí. `./dev run` reutiliza la última compilación.
+3. Ejecutar `case PAQUETE FILTRO [OPCIONES]` para los casos del ID y `gate` para la puerta acumulativa. Registrar destino, comandos y resultados. No enviar secretos al espejo remoto ni incluir los archivos privados de infra/builder en Git.
 
 ## Un encargo por vez
 

@@ -2,6 +2,7 @@ use crate::kernel::SessionId;
 
 pub const GPU_MAX_SHADER_BYTES: usize = 64 * 1024;
 pub const GPU_MAX_CMD_BYTES: usize = 64 * 1024;
+pub const GPU_MAX_TEXTURE_DIMENSION: u32 = 4096;
 pub const GPU_MAX_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 pub const GPU_DEFAULT_SESSION_VRAM_BYTES: usize = 32 * 1024 * 1024;
 pub const GPU_DEFAULT_TOTAL_VRAM_BYTES: usize = 128 * 1024 * 1024;
@@ -13,6 +14,141 @@ pub const GPU_DEFAULT_MAX_VERTICES_PER_FRAME: u32 = 2_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GpuHandle(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuTextureFormat {
+    Rgba8Unorm = 1,
+    R8Unorm = 2,
+}
+
+impl GpuTextureFormat {
+    pub const fn from_u32(raw: u32) -> Option<Self> {
+        match raw {
+            1 => Some(Self::Rgba8Unorm),
+            2 => Some(Self::R8Unorm),
+            _ => None,
+        }
+    }
+
+    pub const fn bytes_per_pixel(self) -> usize {
+        match self {
+            Self::Rgba8Unorm => 4,
+            Self::R8Unorm => 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuTextureDesc {
+    pub width: u32,
+    pub height: u32,
+    pub format: GpuTextureFormat,
+}
+
+impl GpuTextureDesc {
+    /// Coste del plano sin padding. Los consumos incluyen los demás recursos GPU.
+    pub fn vram_bytes(
+        self,
+        limits: &GpuLimits,
+        session_used: usize,
+        total_used: usize,
+    ) -> Result<usize, GpuError> {
+        if self.width == 0 || self.height == 0 {
+            return Err(GpuError::InvalidArgument);
+        }
+        if self.width.max(self.height) > GPU_MAX_TEXTURE_DIMENSION {
+            return Err(GpuError::QuotaExceeded);
+        }
+        let bytes = (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|n| n.checked_mul(self.format.bytes_per_pixel()))
+            .ok_or(GpuError::QuotaExceeded)?;
+        if bytes > limits.max_session_vram_bytes.saturating_sub(session_used)
+            || bytes > limits.max_total_vram_bytes.saturating_sub(total_used)
+        {
+            return Err(GpuError::QuotaExceeded);
+        }
+        Ok(bytes)
+    }
+}
+
+/// Una cabecera por operación de recurso, separada del stream de dibujo.
+/// Los píxeles de Write se suministran aparte. El servicio comprueba el
+/// titular, el stride y el tamaño contra el descriptor del handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuTextureCommand {
+    Create(GpuTextureDesc),
+    Write {
+        texture: GpuHandle,
+        bytes_per_row: u32,
+        byte_len: u32,
+    },
+}
+
+impl GpuTextureCommand {
+    pub fn encode(self) -> [u8; 13] {
+        let (tag, fields) = match self {
+            Self::Create(desc) => (1, [desc.width, desc.height, desc.format as u32]),
+            Self::Write {
+                texture,
+                bytes_per_row,
+                byte_len,
+            } => (2, [texture.0, bytes_per_row, byte_len]),
+        };
+        let mut bytes = [0; 13];
+        bytes[0] = tag;
+        for (dst, field) in bytes[1..].chunks_exact_mut(4).zip(fields) {
+            dst.copy_from_slice(&field.to_le_bytes());
+        }
+        bytes
+    }
+
+    pub fn decode(bytes: &[u8], limits: &GpuLimits) -> Result<Self, GpuError> {
+        if bytes.len() > limits.max_cmd_bytes {
+            return Err(GpuError::QuotaExceeded);
+        }
+        if bytes.len() != 13 {
+            return Err(GpuError::MalformedCommandStream);
+        }
+        let mut pos = 1;
+        match bytes[0] {
+            1 => {
+                let desc = GpuTextureDesc {
+                    width: read_u32_le(bytes, &mut pos)?,
+                    height: read_u32_le(bytes, &mut pos)?,
+                    format: GpuTextureFormat::from_u32(read_u32_le(bytes, &mut pos)?)
+                        .ok_or(GpuError::MalformedCommandStream)?,
+                };
+                desc.vram_bytes(limits, 0, 0)?;
+                Ok(Self::Create(desc))
+            }
+            2 => {
+                let texture = GpuHandle(read_u32_le(bytes, &mut pos)?);
+                let bytes_per_row = read_u32_le(bytes, &mut pos)?;
+                let byte_len = read_u32_le(bytes, &mut pos)?;
+                if texture.0 == 0 {
+                    return Err(GpuError::InvalidHandle);
+                }
+                if bytes_per_row == 0 || byte_len < bytes_per_row {
+                    return Err(GpuError::InvalidArgument);
+                }
+                if byte_len as usize
+                    > limits
+                        .max_session_vram_bytes
+                        .min(limits.max_total_vram_bytes)
+                {
+                    return Err(GpuError::QuotaExceeded);
+                }
+                Ok(Self::Write {
+                    texture,
+                    bytes_per_row,
+                    byte_len,
+                })
+            }
+            _ => Err(GpuError::MalformedCommandStream),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GpuBufferUsage {
@@ -380,6 +516,27 @@ pub trait GpuBridge {
         offset: usize,
         data: &[u8],
     ) -> Result<(), GpuError>;
+    /// Crea un plano mutable con cargo a las cuotas de la sesión y del dispositivo.
+    fn create_texture(
+        &mut self,
+        session: SessionId,
+        desc: GpuTextureDesc,
+    ) -> Result<GpuHandle, GpuError>;
+    /// Sustituye el plano completo con filas compactas del formato original.
+    fn write_texture(
+        &mut self,
+        session: SessionId,
+        handle: GpuHandle,
+        bytes_per_row: u32,
+        data: &[u8],
+    ) -> Result<(), GpuError>;
+    /// Enlaza una textura RGBA8 o tres planos R8 en orden Y, U, V de la misma sesión.
+    fn create_texture_pipeline(
+        &mut self,
+        session: SessionId,
+        desc: GpuPipelineDesc,
+        planes: &[GpuHandle],
+    ) -> Result<GpuHandle, GpuError>;
     fn create_shader(&mut self, session: SessionId, wgsl: &str) -> Result<GpuHandle, GpuError>;
     fn create_pipeline(
         &mut self,

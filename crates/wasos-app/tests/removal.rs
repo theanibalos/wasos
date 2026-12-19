@@ -79,7 +79,7 @@ fn workspace_copy(removed: &str, case: &str) -> CopyDir {
     for file in ["Cargo.toml", "Cargo.lock"] {
         fs::copy(source.join(file), root.join(file)).unwrap();
     }
-    for dir in ["crates", "fixtures"] {
+    for dir in ["crates", "fixtures", "www"] {
         copy_tree(&source.join(dir), &root.join(dir));
     }
     copy

@@ -69,7 +69,7 @@ fn gpu_wasm_3d_render() {
         .unwrap();
     host.activate_tab(tab).unwrap();
 
-    let bytes = include_bytes!("fixtures/scene3d_v0.wasm");
+    let bytes = include_bytes!("../../../www/scene3d.wasm");
     let inst = host.spawn_abi_app(session, bytes, 320, 240).unwrap();
 
     let report = host
@@ -124,7 +124,7 @@ fn gpu_sandbox_attack() {
         .create_tab_surface(t1, Rect::new(0, 48, 320, 240).unwrap())
         .unwrap();
     let inst1 = host
-        .spawn_abi_app(s1, include_bytes!("fixtures/scene3d_v0.wasm"), 320, 240)
+        .spawn_abi_app(s1, include_bytes!("../../../www/scene3d.wasm"), 320, 240)
         .unwrap();
 
     let t2 = host.open_tab(origin).unwrap();
@@ -175,7 +175,7 @@ mod desktop {
             host.step_interactive_session(sid, inst, surface, 16, t)
                 .unwrap()
         };
-        let index = spawn(include_bytes!("fixtures/index_v0.wasm"));
+        let index = spawn(include_bytes!("../../../www/index.wasm"));
         assert!(step(index, 16).presented.is_some());
         host.dispatch_input(InputEvent::pointer(100, 460, PointerAction::Down))
             .unwrap();
@@ -184,7 +184,7 @@ mod desktop {
             Some(AbiNavRequest::parse("/scene3d.wasm", NavMode::Push).unwrap())
         );
         host.destroy_abi_app(sid, index).unwrap();
-        let scene = spawn(include_bytes!("fixtures/scene3d_v0.wasm"));
+        let scene = spawn(include_bytes!("../../../www/scene3d.wasm"));
         let frame = step(scene, 48);
         assert!(frame.gpu_submitted && frame.presented.is_none());
         host.destroy_abi_app(sid, scene).unwrap();
@@ -203,9 +203,9 @@ mod desktop {
             .unwrap();
         host.activate_tab(tab).unwrap();
         for (bytes, expected) in [
-            (&include_bytes!("fixtures/scene3d_v0.wasm")[..], true),
+            (&include_bytes!("../../../www/scene3d.wasm")[..], true),
             (&include_bytes!("fixtures/abi_gpu_attack.wasm")[..], false),
-            (&include_bytes!("fixtures/index_v0.wasm")[..], false),
+            (&include_bytes!("../../../www/index.wasm")[..], false),
         ] {
             let inst = host.spawn_abi_app(sid, bytes, 800, 540).unwrap();
             let frame = host
@@ -217,3 +217,7 @@ mod desktop {
         }
     }
 }
+
+#[cfg(all(feature = "abi", feature = "gpu"))]
+#[path = "fixtures/video_texture.rs"]
+mod video_texture;

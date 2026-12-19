@@ -201,3 +201,100 @@ fn malformed_gpu_commands() {
         Err(GpuError::QuotaExceeded)
     );
 }
+
+#[test]
+fn gpu_texture_types() {
+    use wasos_protocol::{GpuTextureCommand, GpuTextureDesc, GpuTextureFormat::*};
+    let limits = GpuLimits::default();
+    for (format, code, size) in [(Rgba8Unorm, 1, 32), (R8Unorm, 2, 8)] {
+        let desc = GpuTextureDesc {
+            width: 4,
+            height: 2,
+            format,
+        };
+        let create = GpuTextureCommand::Create(desc);
+        let bytes = create.encode();
+        assert_eq!(bytes, [1, 4, 0, 0, 0, 2, 0, 0, 0, code, 0, 0, 0]);
+        assert_eq!(GpuTextureCommand::decode(&bytes, &limits), Ok(create));
+        let session = limits.max_session_vram_bytes - size;
+        let total = limits.max_total_vram_bytes - size;
+        assert_eq!(desc.vram_bytes(&limits, session, total), Ok(size));
+        for (used, global) in [(session + 1, total), (session, total + 1), (0, usize::MAX)] {
+            assert_eq!(
+                desc.vram_bytes(&limits, used, global),
+                Err(GpuError::QuotaExceeded)
+            );
+        }
+    }
+    let plane = GpuTextureDesc {
+        width: wasos_protocol::GPU_MAX_TEXTURE_DIMENSION,
+        height: wasos_protocol::GPU_MAX_TEXTURE_DIMENSION,
+        format: R8Unorm,
+    };
+    assert_eq!(plane.vram_bytes(&limits, 0, 0), Ok(16 * 1024 * 1024));
+    let rgba = GpuTextureCommand::Create(GpuTextureDesc {
+        format: Rgba8Unorm,
+        ..plane
+    });
+    assert_eq!(
+        GpuTextureCommand::decode(&rgba.encode(), &limits),
+        Err(GpuError::QuotaExceeded)
+    );
+    let write = GpuTextureCommand::Write {
+        texture: GpuHandle(9),
+        bytes_per_row: 7680,
+        byte_len: 7680 * 1080,
+    };
+    assert_eq!(
+        GpuTextureCommand::decode(&write.encode(), &limits),
+        Ok(write)
+    );
+}
+
+#[test]
+fn malformed_gpu_texture_commands() {
+    use wasos_protocol::{GPU_MAX_TEXTURE_DIMENSION, GpuTextureCommand};
+    let limits = GpuLimits::default();
+    let decode = |bytes: &[u8]| GpuTextureCommand::decode(bytes, &limits);
+    for tag in [1, 2] {
+        let mut bytes = vec![tag, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        assert!(decode(&bytes).is_ok());
+        for len in 0..bytes.len() {
+            assert_eq!(decode(&bytes[..len]), Err(GpuError::MalformedCommandStream));
+        }
+        for offset in [1, 5, 9] {
+            bytes[offset] = 0;
+            assert!(decode(&bytes).is_err());
+            bytes[offset] = 1;
+        }
+        bytes.push(0);
+        assert_eq!(decode(&bytes), Err(GpuError::MalformedCommandStream));
+    }
+    let mut bytes = [1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+    for offset in [1, 5] {
+        for value in [GPU_MAX_TEXTURE_DIMENSION + 1, u32::MAX] {
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            assert_eq!(decode(&bytes), Err(GpuError::QuotaExceeded));
+        }
+        bytes[offset..offset + 4].copy_from_slice(&1u32.to_le_bytes());
+    }
+    for format in [3u32, 257, u32::MAX] {
+        bytes[9..].copy_from_slice(&format.to_le_bytes());
+        assert_eq!(decode(&bytes), Err(GpuError::MalformedCommandStream));
+    }
+    bytes[0] = 2;
+    assert_eq!(decode(&bytes), Err(GpuError::QuotaExceeded));
+    bytes[9..].copy_from_slice(&1u32.to_le_bytes());
+    bytes[5] = 2;
+    assert_eq!(decode(&bytes), Err(GpuError::InvalidArgument));
+    let small = GpuLimits {
+        max_cmd_bytes: 12,
+        ..limits
+    };
+    assert_eq!(
+        GpuTextureCommand::decode(&bytes, &small),
+        Err(GpuError::QuotaExceeded)
+    );
+    bytes[0] = 99;
+    assert_eq!(decode(&bytes), Err(GpuError::MalformedCommandStream));
+}

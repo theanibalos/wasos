@@ -51,8 +51,8 @@ mod browser_suite {
 
     pub fn run_navigate_cache() {
         let pki = TestPki::generate("apps.wasos.local");
-        let canvas_bytes = fixture("demo_v0");
-        let paddle_bytes = fixture("paddle_v0");
+        let canvas_bytes = include_bytes!("../../../www/canvas.wasm").to_vec();
+        let paddle_bytes = include_bytes!("../../../www/paddle.wasm").to_vec();
 
         let mut routes = BTreeMap::new();
         routes.insert(
@@ -171,7 +171,7 @@ mod browser_suite {
     pub fn run_attack() {
         let pki = TestPki::generate("apps.wasos.local");
         let untrusted_pki = TestPki::generate("apps.wasos.local");
-        let canvas_bytes = fixture("demo_v0");
+        let canvas_bytes = include_bytes!("../../../www/canvas.wasm").to_vec();
         let evil_bytes = fixture("import");
 
         let mut routes = BTreeMap::new();
@@ -194,7 +194,7 @@ mod browser_suite {
             &untrusted_pki,
             vec![TestHttpResponse::Ok {
                 content_type: "application/wasm".to_owned(),
-                body: fixture("paddle_v0"),
+                body: include_bytes!("../../../www/paddle.wasm").to_vec(),
             }],
         );
         let port = server.addr().port();
@@ -276,7 +276,11 @@ mod browser_suite {
         let dir = std::env::temp_dir().join(format!("wasos-blog-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("blog.wasm"), fixture("blog_v0")).unwrap();
+        std::fs::write(
+            dir.join("blog.wasm"),
+            include_bytes!("../../../www/blog.wasm").to_vec(),
+        )
+        .unwrap();
 
         let server = LocalDirTlsServer::start(dir.clone(), "wasos.local", &[], 0, false).unwrap();
         let port = server.addr().port();
@@ -336,7 +340,7 @@ mod browser_suite {
 
     pub fn run_blog_scroll_and_isolation() {
         let host = wasos_app::boot().unwrap();
-        let blog_bytes = fixture("blog_v0");
+        let blog_bytes = include_bytes!("../../../www/blog.wasm").to_vec();
 
         let tab = host
             .open_tab(VerifiedOrigin::https("wasos.local", None).unwrap())
@@ -385,9 +389,21 @@ mod browser_suite {
         let dir = std::env::temp_dir().join(format!("wasos-links-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("index.wasm"), fixture("index_v0")).unwrap();
-        std::fs::write(dir.join("blog.wasm"), fixture("blog_v0")).unwrap();
-        std::fs::write(dir.join("paddle.wasm"), fixture("paddle_v0")).unwrap();
+        std::fs::write(
+            dir.join("index.wasm"),
+            include_bytes!("../../../www/index.wasm").to_vec(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("blog.wasm"),
+            include_bytes!("../../../www/blog.wasm").to_vec(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("paddle.wasm"),
+            include_bytes!("../../../www/paddle.wasm").to_vec(),
+        )
+        .unwrap();
 
         let server =
             LocalDirTlsServer::start(dir.clone(), "wasos.local", &["apps.wasos.local"], 0, false)
