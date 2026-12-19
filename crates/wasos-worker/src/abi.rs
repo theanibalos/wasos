@@ -7,9 +7,10 @@ use wasmtime::{
 };
 use wasos_protocol::{
     ABI_EVENT_BYTES, ABI_MAX_NAV_BYTES, ABI_MODULE, ABI_RESOURCE_INFO_BYTES, AbiError, AbiEvent,
-    AbiEventKind, AbiFrameReport, AbiInstanceId, AbiLimits, AbiNavRequest, BlockError, ByteRange,
-    GpuBridge, GpuBufferUsage, GpuError, GpuHandle, GpuPipelineDesc, GpuVertexLayout, NavMode,
-    Provider, ReadPoll, ReadRequestId, ResourceBridge, ResourceId, SessionId,
+    AbiEventKind, AbiFrameReport, AbiInstanceId, AbiLimits, AbiNavRequest, AudioBridge, AudioError,
+    AudioFormat, AudioSampleFormat, AudioStreamId, BlockError, ByteRange, GpuBridge,
+    GpuBufferUsage, GpuError, GpuHandle, GpuPipelineDesc, GpuVertexLayout, NavMode, Provider,
+    ReadPoll, ReadRequestId, ResourceBridge, ResourceId, SessionId,
 };
 
 pub const ABI_PROVIDER_ID: u64 = 15;
@@ -84,6 +85,18 @@ impl ValidatedAbiModule {
                 "resource_read_cancel" => {
                     sig.params() == [ValType::I64] && sig.results() == [ValType::I32]
                 }
+                "audio_open" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "audio_write_pcm" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "audio_clock_ms" => {
+                    sig.params() == [ValType::I32] && sig.results() == [ValType::I64]
+                }
+                "audio_close" => sig.params() == [ValType::I32] && sig.results() == [ValType::I32],
                 _ => false,
             };
             if !valid_sig {
@@ -142,6 +155,8 @@ struct AbiHostState {
     owned_gpu_handles: Vec<GpuHandle>,
     resource_bridge: Option<*mut dyn ResourceBridge>,
     owned_read_requests: Vec<ReadRequestId>,
+    audio_bridge: Option<*mut dyn AudioBridge>,
+    owned_audio_streams: Vec<AudioStreamId>,
 }
 
 struct HostBridgeScope<'a> {
@@ -153,6 +168,20 @@ impl Drop for HostBridgeScope<'_> {
         let st = self.store.data_mut();
         st.gpu_bridge = None;
         st.resource_bridge = None;
+        st.audio_bridge = None;
+    }
+}
+
+fn map_audio_err_code(err: AudioError) -> i32 {
+    match err {
+        AudioError::InvalidHandle | AudioError::InvalidArgument | AudioError::InvalidLimits => -1,
+        AudioError::InvalidFormat | AudioError::MisalignedPcm => -3,
+        AudioError::QuotaExceeded => -4,
+        AudioError::WrongOwner => -5,
+        AudioError::Unavailable => -6,
+        AudioError::BufferFull => -7,
+        AudioError::StreamNotFound => -8,
+        AudioError::OutputFailed => -10,
     }
 }
 
@@ -205,6 +234,7 @@ impl AbiInstance {
         height: u32,
         gpu: Option<&mut dyn GpuBridge>,
         resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
     ) -> Result<Self, AbiError> {
         let _ = limits.validate_surface_bytes(width, height)?;
 
@@ -786,6 +816,151 @@ impl AbiInstance {
             )
             .map_err(|_| AbiError::ExecutionFailed)?;
 
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "audio_open",
+                |mut caller: Caller<'_, AbiHostState>,
+                 sample_rate_raw: i32,
+                 channels_raw: i32,
+                 sample_format_raw: i32,
+                 ring_buffer_raw: i32|
+                 -> i32 {
+                    let (Ok(sample_rate_hz), Ok(channels), Ok(fmt_u32), Ok(ring_buffer_bytes)) = (
+                        u32::try_from(sample_rate_raw),
+                        u8::try_from(channels_raw),
+                        u32::try_from(sample_format_raw),
+                        usize::try_from(ring_buffer_raw),
+                    ) else {
+                        return -1;
+                    };
+                    let Some(sample_format) = AudioSampleFormat::from_u32(fmt_u32) else {
+                        return -3;
+                    };
+                    let Ok(format) = AudioFormat::new(sample_rate_hz, channels, sample_format)
+                    else {
+                        return -3;
+                    };
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().audio_bridge else {
+                        return -6;
+                    };
+                    // SAFETY: `HostBridgeScope` mantiene válido `audio_bridge` durante la llamada al host.
+                    let res = unsafe {
+                        (&mut *bridge_ptr).open_stream(session, format, ring_buffer_bytes)
+                    };
+                    match res {
+                        Ok(stream) => {
+                            let Ok(ret) = i32::try_from(stream.0) else {
+                                // SAFETY: `HostBridgeScope` sigue vivo; cerramos el stream si no cabe en i32.
+                                let _ = unsafe { (&mut *bridge_ptr).close_stream(session, stream) };
+                                return -4;
+                            };
+                            caller.data_mut().owned_audio_streams.push(stream);
+                            ret
+                        }
+                        Err(err) => map_audio_err_code(err),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "audio_write_pcm",
+                |mut caller: Caller<'_, AbiHostState>,
+                 stream_raw: i32,
+                 ptr: i32,
+                 len_raw: i32|
+                 -> i32 {
+                    if stream_raw <= 0 {
+                        return -1;
+                    }
+                    let (Ok(start), Ok(len)) = (usize::try_from(ptr), usize::try_from(len_raw))
+                    else {
+                        return -2;
+                    };
+                    let Some(end) = start.checked_add(len) else {
+                        return -2;
+                    };
+                    let Some(mem) = guest_memory(&mut caller) else {
+                        return -2;
+                    };
+                    let pcm = {
+                        let data = mem.data(&caller);
+                        let Some(slice) = data.get(start..end) else {
+                            return -2;
+                        };
+                        slice.to_vec()
+                    };
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().audio_bridge else {
+                        return -6;
+                    };
+                    let stream = AudioStreamId(stream_raw as u32);
+                    // SAFETY: `HostBridgeScope` mantiene válido `audio_bridge` durante la llamada al host.
+                    let res = unsafe { (&mut *bridge_ptr).write_pcm(session, stream, &pcm) };
+                    match res {
+                        Ok(frames) => i32::try_from(frames).unwrap_or(i32::MAX),
+                        Err(err) => map_audio_err_code(err),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "audio_clock_ms",
+                |caller: Caller<'_, AbiHostState>, stream_raw: i32| -> i64 {
+                    if stream_raw <= 0 {
+                        return -1;
+                    }
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().audio_bridge else {
+                        return -6;
+                    };
+                    let stream = AudioStreamId(stream_raw as u32);
+                    // SAFETY: `HostBridgeScope` mantiene válido `audio_bridge` durante la llamada al host.
+                    let res = unsafe { (&mut *bridge_ptr).clock_ms(session, stream) };
+                    match res {
+                        Ok(ms) => ms.min(i64::MAX as u64) as i64,
+                        Err(err) => map_audio_err_code(err) as i64,
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "audio_close",
+                |mut caller: Caller<'_, AbiHostState>, stream_raw: i32| -> i32 {
+                    if stream_raw <= 0 {
+                        return -1;
+                    }
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().audio_bridge else {
+                        return -6;
+                    };
+                    let stream = AudioStreamId(stream_raw as u32);
+                    // SAFETY: `HostBridgeScope` mantiene válido `audio_bridge` durante la llamada al host.
+                    let res = unsafe { (&mut *bridge_ptr).close_stream(session, stream) };
+                    match res {
+                        Ok(()) => {
+                            caller
+                                .data_mut()
+                                .owned_audio_streams
+                                .retain(|&s| s != stream);
+                            0
+                        }
+                        Err(err) => map_audio_err_code(err),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
         let store_limits = StoreLimitsBuilder::new()
             .instances(1)
             .memories(1)
@@ -811,6 +986,8 @@ impl AbiInstance {
             owned_gpu_handles: Vec::new(),
             resource_bridge: None,
             owned_read_requests: Vec::new(),
+            audio_bridge: None,
+            owned_audio_streams: Vec::new(),
         };
         let mut store = Store::new(engine, state);
         store.limiter(|st| &mut st.store_limits);
@@ -842,6 +1019,12 @@ impl AbiInstance {
                     unsafe { std::mem::transmute(raw) };
                 store.data_mut().resource_bridge = Some(erased);
             }
+            if let Some(bridge) = audio {
+                let raw: *mut (dyn AudioBridge + '_) = bridge;
+                // SAFETY: `HostBridgeScope` borra `audio_bridge` en `Drop` antes de que finalice el préstamo `audio`.
+                let erased: *mut (dyn AudioBridge + 'static) = unsafe { std::mem::transmute(raw) };
+                store.data_mut().audio_bridge = Some(erased);
+            }
             let scope = HostBridgeScope { store: &mut store };
             let res = init_fn
                 .call(
@@ -865,6 +1048,13 @@ impl AbiInstance {
                     for r in reqs.into_iter().rev() {
                         // SAFETY: `bridge_ptr` sigue vivo mientras `scope` no se haya soltado.
                         let _ = unsafe { (&mut *bridge_ptr).cancel_read(owner, r) };
+                    }
+                }
+                if let Some(bridge_ptr) = scope.store.data().audio_bridge {
+                    let streams = std::mem::take(&mut scope.store.data_mut().owned_audio_streams);
+                    for s in streams.into_iter().rev() {
+                        // SAFETY: `bridge_ptr` sigue vivo mientras `scope` no se haya soltado.
+                        let _ = unsafe { (&mut *bridge_ptr).close_stream(owner, s) };
                     }
                 }
             }
@@ -895,6 +1085,7 @@ impl AbiInstance {
         events: Vec<AbiEvent>,
         gpu: Option<&mut dyn GpuBridge>,
         resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
     ) -> Result<AbiFrameReport, AbiError> {
         {
             let st = self.store.data_mut();
@@ -927,6 +1118,12 @@ impl AbiInstance {
                     unsafe { std::mem::transmute(raw) };
                 self.store.data_mut().resource_bridge = Some(erased);
             }
+            if let Some(bridge) = audio {
+                let raw: *mut (dyn AudioBridge + '_) = bridge;
+                // SAFETY: `HostBridgeScope` limpia `audio_bridge` en `Drop` antes de salir de este bloque.
+                let erased: *mut (dyn AudioBridge + 'static) = unsafe { std::mem::transmute(raw) };
+                self.store.data_mut().audio_bridge = Some(erased);
+            }
             let scope = HostBridgeScope {
                 store: &mut self.store,
             };
@@ -951,9 +1148,11 @@ impl AbiInstance {
         &mut self,
         gpu: Option<&mut dyn GpuBridge>,
         resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
     ) {
         let handles = std::mem::take(&mut self.store.data_mut().owned_gpu_handles);
         let reqs = std::mem::take(&mut self.store.data_mut().owned_read_requests);
+        let streams = std::mem::take(&mut self.store.data_mut().owned_audio_streams);
         let session = self.store.data().session;
         if let Some(bridge) = gpu {
             for h in handles.into_iter().rev() {
@@ -963,6 +1162,11 @@ impl AbiInstance {
         if let Some(bridge) = resources {
             for r in reqs.into_iter().rev() {
                 let _ = bridge.cancel_read(session, r);
+            }
+        }
+        if let Some(bridge) = audio {
+            for s in streams.into_iter().rev() {
+                let _ = bridge.close_stream(session, s);
             }
         }
     }
@@ -1085,6 +1289,20 @@ impl AbiManager {
         gpu: Option<&mut dyn GpuBridge>,
         resources: Option<&mut dyn ResourceBridge>,
     ) -> Result<AbiInstanceId, AbiError> {
+        self.spawn_with_all_bridges(owner, bytes, width, height, gpu, resources, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_all_bridges(
+        &mut self,
+        owner: SessionId,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+    ) -> Result<AbiInstanceId, AbiError> {
         if self.instances.len() >= self.limits.max_instances {
             return Err(AbiError::InstanceLimitExceeded);
         }
@@ -1109,6 +1327,7 @@ impl AbiManager {
             height,
             gpu,
             resources,
+            audio,
         )?;
         let id = AbiInstanceId(self.next_id);
         self.next_id = next_id;
@@ -1151,6 +1370,21 @@ impl AbiManager {
         gpu: Option<&mut dyn GpuBridge>,
         resources: Option<&mut dyn ResourceBridge>,
     ) -> Result<AbiFrameReport, AbiError> {
+        self.step_frame_with_all_bridges(caller, id, dt_ms, now_ms, events, gpu, resources, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_frame_with_all_bridges(
+        &mut self,
+        caller: SessionId,
+        id: AbiInstanceId,
+        dt_ms: u32,
+        now_ms: u64,
+        events: Vec<AbiEvent>,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+    ) -> Result<AbiFrameReport, AbiError> {
         let entry = self
             .instances
             .get_mut(&id.0)
@@ -1160,7 +1394,7 @@ impl AbiManager {
         }
         entry
             .instance
-            .step_frame(dt_ms, now_ms, events, gpu, resources)
+            .step_frame(dt_ms, now_ms, events, gpu, resources, audio)
     }
 
     pub fn destroy(&mut self, caller: SessionId, id: AbiInstanceId) -> Result<(), AbiError> {
@@ -1183,6 +1417,17 @@ impl AbiManager {
         gpu: Option<&mut dyn GpuBridge>,
         resources: Option<&mut dyn ResourceBridge>,
     ) -> Result<(), AbiError> {
+        self.destroy_with_all_bridges(caller, id, gpu, resources, None)
+    }
+
+    pub fn destroy_with_all_bridges(
+        &mut self,
+        caller: SessionId,
+        id: AbiInstanceId,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+    ) -> Result<(), AbiError> {
         let entry = self
             .instances
             .get(&id.0)
@@ -1191,7 +1436,9 @@ impl AbiManager {
             return Err(AbiError::WrongOwner);
         }
         if let Some(mut removed) = self.instances.remove(&id.0) {
-            removed.instance.destroy_bridge_resources(gpu, resources);
+            removed
+                .instance
+                .destroy_bridge_resources(gpu, resources, audio);
         }
         Ok(())
     }
@@ -1248,16 +1495,27 @@ mod tests {
         let module = ValidatedAbiModule::parse(&guest).unwrap();
         let limits = AbiLimits::default();
         let engine = AbiInstance::build_engine(&limits).unwrap();
-        let mut instance =
-            AbiInstance::instantiate(SessionId(1), &engine, &module, limits, 1, 1, None, None)
-                .unwrap();
+        let mut instance = AbiInstance::instantiate(
+            SessionId(1),
+            &engine,
+            &module,
+            limits,
+            1,
+            1,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let ev = AbiEvent {
             kind: AbiEventKind::KeyDown,
             a: 42,
             b: 0,
             c: 0,
         };
-        let report = instance.step_frame(16, 0x55, vec![ev], None, None).unwrap();
+        let report = instance
+            .step_frame(16, 0x55, vec![ev], None, None, None)
+            .unwrap();
         assert_eq!(report.events_consumed, 1);
         assert_eq!(report.logs, vec!["tick"]);
         assert_eq!(report.presented, Some((1, 1, vec![42, 0x55, 16, 255])));
@@ -1320,11 +1578,20 @@ mod tests {
                 (func (export "wasos_frame") (param i32) loop br 0 end))"#,
         );
         let inf_mod = ValidatedAbiModule::parse(&infinite).unwrap();
-        let mut inf_inst =
-            AbiInstance::instantiate(SessionId(1), &engine, &inf_mod, limits, 1, 1, None, None)
-                .unwrap();
+        let mut inf_inst = AbiInstance::instantiate(
+            SessionId(1),
+            &engine,
+            &inf_mod,
+            limits,
+            1,
+            1,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(
-            inf_inst.step_frame(16, 10, Vec::new(), None, None),
+            inf_inst.step_frame(16, 10, Vec::new(), None, None, None),
             Err(AbiError::OutOfFuel)
         );
 
@@ -1342,16 +1609,27 @@ mod tests {
             65536 - ABI_EVENT_BYTES + 1
         ));
         let oob_mod = ValidatedAbiModule::parse(&oob).unwrap();
-        let mut oob_inst =
-            AbiInstance::instantiate(SessionId(1), &engine, &oob_mod, limits, 1, 1, None, None)
-                .unwrap();
+        let mut oob_inst = AbiInstance::instantiate(
+            SessionId(1),
+            &engine,
+            &oob_mod,
+            limits,
+            1,
+            1,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let ev = AbiEvent {
             kind: AbiEventKind::KeyDown,
             a: 1,
             b: 0,
             c: 0,
         };
-        let report = oob_inst.step_frame(16, 10, vec![ev], None, None).unwrap();
+        let report = oob_inst
+            .step_frame(16, 10, vec![ev], None, None, None)
+            .unwrap();
         assert_eq!(report.presented, None);
         assert_eq!(report.events_consumed, 0);
         assert!(report.logs.is_empty());

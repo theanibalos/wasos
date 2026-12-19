@@ -1,8 +1,8 @@
 use super::Host;
 use super::blocks::HostResourceBridge;
 use wasos_protocol::{
-    AbiError, AbiEvent, AbiFrameReport, AbiInstanceId, BlockError, DuplicateProvider, GpuBridge,
-    Provider, ResourceBridge, SessionId, SurfaceError, SurfaceId,
+    AbiError, AbiEvent, AbiFrameReport, AbiInstanceId, AudioBridge, BlockError, DuplicateProvider,
+    GpuBridge, Provider, ResourceBridge, SessionId, SurfaceError, SurfaceId,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,6 +12,7 @@ pub struct AbiStats {
 
 #[allow(dead_code)]
 pub(crate) trait AbiBackend {
+    #[allow(clippy::too_many_arguments)]
     fn spawn(
         &mut self,
         owner: SessionId,
@@ -20,7 +21,9 @@ pub(crate) trait AbiBackend {
         height: u32,
         gpu: Option<&mut dyn GpuBridge>,
         resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
     ) -> Result<AbiInstanceId, AbiError>;
+    #[allow(clippy::too_many_arguments)]
     fn step_frame(
         &mut self,
         caller: SessionId,
@@ -30,6 +33,7 @@ pub(crate) trait AbiBackend {
         events: Vec<AbiEvent>,
         gpu: Option<&mut dyn GpuBridge>,
         resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
     ) -> Result<AbiFrameReport, AbiError>;
     fn destroy(
         &mut self,
@@ -37,6 +41,7 @@ pub(crate) trait AbiBackend {
         id: AbiInstanceId,
         gpu: Option<&mut dyn GpuBridge>,
         resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
     ) -> Result<(), AbiError>;
     fn active_instances(&self) -> usize;
     fn session_instances(&self, owner: SessionId) -> usize;
@@ -93,6 +98,8 @@ impl Host {
         let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
         let mut gpu = self.gpu.borrow_mut();
         let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
+        let mut audio = self.audio.borrow_mut();
+        let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
         let mut blocks = self.blocks.borrow_mut();
         if has_nav && let Some((_, blk)) = blocks.as_mut() {
             let mut res_bridge = HostResourceBridge {
@@ -106,9 +113,10 @@ impl Host {
                 height,
                 gpu_bridge,
                 Some(&mut res_bridge),
+                audio_bridge,
             )
         } else {
-            backend.spawn(owner, bytes, width, height, gpu_bridge, None)
+            backend.spawn(owner, bytes, width, height, gpu_bridge, None, audio_bridge)
         }
     }
 
@@ -126,6 +134,8 @@ impl Host {
         let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
         let mut gpu = self.gpu.borrow_mut();
         let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
+        let mut audio = self.audio.borrow_mut();
+        let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
         let mut blocks = self.blocks.borrow_mut();
         if has_nav && let Some((_, blk)) = blocks.as_mut() {
             let mut res_bridge = HostResourceBridge {
@@ -140,9 +150,19 @@ impl Host {
                 events,
                 gpu_bridge,
                 Some(&mut res_bridge),
+                audio_bridge,
             )
         } else {
-            backend.step_frame(caller, id, dt_ms, now_ms, events, gpu_bridge, None)
+            backend.step_frame(
+                caller,
+                id,
+                dt_ms,
+                now_ms,
+                events,
+                gpu_bridge,
+                None,
+                audio_bridge,
+            )
         }
     }
 
@@ -151,15 +171,17 @@ impl Host {
         let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
         let mut gpu = self.gpu.borrow_mut();
         let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
+        let mut audio = self.audio.borrow_mut();
+        let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
         let mut blocks = self.blocks.borrow_mut();
         if let Some((_, blk)) = blocks.as_mut() {
             let mut res_bridge = HostResourceBridge {
                 binding: Err(BlockError::Unavailable),
                 blocks: blk.as_mut(),
             };
-            backend.destroy(caller, id, gpu_bridge, Some(&mut res_bridge))
+            backend.destroy(caller, id, gpu_bridge, Some(&mut res_bridge), audio_bridge)
         } else {
-            backend.destroy(caller, id, gpu_bridge, None)
+            backend.destroy(caller, id, gpu_bridge, None, audio_bridge)
         }
     }
 
@@ -202,6 +224,8 @@ impl Host {
             let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
             let mut gpu = self.gpu.borrow_mut();
             let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
+            let mut audio = self.audio.borrow_mut();
+            let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
             let mut blocks = self.blocks.borrow_mut();
             if has_nav && let Some((_, blk)) = blocks.as_mut() {
                 let mut res_bridge = HostResourceBridge {
@@ -216,9 +240,19 @@ impl Host {
                     events,
                     gpu_bridge,
                     Some(&mut res_bridge),
+                    audio_bridge,
                 )?
             } else {
-                backend.step_frame(session, instance, dt_ms, now_ms, events, gpu_bridge, None)?
+                backend.step_frame(
+                    session,
+                    instance,
+                    dt_ms,
+                    now_ms,
+                    events,
+                    gpu_bridge,
+                    None,
+                    audio_bridge,
+                )?
             }
         };
 

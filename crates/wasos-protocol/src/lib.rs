@@ -1,6 +1,7 @@
 //! Contratos compartidos del microkernel WasOS organizados por dominio.
 
 pub mod abi;
+pub mod audio;
 pub mod blocks;
 pub mod cache;
 pub mod data;
@@ -17,6 +18,7 @@ pub mod surface;
 pub mod worker;
 
 pub use abi::*;
+pub use audio::*;
 pub use blocks::*;
 pub use cache::*;
 pub use data::*;

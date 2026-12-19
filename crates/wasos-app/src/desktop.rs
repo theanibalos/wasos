@@ -185,6 +185,7 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
     };
 
     let _ = host.add_https_system_roots();
+    let _ = host.enable_audio_system_output();
 
     let cfg = match DisplayConfig::new(800, 540, 56, 1) {
         Ok(c) => c,
@@ -492,6 +493,18 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
                     }
                 }
                 DisplayEvent::Input(input_ev) => {
+                    if host_dialog
+                        && let wasos_protocol::InputEvent::Text(ref t) = input_ev
+                        && t.eq_ignore_ascii_case("m")
+                    {
+                        let muted = host.toggle_audio_session_muted(tabs[active_idx].session);
+                        tabs[active_idx].alert = Some(if muted {
+                            "AUDIO MUTEADO (F2 -> M para activar)".to_owned()
+                        } else {
+                            "AUDIO ACTIVO".to_owned()
+                        });
+                        continue;
+                    }
                     tabs[active_idx].alert = None;
                     let _ = host.dispatch_input(input_ev);
                 }
@@ -533,6 +546,8 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
             };
 
             submitted = report.gpu_submitted;
+            let audio_frames = ((48_000u64 * dt as u64) / 1_000).clamp(1, 4_800) as usize;
+            let _ = host.audio_drain_all(audio_frames);
             if pending_confirm.is_none()
                 && let Some(req) = report.nav_request
             {
@@ -572,9 +587,18 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
         let chrome_tabs: Vec<_> = tabs
             .iter()
             .enumerate()
-            .map(|(idx, item)| ChromeTabBarItem {
-                label: format!("[{}] {}", idx + 1, item.label),
-                active: idx == active_idx,
+            .map(|(idx, item)| {
+                let muted =
+                    host.is_audio_session_muted(item.session) || host.is_audio_global_muted();
+                let label = if muted {
+                    format!("[{}] {} [MUTE]", idx + 1, item.label)
+                } else {
+                    format!("[{}] {}", idx + 1, item.label)
+                };
+                ChromeTabBarItem {
+                    label,
+                    active: idx == active_idx,
+                }
             })
             .collect();
         let bar = ChromeBarState {

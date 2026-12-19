@@ -1,4 +1,5 @@
 mod abi;
+mod audio;
 mod blocks;
 mod browser;
 mod cache;
@@ -21,6 +22,7 @@ use wasos_kernel::{Kernel, Port};
 use wasos_protocol::{Executor, Provider, SessionId, WorkerError};
 
 pub use abi::AbiStats;
+pub use audio::AudioStats;
 pub use blocks::{AsyncBlocksStats, BlocksStats};
 pub use cache::CacheStats;
 pub use data::DataPlaneStats;
@@ -37,6 +39,8 @@ pub use worker::Job;
 
 #[allow(unused_imports)]
 pub(crate) use abi::AbiBackend;
+#[allow(unused_imports)]
+pub(crate) use audio::AudioBackend;
 #[allow(unused_imports)]
 pub(crate) use blocks::BlocksBackend;
 #[allow(unused_imports)]
@@ -82,6 +86,7 @@ pub struct Host {
     abi: RefCell<Option<(u64, Box<dyn AbiBackend>)>>,
     display: RefCell<Option<(u64, Box<dyn DisplayBackend>)>>,
     gpu: RefCell<Option<(u64, Box<dyn GpuBackend>)>>,
+    audio: RefCell<Option<(u64, Box<dyn AudioBackend>)>>,
     sessions: RefCell<BTreeMap<u64, Active>>,
 }
 
@@ -155,6 +160,11 @@ impl Host {
         {
             backend.clear_all();
         }
+        if let Ok(mut audio) = self.audio.try_borrow_mut()
+            && let Some((_, backend)) = audio.as_mut()
+        {
+            backend.clear_all();
+        }
         if let Ok(mut gpu) = self.gpu.try_borrow_mut()
             && let Some((_, backend)) = gpu.as_mut()
         {
@@ -205,6 +215,9 @@ impl Host {
     pub(super) fn close(&self, mut active: Active) {
         let sid = active.port.id();
         if let Some((_, backend)) = self.abi.borrow_mut().as_mut() {
+            backend.close_session(sid);
+        }
+        if let Some((_, backend)) = self.audio.borrow_mut().as_mut() {
             backend.close_session(sid);
         }
         if let Some((_, backend)) = self.gpu.borrow_mut().as_mut() {

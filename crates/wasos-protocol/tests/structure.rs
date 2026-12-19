@@ -5,7 +5,7 @@ use std::path::Path;
 
 const EXPECTED_MODULES: &[&str] = &[
     "kernel", "worker", "shell", "data", "surface", "input", "fs", "net", "https", "nav", "cache",
-    "blocks", "abi", "display", "gpu",
+    "blocks", "abi", "audio", "display", "gpu",
 ];
 
 #[test]
@@ -83,6 +83,18 @@ fn protocol_domain_modules_reexport_api() {
         TypeId::of::<wasos_protocol::gpu::NativeWindowHandle>(),
         TypeId::of::<wasos_protocol::NativeWindowHandle>()
     );
+    assert_eq!(
+        TypeId::of::<wasos_protocol::audio::AudioLimits>(),
+        TypeId::of::<wasos_protocol::AudioLimits>()
+    );
+    assert_eq!(
+        TypeId::of::<wasos_protocol::audio::AudioFormat>(),
+        TypeId::of::<wasos_protocol::AudioFormat>()
+    );
+    assert_eq!(
+        TypeId::of::<wasos_protocol::audio::AudioStats>(),
+        TypeId::of::<wasos_protocol::AudioStats>()
+    );
 
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for module in EXPECTED_MODULES {
@@ -129,6 +141,7 @@ fn protocol_zero_dependencies_and_no_service_coupling() {
         "wasos_blocks",
         "wasos_display",
         "wasos_gpu",
+        "wasos_audio",
         "wasos_app",
     ];
 
@@ -149,7 +162,7 @@ fn protocol_zero_dependencies_and_no_service_coupling() {
         }
     }
     assert!(
-        rs_files >= 16,
-        "se esperaban al menos 16 archivos .rs en src/, encontrados {rs_files}"
+        rs_files >= 17,
+        "se esperaban al menos 17 archivos .rs en src/, encontrados {rs_files}"
     );
 }

@@ -44,6 +44,9 @@ mod display;
 #[cfg(feature = "gpu")]
 mod gpu;
 
+#[cfg(feature = "audio")]
+mod audio;
+
 #[cfg(all(
     feature = "display",
     feature = "shell",
@@ -93,6 +96,8 @@ pub fn boot() -> Result<Host, DuplicateProvider> {
     host.install_display()?;
     #[cfg(feature = "gpu")]
     host.install_gpu()?;
+    #[cfg(feature = "audio")]
+    host.install_audio()?;
     Ok(host)
 }
 

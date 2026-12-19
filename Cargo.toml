@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/wasos-protocol", "crates/wasos-kernel", "crates/wasos-app", "crates/wasos-worker", "crates/wasos-shell", "crates/wasos-data", "crates/wasos-surface", "crates/wasos-input", "crates/wasos-fs", "crates/wasos-net", "crates/wasos-https", "crates/wasos-nav", "crates/wasos-cache", "crates/wasos-blocks", "crates/wasos-display", "crates/wasos-gpu", "fixtures/*"]
+members = ["crates/wasos-protocol", "crates/wasos-kernel", "crates/wasos-app", "crates/wasos-worker", "crates/wasos-shell", "crates/wasos-data", "crates/wasos-surface", "crates/wasos-input", "crates/wasos-fs", "crates/wasos-net", "crates/wasos-https", "crates/wasos-nav", "crates/wasos-cache", "crates/wasos-blocks", "crates/wasos-display", "crates/wasos-gpu", "crates/wasos-audio", "fixtures/*"]
 resolver = "3"
 
 [workspace.package]

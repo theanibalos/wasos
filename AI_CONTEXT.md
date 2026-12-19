@@ -32,6 +32,7 @@
 | `15` | `wasos-worker` | `AbiManager` | `abi` | `crates/wasos-protocol/src/abi.rs` | `crates/wasos-app/src/wiring/abi.rs` | `crates/wasos-app/src/host/abi.rs` | `libc`, `wasmparser`, `wasmtime` |
 | `16` | `wasos-display` | `DisplayProvider` | `display` | `crates/wasos-protocol/src/display.rs` | `crates/wasos-app/src/wiring/display.rs` | `crates/wasos-app/src/host/display.rs` | — |
 | `17` | `wasos-gpu` | `GpuService` | `gpu` | `crates/wasos-protocol/src/gpu.rs` | `crates/wasos-app/src/wiring/gpu.rs` | `crates/wasos-app/src/host/gpu.rs` | `wgpu` |
+| `18` | `wasos-audio` | `AudioService` | `audio` | `crates/wasos-protocol/src/audio.rs` | `crates/wasos-app/src/wiring/audio.rs` | `crates/wasos-app/src/host/audio.rs` | `cpal` |
 
 ## Núcleo (`wasos-kernel`)
 
@@ -41,6 +42,7 @@
 ## Contratos por dominio (`crates/wasos-protocol/src/`)
 
 - `abi.rs` (335 líneas): `AbiInstanceId`, `AbiEventKind`, `AbiEvent`, `AbiError`, `AbiNavRequest`, `NavDecision`, `AbiLimits`, `AbiFrameReport` (+2)
+- `audio.rs` (283 líneas): `AudioStreamId`, `AudioSampleFormat`, `AudioFormat`, `AudioLimits`, `AudioError`, `AudioStats`, `AudioBridge`
 - `blocks.rs` (407 líneas): `BlockError`, `Blake3Hash`, `ResourceId`, `ReadRequestId`, `ReadPoll`, `AsyncBlockLimits`, `BlockDiskCacheLimits`, `BlockDiskCacheStats` (+10)
 - `cache.rs` (144 líneas): `ContentHash`, `StagingId`, `CacheError`, `CacheLimits`
 - `data.rs` (106 líneas): `BufferHandle`, `LeaseId`, `BufferRights`, `BufferError`, `BufferRange`, `DataPlaneLimits`
@@ -59,12 +61,13 @@
 ## Ensamblaje y fachada `Host` (`crates/wasos-app/src/`)
 
 - `crates/wasos-app/src/lib.rs` (16 líneas): fachada pública y re-exportaciones.
-- `crates/wasos-app/src/wiring/`: `abi.rs` (82), `blocks.rs` (291), `cache.rs` (117), `data.rs` (123), `display.rs` (25), `fs.rs` (84), `gpu.rs` (160), `https.rs` (75), `input.rs` (82), `mod.rs` (183), `nav.rs` (97), `net.rs` (73), `shell.rs` (79), `surface.rs` (133), `worker.rs` (39)
-- `crates/wasos-app/src/desktop.rs` (693 líneas)
+- `crates/wasos-app/src/wiring/`: `abi.rs` (86), `audio.rs` (135), `blocks.rs` (291), `cache.rs` (117), `data.rs` (123), `display.rs` (25), `fs.rs` (84), `gpu.rs` (160), `https.rs` (75), `input.rs` (82), `mod.rs` (188), `nav.rs` (97), `net.rs` (73), `shell.rs` (79), `surface.rs` (133), `worker.rs` (39)
+- `crates/wasos-app/src/desktop.rs` (717 líneas)
 - `crates/wasos-app/src/serve.rs` (33 líneas)
 - `crates/wasos-app/src/main.rs` (67 líneas)
 - `crates/wasos-app/src/host/`:
-  - `abi.rs` (259 líneas): trait `AbiBackend`; pub fn `abi_stats`, `abi_session_instances`, `spawn_abi_app`, `step_abi_app`, `destroy_abi_app`, `step_interactive_session` (+2)
+  - `abi.rs` (293 líneas): trait `AbiBackend`; pub fn `abi_stats`, `abi_session_instances`, `spawn_abi_app`, `step_abi_app`, `destroy_abi_app`, `step_interactive_session` (+2)
+  - `audio.rs` (126 líneas): trait `AudioBackend`; pub fn `has_audio_backend`, `audio_stats`, `audio_drain_stream`, `audio_drain_all`, `set_audio_session_muted`, `toggle_audio_session_muted` (+6)
   - `blocks.rs` (559 líneas): trait `BlocksBackend`; pub fn `blocks_stats`, `blocks_session_bytes`, `read_block`, `set_blocks_async_limits`, `set_blocks_compression_limits`, `blocks_compression_limits` (+25)
   - `browser.rs` (166 líneas): pub fn `navigate_and_load_wasm`, `load_wasm_without_nav`, `evaluate_nav_request`
   - `cache.rs` (176 líneas): trait `CacheBackend`; pub fn `cache_stats`, `cache_begin_stage`, `cache_write_stage`, `cache_commit_stage`, `cache_put_verified`, `cache_get` (+4)
@@ -74,7 +77,7 @@
   - `gpu.rs` (155 líneas): trait `GpuBackend`; pub fn `has_gpu_backend`, `gpu_stats`, `attach_gpu_window`, `detach_gpu_window`, `render_gpu_offscreen`, `present_gpu_3d` (+2)
   - `https.rs` (95 líneas): trait `HttpsBackend`; pub fn `https_stats`, `add_https_trusted_ca`, `add_https_system_roots`, `https_download`, `remove_https`
   - `input.rs` (144 líneas): trait `InputBackend`; pub fn `input_stats`, `input_queued_for`, `focus_session`, `clear_input_focus`, `enter_host_dialog`, `leave_host_dialog` (+5)
-  - `mod.rs` (272 líneas): pub fn `provider_ids`, `active_sessions`, `open_session`, `shutdown`, `id`, `take_result`
+  - `mod.rs` (285 líneas): pub fn `provider_ids`, `active_sessions`, `open_session`, `shutdown`, `id`, `take_result`
   - `nav.rs` (190 líneas): trait `NavBackend`; pub fn `nav_stats`, `host_navigate`, `app_route`, `nav_reload`, `nav_back`, `nav_forward` (+4)
   - `net.rs` (111 líneas): trait `NetBackend`; pub fn `net_stats`, `net_grant_count`, `allow_net_destination`, `revoke_net_destination`, `net_fetch`, `remove_net`
   - `shell.rs` (193 líneas): trait `ShellBackend`; pub fn `open_tab`, `open_tab_job`, `take_tab_result`, `activate_tab`, `close_tab`, `active_tab_id` (+5)
@@ -100,12 +103,17 @@
   - `resource_read_start` `(i64, i64, i32) -> i64`
   - `resource_read_poll` `(i64, i32, i32) -> i32`
   - `resource_read_cancel` `(i64) -> i32`
+  - `audio_open` `(i32, i32, i32, i32) -> i32`
+  - `audio_write_pcm` `(i32, i32, i32) -> i32`
+  - `audio_clock_ms` `(i32) -> i64`
+  - `audio_close` `(i32) -> i32`
 
 ## Dependencias externas confinadas
 
 | Crate | Sección | Dependencia | Especificación |
 | --- | --- | --- | --- |
 | `wasos-app` | `dev-dependencies` | `serde_json` | `1` |
+| `wasos-audio` | `dependencies` | `cpal` | `0.18` |
 | `wasos-blocks` | `dependencies` | `bao` | `0.13.1` |
 | `wasos-gpu` | `dependencies` | `wgpu` | `31 (std,vulkan,wgsl)` |
 | `wasos-https` | `dependencies` | `rustls` | `0.23 (ring,std,tls12)` |

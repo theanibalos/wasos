@@ -1340,3 +1340,68 @@ fn remove_gpu() {
         assert!(output.contains(&format!("test {case} ... ok")), "{output}");
     }
 }
+
+#[test]
+fn remove_audio() {
+    #[cfg(feature = "audio")]
+    {
+        use wasos_protocol::AudioError;
+
+        let host = wasos_app::boot().unwrap();
+        assert!(host.provider_ids().contains(&18));
+        assert!(host.remove_audio());
+        assert!(!host.remove_audio());
+        assert!(!host.provider_ids().contains(&18));
+        assert_eq!(host.audio_stats(), Err(AudioError::Unavailable));
+
+        host.install_audio().unwrap();
+        assert!(host.provider_ids().contains(&18));
+        assert_eq!(host.audio_stats(), Ok(wasos_app::AudioStats::default()));
+    }
+
+    let copy = workspace_copy("audio", "build");
+    let root = &copy.0;
+    fs::remove_dir_all(root.join("crates/wasos-audio")).unwrap();
+    let broken = cargo(root, &["generate-lockfile"]);
+    assert!(!broken.status.success());
+    assert!(String::from_utf8_lossy(&broken.stderr).contains("wasos-audio"));
+
+    let manifest = root.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(manifest, text.replace(r#""crates/wasos-audio", "#, "")).unwrap();
+    let app = root.join("crates/wasos-app");
+    let manifest = app.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    let kept: Vec<_> = text
+        .lines()
+        .filter(|line| !line.starts_with("wasos-audio =") && !line.starts_with("audio ="))
+        .collect();
+    fs::write(manifest, kept.join("\n") + "\n").unwrap();
+
+    fs::remove_file(app.join("src/wiring/audio.rs")).unwrap();
+    checked(cargo(root, &["generate-lockfile"]));
+    assert_missing_registration_fails(root, "audio");
+    strip_registrations(
+        &app.join("src/wiring/mod.rs"),
+        &["mod audio;", "host.install_audio()?;"],
+    );
+    let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
+    assert!(!lock.contains("wasos-audio") && !lock.contains("cpal"));
+    checked(cargo(
+        root,
+        &["build", "--locked", "--workspace", "--all-features"],
+    ));
+
+    for (package, suite, case) in [
+        ("wasos-app", "bootstrap", "feature_matrix"),
+        ("wasos-app", "bootstrap", "worker_unavailable"),
+        ("wasos-kernel", "providers", "duplicate_provider"),
+        ("wasos-app", "audio", "audio_feature"),
+    ] {
+        let output = checked(cargo(
+            root,
+            &["test", "--locked", "-p", package, "--test", suite, case],
+        ));
+        assert!(output.contains(&format!("test {case} ... ok")), "{output}");
+    }
+}

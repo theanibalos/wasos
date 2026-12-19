@@ -35,9 +35,10 @@ impl crate::AbiBackend for AbiAdapter {
         height: u32,
         gpu: Option<&mut dyn wasos_protocol::GpuBridge>,
         resources: Option<&mut dyn wasos_protocol::ResourceBridge>,
+        audio: Option<&mut dyn wasos_protocol::AudioBridge>,
     ) -> Result<wasos_protocol::AbiInstanceId, wasos_protocol::AbiError> {
         self.inner
-            .spawn_with_bridges(owner, bytes, width, height, gpu, resources)
+            .spawn_with_all_bridges(owner, bytes, width, height, gpu, resources, audio)
     }
 
     fn step_frame(
@@ -49,9 +50,10 @@ impl crate::AbiBackend for AbiAdapter {
         events: Vec<wasos_protocol::AbiEvent>,
         gpu: Option<&mut dyn wasos_protocol::GpuBridge>,
         resources: Option<&mut dyn wasos_protocol::ResourceBridge>,
+        audio: Option<&mut dyn wasos_protocol::AudioBridge>,
     ) -> Result<wasos_protocol::AbiFrameReport, wasos_protocol::AbiError> {
         self.inner
-            .step_frame_with_bridges(caller, id, dt_ms, now_ms, events, gpu, resources)
+            .step_frame_with_all_bridges(caller, id, dt_ms, now_ms, events, gpu, resources, audio)
     }
 
     fn destroy(
@@ -60,8 +62,10 @@ impl crate::AbiBackend for AbiAdapter {
         id: wasos_protocol::AbiInstanceId,
         gpu: Option<&mut dyn wasos_protocol::GpuBridge>,
         resources: Option<&mut dyn wasos_protocol::ResourceBridge>,
+        audio: Option<&mut dyn wasos_protocol::AudioBridge>,
     ) -> Result<(), wasos_protocol::AbiError> {
-        self.inner.destroy_with_bridges(caller, id, gpu, resources)
+        self.inner
+            .destroy_with_all_bridges(caller, id, gpu, resources, audio)
     }
 
     fn active_instances(&self) -> usize {
