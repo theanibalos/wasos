@@ -1,7 +1,7 @@
 use super::Host;
 use wasos_protocol::{
-    AppRoute, BlockError, DuplicateProvider, HistoryEntry, NavError, NavGeneration, NavMode,
-    Provider, SessionId, VerifiedOrigin,
+    AppRoute, BlockError, DuplicateProvider, HistoryEntry, ManifestError, NavError, NavGeneration,
+    NavMode, Provider, ResourceManifest, SessionId, VerifiedOrigin,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +40,22 @@ pub(crate) trait NavBackend {
 }
 
 impl Host {
+    pub fn bind_manifest(
+        &self,
+        session: SessionId,
+        generation: NavGeneration,
+        bytes: Option<&[u8]>,
+    ) -> Result<Option<ResourceManifest>, ManifestError> {
+        let Some(bytes) = bytes else { return Ok(None) };
+        let (origin, current) = self
+            .current_nav_binding(session)
+            .map_err(|_| ManifestError::StaleNavigation)?;
+        if generation != current {
+            return Err(ManifestError::StaleNavigation);
+        }
+        ResourceManifest::parse(bytes, origin, current).map(Some)
+    }
+
     #[allow(dead_code)]
     pub(crate) fn install_nav_backend(
         &self,

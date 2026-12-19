@@ -52,6 +52,7 @@
 - `https.rs` (52 líneas): `HttpsError`, `HttpsLimits`, `DownloadResult`
 - `input.rs` (147 líneas): `KeyAction`, `PointerAction`, `InputEvent`, `FocusTarget`, `InputError`, `InputLimits`
 - `kernel.rs` (86 líneas): `FrameError`, `Frame`, `SessionId`, `Scope`, `Token`, `SendError`, `RequestId`, `Provider` (+1)
+- `manifest.rs` (171 líneas): `ManifestError`, `ManifestResource`, `ResourceManifest`
 - `nav.rs` (149 líneas): `NavMode`, `NavGeneration`, `NavError`, `AppRoute`, `HistoryEntry`, `NavLimits`
 - `net.rs` (305 líneas): `NetError`, `NetUrl`, `NetMethod`, `RequestKind`, `NetRequest`, `NetResponse`, `NetLimits`, `DnsResolver` (+1)
 - `shell.rs` (177 líneas): `TabId`, `ShellError`, `Rect`, `VerifiedOrigin`
@@ -78,7 +79,7 @@
   - `https.rs` (95 líneas): trait `HttpsBackend`; pub fn `https_stats`, `add_https_trusted_ca`, `add_https_system_roots`, `https_download`, `remove_https`
   - `input.rs` (144 líneas): trait `InputBackend`; pub fn `input_stats`, `input_queued_for`, `focus_session`, `clear_input_focus`, `enter_host_dialog`, `leave_host_dialog` (+5)
   - `mod.rs` (285 líneas): pub fn `provider_ids`, `active_sessions`, `open_session`, `shutdown`, `id`, `take_result`
-  - `nav.rs` (190 líneas): trait `NavBackend`; pub fn `nav_stats`, `host_navigate`, `app_route`, `nav_reload`, `nav_back`, `nav_forward` (+4)
+  - `nav.rs` (206 líneas): trait `NavBackend`; pub fn `bind_manifest`, `nav_stats`, `host_navigate`, `app_route`, `nav_reload`, `nav_back` (+5)
   - `net.rs` (111 líneas): trait `NetBackend`; pub fn `net_stats`, `net_grant_count`, `allow_net_destination`, `revoke_net_destination`, `net_fetch`, `remove_net`
   - `shell.rs` (193 líneas): trait `ShellBackend`; pub fn `open_tab`, `open_tab_job`, `take_tab_result`, `activate_tab`, `close_tab`, `active_tab_id` (+5)
   - `surface.rs` (217 líneas): trait `SurfaceBackend`; pub fn `surface_stats`, `create_surface`, `create_tab_surface`, `surface_initialized`, `surface_frame_seq`, `present_surface` (+7)
