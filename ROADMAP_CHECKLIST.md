@@ -2,7 +2,7 @@
 
 **Fase 0 (`K01`–`K13`) y M01–M20 (`W01`–`X05`) completados** · Histórico completo de los 118 IDs cerrados en [ROADMAP_DONE.md](ROADMAP_DONE.md).
 
-**Siguiente ID habilitado** · **`AV01`** (M23, manifiesto de recursos verificados).
+**Siguiente ID habilitado** · **`AV02`** (M23, auto-montaje de recursos verificados).
 
 ## BUILD02 · Paralelismo del compilador remoto
 
@@ -80,7 +80,7 @@ Ejecutar además cada caso por nombre con `cargo test --locked -p PAQUETE NOMBRE
 
 **Alcance** · P, A, `www/player.wasm`, `AI_CONTEXT.md` y sus pruebas por fila. K y `OPEN_QUESTIONS.md` intactos. Puerta acumulativa y evidencia en `docs/evidence/AVnn.md` por cambio.
 
-- [ ] **AV01 · P, A · en curso** Definir y parsear el formato de manifiesto verificable opcional en `crates/wasos-protocol/src/manifest.rs` (metadatos sin permisos ni secretos + lista `(nombre, url, root_blake3, size, index_url)`). Válida `manifest_parse_and_bind`. Adversarial `malformed_manifest_and_origin_spoof` rechaza manifiestos truncados, exceso de entradas, URLs prohibidas e intentos de suplantar origen. [Checklist de relevo](docs/evidence/AV01.md).
+- [x] **AV01 · P, A** Definir y parsear el formato de manifiesto verificable opcional en `crates/wasos-protocol/src/manifest.rs` (metadatos sin permisos ni secretos + lista `(nombre, url, root_blake3, size, index_url)`). Válida `manifest_parse_and_bind`. Adversarial `malformed_manifest_and_origin_spoof` rechaza manifiestos truncados, exceso de entradas, URLs prohibidas e intentos de suplantar origen. [Evidencia](docs/evidence/AV01.md).
 - [ ] **AV02 · A** Integrar auto-montaje de recursos verificados en `Host` y `desktop.rs` al navegar/cargar una app, invalidando al cambiar `NavGeneration` o cerrar pestaña (apps sin manifiesto siguen funcionando). Válida `host_manifest_progressive_mount`. Adversarial `host_manifest_tamper_and_stale_gen` rechaza índice/raíz alterados y uso tras navegación. Retirada `remove_blocks`, `remove_https`, `remove_nav`.
 - [ ] **AV03 · A, www** Compilar reproductor A/V `#![no_std]` (`www/player.wasm`) con streaming progresivo verificado (`WASBAO02`), video por textura GPU y audio sincronizado por reloj de `wasos-audio`, con pausa/cierre limpio bajo carga. Válida `progressive_av_sync_playback`. Adversarial `progressive_av_tamper_and_shutdown_attack`. Retirada `remove_audio`, `remove_gpu`, `remove_blocks`.
 
