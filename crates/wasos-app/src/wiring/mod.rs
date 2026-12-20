@@ -50,6 +50,9 @@ mod audio;
 #[cfg(feature = "storage")]
 mod storage;
 
+#[cfg(feature = "media")]
+mod media;
+
 #[cfg(all(
     feature = "display",
     feature = "shell",
@@ -103,6 +106,8 @@ pub fn boot() -> Result<Host, DuplicateProvider> {
     host.install_audio()?;
     #[cfg(feature = "storage")]
     host.install_storage()?;
+    #[cfg(feature = "media")]
+    host.install_media()?;
     Ok(host)
 }
 
@@ -165,6 +170,13 @@ pub fn run_abi_child() -> std::process::ExitCode {
 }
 
 pub fn run_desktop(path: Option<&std::path::Path>) -> std::process::ExitCode {
+    run_desktop_with_fixture(path, None)
+}
+
+pub fn run_desktop_with_fixture(
+    path: Option<&std::path::Path>,
+    fixture_path: Option<&std::path::Path>,
+) -> std::process::ExitCode {
     #[cfg(all(
         feature = "display",
         feature = "shell",
@@ -175,11 +187,11 @@ pub fn run_desktop(path: Option<&std::path::Path>) -> std::process::ExitCode {
         feature = "nav",
         feature = "cache"
     ))]
-    return desktop::run_desktop_window(path);
+    return desktop::run_desktop_window(path, fixture_path);
 
     #[allow(unreachable_code)]
     {
-        let _ = path;
+        let _ = (path, fixture_path);
         eprintln!(
             "wasos-app: compila con --all-features (o shell,surface,input,abi,https,nav,cache,display) para usar --desktop"
         );

@@ -42,6 +42,7 @@ ssh "${opts[@]}" "$remote" "cd ~/wasos/src && mountpoint -q /mnt/wasos-tmp &&
     TMPDIR=/mnt/wasos-tmp CARGO_TARGET_DIR=\$HOME/wasos/target CARGO_BUILD_JOBS=$jobs RUST_TEST_THREADS=$threads ./scripts/build-workflow.sh $args"
 if [[ $mode == build ]]; then
     rsync -a -e "$transport" "$remote:wasos/src/target/wasos-desktop" target/wasos-desktop
+    rsync -a -e "$transport" "$remote:wasos/target/wasos-media-helper" target/wasos-media-helper
     echo "Ejecuta ./dev run"
 elif [[ $mode == wasm ]]; then
     rsync -a --checksum -e "$transport" --include='*.wasm' --exclude='*' "$remote:wasos/src/www/" www/

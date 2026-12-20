@@ -1244,7 +1244,7 @@ fn remove_display() {
             "mod display;",
             "mod desktop;",
             "host.install_display()?;",
-            "return desktop::run_desktop_window(path);",
+            "return desktop::run_desktop_window(path, fixture_path);",
         ],
     );
     let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
@@ -1462,6 +1462,71 @@ fn remove_storage() {
         ("wasos-app", "bootstrap", "worker_unavailable"),
         ("wasos-kernel", "providers", "duplicate_provider"),
         ("wasos-app", "storage", "storage_feature"),
+    ] {
+        let output = checked(cargo(
+            root,
+            &["test", "--locked", "-p", package, "--test", suite, case],
+        ));
+        assert!(output.contains(&format!("test {case} ... ok")), "{output}");
+    }
+}
+
+#[test]
+fn remove_media() {
+    #[cfg(feature = "media")]
+    {
+        use wasos_protocol::MediaError;
+
+        let host = wasos_app::boot().unwrap();
+        assert!(host.provider_ids().contains(&21));
+        assert!(host.remove_media());
+        assert!(!host.remove_media());
+        assert!(!host.provider_ids().contains(&21));
+        assert_eq!(host.media_stats(), Err(MediaError::Unavailable));
+
+        host.install_media().unwrap();
+        assert!(host.provider_ids().contains(&21));
+        assert_eq!(host.media_stats(), Ok(wasos_app::MediaStats::default()));
+    }
+
+    let copy = workspace_copy("media", "build");
+    let root = &copy.0;
+    fs::remove_dir_all(root.join("crates/wasos-media")).unwrap();
+    let broken = cargo(root, &["generate-lockfile"]);
+    assert!(!broken.status.success());
+    assert!(String::from_utf8_lossy(&broken.stderr).contains("wasos-media"));
+
+    let manifest = root.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(manifest, text.replace(r#""crates/wasos-media", "#, "")).unwrap();
+    let app = root.join("crates/wasos-app");
+    let manifest = app.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    let kept: Vec<_> = text
+        .lines()
+        .filter(|line| !line.starts_with("wasos-media =") && !line.starts_with("media ="))
+        .collect();
+    fs::write(manifest, kept.join("\n") + "\n").unwrap();
+
+    fs::remove_file(app.join("src/wiring/media.rs")).unwrap();
+    checked(cargo(root, &["generate-lockfile"]));
+    assert_missing_registration_fails(root, "media");
+    strip_registrations(
+        &app.join("src/wiring/mod.rs"),
+        &["mod media;", "host.install_media()?;"],
+    );
+    let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
+    assert!(!lock.contains("wasos-media"));
+    checked(cargo(
+        root,
+        &["build", "--locked", "--workspace", "--all-features"],
+    ));
+
+    for (package, suite, case) in [
+        ("wasos-app", "bootstrap", "feature_matrix"),
+        ("wasos-app", "bootstrap", "worker_unavailable"),
+        ("wasos-kernel", "providers", "duplicate_provider"),
+        ("wasos-app", "media", "media_feature"),
     ] {
         let output = checked(cargo(
             root,

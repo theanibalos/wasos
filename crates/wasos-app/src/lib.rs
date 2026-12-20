@@ -2,16 +2,21 @@ mod host;
 mod wiring;
 
 pub use host::{
-    AbiStats, AsyncBlocksStats, AudioStats, BlocksStats, CacheStats, ChromeSnapshot,
-    DataPlaneStats, DisplayStats, FsStats, GpuStats, Host, HttpsStats, InputStats, Job, NavStats,
-    NetStats, Session, StorageStats, SurfaceStats,
+    AbiStats, AsyncBlocksStats, AudioFramePoll, AudioQueueStats, AudioStats, AudioStreamInfo,
+    BlocksStats, CacheStats, ChromeSnapshot, DataPlaneStats, DecodedAudioFrame, DecodedVideoFrame,
+    DisplayStats, FsStats, GpuStats, Host, HttpsStats, InputStats, Job, LoadedLocalApp,
+    MediaPlaybackSnapshot, MediaPlaybackStats, MediaStats, Mp4ProbeResult, NavStats, NetStats,
+    Session, StorageStats, SurfaceStats, VideoFramePoll, VideoStreamInfo,
 };
 
 #[allow(unused_imports)]
 pub(crate) use host::{
     AbiBackend, AudioBackend, BlocksBackend, CacheBackend, DataBackend, DisplayBackend, FsBackend,
-    GpuBackend, HttpsBackend, InputBackend, NavBackend, NetBackend, ShellBackend, StorageBackend,
-    SurfaceBackend,
+    GpuBackend, HttpsBackend, InputBackend, MediaBackend, NavBackend, NetBackend, ShellBackend,
+    StorageBackend, SurfaceBackend,
 };
 
-pub use wiring::{boot, boot_with_worker, run_abi_child, run_child, run_desktop, run_serve};
+pub use wiring::{
+    boot, boot_with_worker, run_abi_child, run_child, run_desktop, run_desktop_with_fixture,
+    run_serve,
+};

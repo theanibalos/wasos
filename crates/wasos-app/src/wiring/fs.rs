@@ -45,6 +45,16 @@ impl crate::FsBackend for FsAdapter {
         self.inner.read(caller, handle)
     }
 
+    fn read_range(
+        &self,
+        caller: wasos_protocol::SessionId,
+        handle: wasos_protocol::FileHandle,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, wasos_protocol::FileError> {
+        self.inner.read_range(caller, handle, offset, len)
+    }
+
     fn write(
         &mut self,
         caller: wasos_protocol::SessionId,

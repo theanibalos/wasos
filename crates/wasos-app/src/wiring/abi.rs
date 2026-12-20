@@ -77,6 +77,7 @@ impl crate::AbiBackend for ProcessAbiAdapter {
         _ws: Option<&mut dyn wasos_protocol::WsBridge>,
         _fs: Option<&mut dyn wasos_protocol::FsBridge>,
         _clipboard: Option<&mut dyn wasos_protocol::ClipboardBridge>,
+        _media: Option<&mut dyn wasos_protocol::MediaAbiBridge>,
     ) -> Result<wasos_protocol::AbiInstanceId, wasos_protocol::AbiError> {
         self.inner.spawn(owner, bytes, width, height)
     }
@@ -95,6 +96,7 @@ impl crate::AbiBackend for ProcessAbiAdapter {
         _ws: Option<&mut dyn wasos_protocol::WsBridge>,
         _fs: Option<&mut dyn wasos_protocol::FsBridge>,
         _clipboard: Option<&mut dyn wasos_protocol::ClipboardBridge>,
+        _media: Option<&mut dyn wasos_protocol::MediaAbiBridge>,
     ) -> Result<wasos_protocol::AbiFrameReport, wasos_protocol::AbiError> {
         self.inner.step_frame(caller, id, dt_ms, now_ms, events)
     }
@@ -109,6 +111,7 @@ impl crate::AbiBackend for ProcessAbiAdapter {
         _fetch: Option<&mut dyn wasos_protocol::FetchBridge>,
         _ws: Option<&mut dyn wasos_protocol::WsBridge>,
         _fs: Option<&mut dyn wasos_protocol::FsBridge>,
+        _media: Option<&mut dyn wasos_protocol::MediaAbiBridge>,
     ) -> Result<(), wasos_protocol::AbiError> {
         self.inner.destroy(caller, id)
     }
@@ -156,9 +159,10 @@ impl crate::AbiBackend for AbiAdapter {
         ws: Option<&mut dyn wasos_protocol::WsBridge>,
         fs: Option<&mut dyn wasos_protocol::FsBridge>,
         clipboard: Option<&mut dyn wasos_protocol::ClipboardBridge>,
+        media: Option<&mut dyn wasos_protocol::MediaAbiBridge>,
     ) -> Result<wasos_protocol::AbiInstanceId, wasos_protocol::AbiError> {
-        self.inner.spawn_with_clipboard_bridge(
-            owner, bytes, width, height, gpu, resources, audio, fetch, ws, fs, clipboard,
+        self.inner.spawn_with_media_bridge(
+            owner, bytes, width, height, gpu, resources, audio, fetch, ws, fs, clipboard, media,
         )
     }
 
@@ -176,9 +180,11 @@ impl crate::AbiBackend for AbiAdapter {
         ws: Option<&mut dyn wasos_protocol::WsBridge>,
         fs: Option<&mut dyn wasos_protocol::FsBridge>,
         clipboard: Option<&mut dyn wasos_protocol::ClipboardBridge>,
+        media: Option<&mut dyn wasos_protocol::MediaAbiBridge>,
     ) -> Result<wasos_protocol::AbiFrameReport, wasos_protocol::AbiError> {
-        self.inner.step_frame_with_clipboard_bridge(
+        self.inner.step_frame_with_media_bridge(
             caller, id, dt_ms, now_ms, events, gpu, resources, audio, fetch, ws, fs, clipboard,
+            media,
         )
     }
 
@@ -192,9 +198,10 @@ impl crate::AbiBackend for AbiAdapter {
         fetch: Option<&mut dyn wasos_protocol::FetchBridge>,
         ws: Option<&mut dyn wasos_protocol::WsBridge>,
         fs: Option<&mut dyn wasos_protocol::FsBridge>,
+        media: Option<&mut dyn wasos_protocol::MediaAbiBridge>,
     ) -> Result<(), wasos_protocol::AbiError> {
         self.inner
-            .destroy_with_fs_bridge(caller, id, gpu, resources, audio, fetch, ws, fs)
+            .destroy_with_media_bridge(caller, id, gpu, resources, audio, fetch, ws, fs, media)
     }
 
     fn active_instances(&self) -> usize {

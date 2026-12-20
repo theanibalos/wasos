@@ -754,3 +754,273 @@ fn lab_player_missing_resource() {
     assert_eq!(host.blocks_async_stats().unwrap().active_resources, 0);
     assert_eq!(host.blocks_async_stats().unwrap().reserved_bytes, 0);
 }
+
+#[cfg(all(feature = "media", feature = "audio", feature = "gpu", unix))]
+mod mp4_fixture_tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, OnceLock};
+    use wasos_protocol::{MediaStreamState, VerifiedOrigin};
+
+    static FIX_COUNTER: AtomicU64 = AtomicU64::new(0);
+    // Serializa los ensayos que compilan/inspeccionan /proc/self/task/*/children.
+    static CHILD_LOCK: Mutex<()> = Mutex::new(());
+
+    fn repo_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .to_path_buf()
+    }
+
+    fn player_wasm_bytes() -> Vec<u8> {
+        let path = repo_root().join("www/player.wasm");
+        fs::read(&path)
+            .unwrap_or_else(|e| panic!("falta {}: {e} (ejecuta ./dev wasm)", path.display()))
+    }
+
+    fn helper_binary() -> PathBuf {
+        static BIN: OnceLock<PathBuf> = OnceLock::new();
+        BIN.get_or_init(|| {
+            let root = repo_root();
+            let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| root.join("target"));
+            let bin = target_dir.join("wasos-media-helper");
+            let st = std::process::Command::new("bash")
+                .current_dir(&root)
+                .arg("scripts/build-media-helper.sh")
+                .status()
+                .expect("ejecutar scripts/build-media-helper.sh");
+            assert!(st.success(), "falló scripts/build-media-helper.sh");
+            bin
+        })
+        .clone()
+    }
+
+    fn generate_med00_mp4(dir: &Path) -> PathBuf {
+        let out = dir.join("muestra_med00.mp4");
+        let st = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=1280x720:rate=30",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000",
+                "-t",
+                "3",
+                "-c:v",
+                "libx264",
+                "-threads:v",
+                "2",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-ac",
+                "2",
+            ])
+            .arg(&out)
+            .status()
+            .expect("ejecutar ffmpeg para muestra MED00");
+        assert!(st.success(), "ffmpeg falló generando muestra MED00");
+        out
+    }
+
+    fn live_children() -> Vec<u32> {
+        let mut children = Vec::new();
+        for entry in fs::read_dir("/proc/self/task").unwrap() {
+            let path = entry.unwrap().path().join("children");
+            let text = match fs::read_to_string(path) {
+                Ok(t) => t,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => panic!("{e}"),
+            };
+            for pid in text.split_whitespace() {
+                children.push(pid.parse().unwrap());
+            }
+        }
+        children
+    }
+
+    #[test]
+    fn local_mp4_fixture_playback() {
+        let _guard = CHILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = FIX_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("wasos-med05a-play-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mp4 = generate_med00_mp4(&dir);
+        let helper = helper_binary();
+        let wasm = player_wasm_bytes();
+
+        let host = wasos_app::boot().unwrap();
+        let origin = VerifiedOrigin::local("player.wasm").unwrap();
+        let tab = host.open_tab(origin.clone()).unwrap();
+        let session = host.tab_session(tab).unwrap();
+
+        let loaded = host
+            .load_local_wasm(session, origin, &wasm, 320, 180, None)
+            .unwrap();
+        let nav_gen = host.nav_current(session).unwrap().unwrap().generation;
+
+        let (pb_id, _src_tok) = host
+            .media_open_mp4_fixture(session, nav_gen, &mp4, &helper)
+            .expect("abrir fixture MP4 de MED00");
+        assert_eq!(host.media_stats().unwrap().active_helpers, 1);
+
+        let mut first_img: Option<Vec<u8>> = None;
+        let mut video_changed = false;
+        let mut saw_first_frame = false;
+        let mut time_ms = 0u64;
+        let mut ended = false;
+
+        for _ in 0..160 {
+            time_ms += 16;
+            let _ = host
+                .step_abi_app(session, loaded.instance, 16, time_ms, Vec::new())
+                .unwrap();
+            let info = host.media_playback_info(session, pb_id).unwrap();
+            if !saw_first_frame && info.last_presented_pts_ms.is_some() {
+                assert_eq!(info.last_presented_pts_ms, Some(0));
+                saw_first_frame = true;
+            }
+            if info.last_presented_pts_ms.is_some() {
+                let img = host.render_gpu_offscreen(session, 64, 36).unwrap();
+                video_changed |= first_img.get_or_insert_with(|| img.clone()) != &img;
+            }
+            host.audio_drain_all(1_920).unwrap();
+            if info.state == MediaStreamState::Ended {
+                ended = true;
+                break;
+            }
+        }
+
+        let final_info = host.media_playback_info(session, pb_id).unwrap();
+        assert!(saw_first_frame, "no se presentó el primer frame");
+        assert!(
+            video_changed,
+            "la imagen decodificada no cambió durante la reproducción"
+        );
+        assert!(ended, "no alcanzó EOF: {final_info:?}");
+        assert!(
+            final_info.clock_ms >= 2_800,
+            "reloj PCM insuficiente: {} ms",
+            final_info.clock_ms
+        );
+        let astats = host.audio_stats().unwrap();
+        assert!(
+            astats.total_frames_written >= 140_000,
+            "pocas muestras de audio escritas: {}",
+            astats.total_frames_written
+        );
+        assert!(
+            astats.total_frames_played >= 140_000,
+            "pocas muestras de audio reproducidas: {}",
+            astats.total_frames_played
+        );
+        assert!(final_info.video_bytes_copied > 0);
+        assert!(final_info.audio_bytes_copied > 0);
+
+        host.close_tab(tab).unwrap();
+        assert_eq!(host.media_playback_stats().active_playbacks, 0);
+        assert_eq!(host.media_playback_stats().active_plane_textures, 0);
+        assert_eq!(host.media_playback_stats().active_audio_streams, 0);
+        assert_eq!(host.audio_stats().unwrap().active_streams, 0);
+        assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+        assert_eq!(host.media_stats().unwrap().active_helpers, 0);
+
+        host.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(live_children().is_empty());
+    }
+
+    #[test]
+    fn local_mp4_fixture_revoked() {
+        let _guard = CHILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = FIX_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("wasos-med05a-rev-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mp4 = generate_med00_mp4(&dir);
+        let helper = helper_binary();
+        let wasm = player_wasm_bytes();
+
+        let host = wasos_app::boot().unwrap();
+        let origin1 = VerifiedOrigin::local("player.wasm").unwrap();
+        let origin2 = VerifiedOrigin::local("vecina.wasm").unwrap();
+        let tab1 = host.open_tab(origin1.clone()).unwrap();
+        let tab2 = host.open_tab(origin2.clone()).unwrap();
+        let s1 = host.tab_session(tab1).unwrap();
+        let s2 = host.tab_session(tab2).unwrap();
+
+        let app1 = host
+            .load_local_wasm(s1, origin1, &wasm, 320, 180, None)
+            .unwrap();
+        // Pestaña vecina independiente (modo standalone sin fixture).
+        let app2 = host
+            .load_local_wasm(s2, origin2, &wasm, 160, 120, None)
+            .unwrap();
+        let nav1 = host.nav_current(s1).unwrap().unwrap().generation;
+
+        let (pb1, src1) = host
+            .media_open_mp4_fixture(s1, nav1, &mp4, &helper)
+            .unwrap();
+
+        for i in 1..=10u64 {
+            let _ = host
+                .step_abi_app(s1, app1.instance, 16, i * 16, Vec::new())
+                .unwrap();
+            let _ = host
+                .step_abi_app(s2, app2.instance, 16, i * 16, Vec::new())
+                .unwrap();
+            host.audio_drain_all(1_920).unwrap();
+        }
+        let before = host.media_playback_info(s1, pb1).unwrap();
+        assert!(before.frames_presented >= 2);
+        let written_before = host.audio_stats().unwrap().total_frames_written;
+        assert!(written_before > 0);
+
+        // Revocar la concesión a mitad de reproducción.
+        assert!(host.media_revoke_source(s1, src1));
+        assert_eq!(host.media_playback_stats().active_playbacks, 0);
+        assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+        assert_eq!(host.audio_stats().unwrap().active_streams, 0);
+        assert_eq!(host.media_stats().unwrap().active_helpers, 0);
+
+        // Tras revocar, cesan audio y vídeo en tab1 mientras tab2 sigue viva.
+        for i in 11..=16u64 {
+            let _ = host
+                .step_abi_app(s1, app1.instance, 16, i * 16, Vec::new())
+                .unwrap();
+            let r2 = host
+                .step_abi_app(s2, app2.instance, 16, i * 16, Vec::new())
+                .unwrap();
+            assert!(
+                r2.presented.is_some(),
+                "la pestaña vecina debe seguir presentando"
+            );
+        }
+        assert_eq!(
+            host.audio_stats().unwrap().total_frames_written,
+            written_before
+        );
+
+        host.close_tab(tab1).unwrap();
+        host.close_tab(tab2).unwrap();
+        host.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(live_children().is_empty());
+    }
+}

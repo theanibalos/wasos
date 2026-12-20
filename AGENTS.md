@@ -12,7 +12,7 @@ Primero leer el [mapa vivo de contexto](AI_CONTEXT.md), [visión](VISION.md), [p
 
 Leer el [manual de desarrollo](docs/DESARROLLO.md). El ID activo se obtiene de ROADMAP_CHECKLIST.md.
 
-1. Por defecto usar `./dev` o `./dev --local`. Si el usuario pide compilar o probar en red, Debian, Proxmox o el Xeon, usar `./dev --remote` durante ese encargo. Una petición posterior de cambiar destino prevalece. No inferir el destino de la disponibilidad de la VM.
+1. Por defecto usar `./dev --remote` (Debian/Xeon) para compilar y probar, salvo que el encargo necesite explícitamente el equipo local (p. ej. escritorio SDL3, audio físico o petición expresa del usuario), en cuyo caso usar `./dev` o `./dev --local`. Una petición posterior de cambiar destino prevalece.
 2. Mantener el destino elegido para `build`, `wasm`, `check`, `browser`, `case`, `test` y `gate`. Si falla, comunicar el bloqueo sin cambiar automáticamente de máquina. El escritorio y Nginx se ejecutan aquí. `./dev run` reutiliza la última compilación.
 3. Ejecutar `case PAQUETE FILTRO [OPCIONES]` para los casos del ID y `gate` para la puerta acumulativa. Registrar destino, comandos y resultados. No enviar secretos al espejo remoto ni incluir los archivos privados de infra/builder en Git.
 

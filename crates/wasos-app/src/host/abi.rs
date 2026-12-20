@@ -1,12 +1,13 @@
-use super::Host;
 use super::blocks::HostResourceBridge;
 use super::fs::HostFsBridge;
 use super::input::HostClipboardBridge;
+use super::media::HostMediaAbiBridge;
 use super::net::{HostFetchBridge, HostWsBridge};
+use super::{Host, InstanceNavBinding};
 use wasos_protocol::{
     AbiError, AbiEvent, AbiFrameReport, AbiInstanceId, AudioBridge, BlockError, ClipboardBridge,
-    DuplicateProvider, FetchBridge, FsBridge, GpuBridge, Provider, ResourceBridge, SessionId,
-    SurfaceError, SurfaceId, WsBridge,
+    DuplicateProvider, FetchBridge, FsBridge, GpuBridge, MediaAbiBridge, NavGeneration, Provider,
+    ResourceBridge, SessionId, SurfaceError, SurfaceId, VerifiedOrigin, WsBridge,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +31,7 @@ pub(crate) trait AbiBackend {
         ws: Option<&mut dyn WsBridge>,
         fs: Option<&mut dyn FsBridge>,
         clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
     ) -> Result<AbiInstanceId, AbiError>;
     #[allow(clippy::too_many_arguments)]
     fn step_frame(
@@ -46,6 +48,7 @@ pub(crate) trait AbiBackend {
         ws: Option<&mut dyn WsBridge>,
         fs: Option<&mut dyn FsBridge>,
         clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
     ) -> Result<AbiFrameReport, AbiError>;
     #[allow(clippy::too_many_arguments)]
     fn destroy(
@@ -58,6 +61,7 @@ pub(crate) trait AbiBackend {
         fetch: Option<&mut dyn FetchBridge>,
         ws: Option<&mut dyn WsBridge>,
         fs: Option<&mut dyn FsBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
     ) -> Result<(), AbiError>;
     fn active_instances(&self) -> usize;
     fn session_instances(&self, owner: SessionId) -> usize;
@@ -108,6 +112,84 @@ impl Host {
         Ok(backend.child_pid(caller, id))
     }
 
+    pub(super) fn bind_instance_nav(
+        &self,
+        session: SessionId,
+        instance: AbiInstanceId,
+        origin: VerifiedOrigin,
+        generation: NavGeneration,
+    ) {
+        self.nav_instances.borrow_mut().bindings.insert(
+            (session.0, instance.0),
+            InstanceNavBinding { origin, generation },
+        );
+    }
+
+    fn verified_nav_binding_for_instance(
+        &self,
+        session: SessionId,
+        instance: AbiInstanceId,
+    ) -> Result<Result<(VerifiedOrigin, NavGeneration), BlockError>, AbiError> {
+        if self
+            .nav_instances
+            .borrow()
+            .provisional_sessions
+            .contains(&session.0)
+        {
+            return Err(AbiError::WrongOwner);
+        }
+        let bound = self
+            .nav_instances
+            .borrow()
+            .bindings
+            .get(&(session.0, instance.0))
+            .cloned();
+        if let Some(binding) = bound {
+            self.verify_nav_binding(session, &binding.origin, binding.generation)
+                .map_err(|_| AbiError::WrongOwner)?;
+            Ok(Ok((binding.origin, binding.generation)))
+        } else {
+            Ok(self.current_nav_binding(session))
+        }
+    }
+
+    pub(super) fn spawn_abi_app_provisional(
+        &self,
+        owner: SessionId,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<AbiInstanceId, AbiError> {
+        if self.abi.borrow().is_none() {
+            return Err(AbiError::Unavailable);
+        }
+        if !self.sessions.borrow().contains_key(&owner.0) {
+            return Err(AbiError::WrongOwner);
+        }
+        let mut abi = self.abi.borrow_mut();
+        let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
+        let mut gpu = self.gpu.borrow_mut();
+        let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
+        let mut audio = self.audio.borrow_mut();
+        let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
+        // Durante init provisional se deniegan todos los puentes ligados a origen/sesión
+        // (recursos verificados, fetch, ws, fs y portapapeles) hasta confirmar navegación.
+        backend.spawn(
+            owner,
+            bytes,
+            width,
+            height,
+            gpu_bridge,
+            None,
+            audio_bridge,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+
     pub fn spawn_abi_app(
         &self,
         owner: SessionId,
@@ -121,66 +203,87 @@ impl Host {
         if !self.sessions.borrow().contains_key(&owner.0) {
             return Err(AbiError::WrongOwner);
         }
+        if self
+            .nav_instances
+            .borrow()
+            .provisional_sessions
+            .contains(&owner.0)
+        {
+            return Err(AbiError::WrongOwner);
+        }
         let nav_binding = self.current_nav_binding(owner);
         let has_nav = !matches!(nav_binding, Err(BlockError::Unavailable));
         let default_transport = self.https_fetch_transport();
         let default_ws_transport = self.https_ws_transport();
         let has_net = self.net.borrow().is_some();
-        let mut abi = self.abi.borrow_mut();
-        let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
-        let mut gpu = self.gpu.borrow_mut();
-        let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
-        let mut audio = self.audio.borrow_mut();
-        let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
-        let mut blocks = self.blocks.borrow_mut();
-        let mut res_holder = if has_nav {
-            blocks.as_mut().map(|(_, blk)| HostResourceBridge {
+        let has_media = self.media.borrow().is_some();
+        let res = {
+            let mut abi = self.abi.borrow_mut();
+            let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
+            let mut gpu = self.gpu.borrow_mut();
+            let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
+            let mut audio = self.audio.borrow_mut();
+            let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
+            let mut blocks = self.blocks.borrow_mut();
+            let mut res_holder = if has_nav {
+                blocks.as_mut().map(|(_, blk)| HostResourceBridge {
+                    binding: nav_binding.clone(),
+                    blocks: blk.as_mut(),
+                })
+            } else {
+                None
+            };
+            let res_bridge = res_holder.as_mut().map(|r| r as &mut dyn ResourceBridge);
+            let mut fetch_holder = (has_nav && has_net).then(|| HostFetchBridge {
                 binding: nav_binding.clone(),
-                blocks: blk.as_mut(),
-            })
-        } else {
-            None
+                default_transport,
+                net: &self.net,
+            });
+            let fetch_bridge = fetch_holder.as_mut().map(|f| f as &mut dyn FetchBridge);
+            let mut ws_holder = (has_nav && has_net).then(|| HostWsBridge {
+                binding: nav_binding.clone(),
+                default_transport: default_ws_transport,
+                net: &self.net,
+            });
+            let ws_bridge = ws_holder.as_mut().map(|w| w as &mut dyn WsBridge);
+            let mut fs = self.fs.borrow_mut();
+            let mut fs_holder = fs.as_mut().map(|(_, b)| HostFsBridge {
+                binding: nav_binding.clone(),
+                instance: None,
+                fs: b.as_mut(),
+                picker: &self.fs_picker,
+            });
+            let fs_bridge = fs_holder.as_mut().map(|f| f as &mut dyn FsBridge);
+            let mut input = self.input.borrow_mut();
+            let mut clipboard_holder = input
+                .as_mut()
+                .map(|(_, b)| HostClipboardBridge { input: b.as_mut() });
+            let clipboard_bridge = clipboard_holder
+                .as_mut()
+                .map(|c| c as &mut dyn ClipboardBridge);
+            let mut media_pb = self.media_playback.borrow_mut();
+            let mut media_holder = has_media.then(|| HostMediaAbiBridge {
+                binding: nav_binding,
+                playback: &mut media_pb,
+            });
+            let media_bridge = media_holder.as_mut().map(|m| m as &mut dyn MediaAbiBridge);
+            backend.spawn(
+                owner,
+                bytes,
+                width,
+                height,
+                gpu_bridge,
+                res_bridge,
+                audio_bridge,
+                fetch_bridge,
+                ws_bridge,
+                fs_bridge,
+                clipboard_bridge,
+                media_bridge,
+            )
         };
-        let res_bridge = res_holder.as_mut().map(|r| r as &mut dyn ResourceBridge);
-        let mut fetch_holder = (has_nav && has_net).then(|| HostFetchBridge {
-            binding: nav_binding.clone(),
-            default_transport,
-            net: &self.net,
-        });
-        let fetch_bridge = fetch_holder.as_mut().map(|f| f as &mut dyn FetchBridge);
-        let mut ws_holder = (has_nav && has_net).then(|| HostWsBridge {
-            binding: nav_binding.clone(),
-            default_transport: default_ws_transport,
-            net: &self.net,
-        });
-        let ws_bridge = ws_holder.as_mut().map(|w| w as &mut dyn WsBridge);
-        let mut fs = self.fs.borrow_mut();
-        let mut fs_holder = fs.as_mut().map(|(_, b)| HostFsBridge {
-            binding: nav_binding,
-            fs: b.as_mut(),
-            picker: &self.fs_picker,
-        });
-        let fs_bridge = fs_holder.as_mut().map(|f| f as &mut dyn FsBridge);
-        let mut input = self.input.borrow_mut();
-        let mut clipboard_holder = input
-            .as_mut()
-            .map(|(_, b)| HostClipboardBridge { input: b.as_mut() });
-        let clipboard_bridge = clipboard_holder
-            .as_mut()
-            .map(|c| c as &mut dyn ClipboardBridge);
-        backend.spawn(
-            owner,
-            bytes,
-            width,
-            height,
-            gpu_bridge,
-            res_bridge,
-            audio_bridge,
-            fetch_bridge,
-            ws_bridge,
-            fs_bridge,
-            clipboard_bridge,
-        )
+        self.drain_media_abi_dirty();
+        res
     }
 
     pub fn step_abi_app(
@@ -191,112 +294,148 @@ impl Host {
         now_ms: u64,
         events: Vec<AbiEvent>,
     ) -> Result<AbiFrameReport, AbiError> {
-        let nav_binding = self.current_nav_binding(caller);
+        let nav_binding = self.verified_nav_binding_for_instance(caller, id)?;
         let has_nav = !matches!(nav_binding, Err(BlockError::Unavailable));
         let default_transport = self.https_fetch_transport();
         let default_ws_transport = self.https_ws_transport();
         let has_net = self.net.borrow().is_some();
-        let mut abi = self.abi.borrow_mut();
-        let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
-        let mut gpu = self.gpu.borrow_mut();
-        let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
-        let mut audio = self.audio.borrow_mut();
-        let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
-        let mut blocks = self.blocks.borrow_mut();
-        let mut res_holder = if has_nav {
-            blocks.as_mut().map(|(_, blk)| HostResourceBridge {
+        let has_media = self.media.borrow().is_some();
+        if has_media {
+            self.sync_session_media_playbacks(caller);
+        }
+        let res = {
+            let mut abi = self.abi.borrow_mut();
+            let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
+            let mut gpu = self.gpu.borrow_mut();
+            let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
+            let mut audio = self.audio.borrow_mut();
+            let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
+            let mut blocks = self.blocks.borrow_mut();
+            let mut res_holder = if has_nav {
+                blocks.as_mut().map(|(_, blk)| HostResourceBridge {
+                    binding: nav_binding.clone(),
+                    blocks: blk.as_mut(),
+                })
+            } else {
+                None
+            };
+            let res_bridge = res_holder.as_mut().map(|r| r as &mut dyn ResourceBridge);
+            let mut fetch_holder = (has_nav && has_net).then(|| HostFetchBridge {
                 binding: nav_binding.clone(),
-                blocks: blk.as_mut(),
-            })
-        } else {
-            None
+                default_transport,
+                net: &self.net,
+            });
+            let fetch_bridge = fetch_holder.as_mut().map(|f| f as &mut dyn FetchBridge);
+            let mut ws_holder = (has_nav && has_net).then(|| HostWsBridge {
+                binding: nav_binding.clone(),
+                default_transport: default_ws_transport,
+                net: &self.net,
+            });
+            let ws_bridge = ws_holder.as_mut().map(|w| w as &mut dyn WsBridge);
+            let mut fs = self.fs.borrow_mut();
+            let mut fs_holder = fs.as_mut().map(|(_, b)| HostFsBridge {
+                binding: nav_binding.clone(),
+                instance: Some(id),
+                fs: b.as_mut(),
+                picker: &self.fs_picker,
+            });
+            let fs_bridge = fs_holder.as_mut().map(|f| f as &mut dyn FsBridge);
+            let mut input = self.input.borrow_mut();
+            let mut clipboard_holder = input
+                .as_mut()
+                .map(|(_, b)| HostClipboardBridge { input: b.as_mut() });
+            let clipboard_bridge = clipboard_holder
+                .as_mut()
+                .map(|c| c as &mut dyn ClipboardBridge);
+            let mut media_pb = self.media_playback.borrow_mut();
+            let mut media_holder = has_media.then(|| HostMediaAbiBridge {
+                binding: nav_binding,
+                playback: &mut media_pb,
+            });
+            let media_bridge = media_holder.as_mut().map(|m| m as &mut dyn MediaAbiBridge);
+            backend.step_frame(
+                caller,
+                id,
+                dt_ms,
+                now_ms,
+                events,
+                gpu_bridge,
+                res_bridge,
+                audio_bridge,
+                fetch_bridge,
+                ws_bridge,
+                fs_bridge,
+                clipboard_bridge,
+                media_bridge,
+            )
         };
-        let res_bridge = res_holder.as_mut().map(|r| r as &mut dyn ResourceBridge);
-        let mut fetch_holder = (has_nav && has_net).then(|| HostFetchBridge {
-            binding: nav_binding.clone(),
-            default_transport,
-            net: &self.net,
-        });
-        let fetch_bridge = fetch_holder.as_mut().map(|f| f as &mut dyn FetchBridge);
-        let mut ws_holder = (has_nav && has_net).then(|| HostWsBridge {
-            binding: nav_binding.clone(),
-            default_transport: default_ws_transport,
-            net: &self.net,
-        });
-        let ws_bridge = ws_holder.as_mut().map(|w| w as &mut dyn WsBridge);
-        let mut fs = self.fs.borrow_mut();
-        let mut fs_holder = fs.as_mut().map(|(_, b)| HostFsBridge {
-            binding: nav_binding,
-            fs: b.as_mut(),
-            picker: &self.fs_picker,
-        });
-        let fs_bridge = fs_holder.as_mut().map(|f| f as &mut dyn FsBridge);
-        let mut input = self.input.borrow_mut();
-        let mut clipboard_holder = input
-            .as_mut()
-            .map(|(_, b)| HostClipboardBridge { input: b.as_mut() });
-        let clipboard_bridge = clipboard_holder
-            .as_mut()
-            .map(|c| c as &mut dyn ClipboardBridge);
-        backend.step_frame(
-            caller,
-            id,
-            dt_ms,
-            now_ms,
-            events,
-            gpu_bridge,
-            res_bridge,
-            audio_bridge,
-            fetch_bridge,
-            ws_bridge,
-            fs_bridge,
-            clipboard_bridge,
-        )
+        self.drain_media_abi_dirty();
+        res
     }
 
     pub fn destroy_abi_app(&self, caller: SessionId, id: AbiInstanceId) -> Result<(), AbiError> {
         let has_net = self.net.borrow().is_some();
-        let mut abi = self.abi.borrow_mut();
-        let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
-        let mut gpu = self.gpu.borrow_mut();
-        let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
-        let mut audio = self.audio.borrow_mut();
-        let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
-        let mut blocks = self.blocks.borrow_mut();
-        let mut res_holder = blocks.as_mut().map(|(_, blk)| HostResourceBridge {
-            binding: Err(BlockError::Unavailable),
-            blocks: blk.as_mut(),
-        });
-        let res_bridge = res_holder.as_mut().map(|r| r as &mut dyn ResourceBridge);
-        let mut fetch_holder = has_net.then(|| HostFetchBridge {
-            binding: Err(BlockError::Unavailable),
-            default_transport: None,
-            net: &self.net,
-        });
-        let fetch_bridge = fetch_holder.as_mut().map(|f| f as &mut dyn FetchBridge);
-        let mut ws_holder = has_net.then(|| HostWsBridge {
-            binding: Err(BlockError::Unavailable),
-            default_transport: None,
-            net: &self.net,
-        });
-        let ws_bridge = ws_holder.as_mut().map(|w| w as &mut dyn WsBridge);
-        let mut fs = self.fs.borrow_mut();
-        let mut fs_holder = fs.as_mut().map(|(_, b)| HostFsBridge {
-            binding: Err(BlockError::Unavailable),
-            fs: b.as_mut(),
-            picker: &self.fs_picker,
-        });
-        let fs_bridge = fs_holder.as_mut().map(|f| f as &mut dyn FsBridge);
-        backend.destroy(
-            caller,
-            id,
-            gpu_bridge,
-            res_bridge,
-            audio_bridge,
-            fetch_bridge,
-            ws_bridge,
-            fs_bridge,
-        )
+        let has_media = self.media.borrow().is_some();
+        let res = {
+            let mut abi = self.abi.borrow_mut();
+            let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
+            let mut gpu = self.gpu.borrow_mut();
+            let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
+            let mut audio = self.audio.borrow_mut();
+            let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
+            let mut blocks = self.blocks.borrow_mut();
+            let mut res_holder = blocks.as_mut().map(|(_, blk)| HostResourceBridge {
+                binding: Err(BlockError::Unavailable),
+                blocks: blk.as_mut(),
+            });
+            let res_bridge = res_holder.as_mut().map(|r| r as &mut dyn ResourceBridge);
+            let mut fetch_holder = has_net.then(|| HostFetchBridge {
+                binding: Err(BlockError::Unavailable),
+                default_transport: None,
+                net: &self.net,
+            });
+            let fetch_bridge = fetch_holder.as_mut().map(|f| f as &mut dyn FetchBridge);
+            let mut ws_holder = has_net.then(|| HostWsBridge {
+                binding: Err(BlockError::Unavailable),
+                default_transport: None,
+                net: &self.net,
+            });
+            let ws_bridge = ws_holder.as_mut().map(|w| w as &mut dyn WsBridge);
+            let mut fs = self.fs.borrow_mut();
+            let mut fs_holder = fs.as_mut().map(|(_, b)| HostFsBridge {
+                binding: Err(BlockError::Unavailable),
+                instance: Some(id),
+                fs: b.as_mut(),
+                picker: &self.fs_picker,
+            });
+            let fs_bridge = fs_holder.as_mut().map(|f| f as &mut dyn FsBridge);
+            let mut media_pb = self.media_playback.borrow_mut();
+            let mut media_holder = has_media.then(|| HostMediaAbiBridge {
+                binding: Err(BlockError::Unavailable),
+                playback: &mut media_pb,
+            });
+            let media_bridge = media_holder.as_mut().map(|m| m as &mut dyn MediaAbiBridge);
+            backend.destroy(
+                caller,
+                id,
+                gpu_bridge,
+                res_bridge,
+                audio_bridge,
+                fetch_bridge,
+                ws_bridge,
+                fs_bridge,
+                media_bridge,
+            )
+        };
+        self.drain_media_abi_dirty();
+        if res.is_ok() {
+            self.fs_picker.borrow_mut().cancel_instance_pick(caller, id);
+            self.nav_instances
+                .borrow_mut()
+                .bindings
+                .remove(&(caller.0, id.0));
+        }
+        res
     }
 
     pub fn step_interactive_session(
@@ -308,6 +447,40 @@ impl Host {
         now_ms: u64,
     ) -> Result<AbiFrameReport, AbiError> {
         self.step_interactive_session_with_events(session, instance, surface, dt_ms, now_ms, &[])
+    }
+
+    /// Ejecuta un frame de pestaña conteniendo fallos locales: ante cualquier error
+    /// distinto de `AbiError::Unavailable` (error global del proveedor), invalida la
+    /// referencia de instancia y destruye la app para liberar audio, lecturas, fetch,
+    /// WS, archivos, GPU y el vínculo de navegación.
+    pub fn step_tab_frame_isolated(
+        &self,
+        session: SessionId,
+        instance: &mut Option<AbiInstanceId>,
+        surface: SurfaceId,
+        dt_ms: u32,
+        now_ms: u64,
+        extra_events: &[AbiEvent],
+    ) -> Result<Option<AbiFrameReport>, AbiError> {
+        let Some(id) = *instance else {
+            return Ok(None);
+        };
+        match self.step_interactive_session_with_events(
+            session,
+            id,
+            surface,
+            dt_ms,
+            now_ms,
+            extra_events,
+        ) {
+            Ok(report) => Ok(Some(report)),
+            Err(AbiError::Unavailable) => Err(AbiError::Unavailable),
+            Err(err) => {
+                *instance = None;
+                let _ = self.destroy_abi_app(session, id);
+                Err(err)
+            }
+        }
     }
 
     pub fn step_interactive_session_with_events(
@@ -331,11 +504,15 @@ impl Host {
             events.extend(AbiEvent::from_input_event(&ev));
         }
 
-        let nav_binding = self.current_nav_binding(session);
+        let nav_binding = self.verified_nav_binding_for_instance(session, instance)?;
         let has_nav = !matches!(nav_binding, Err(BlockError::Unavailable));
         let default_transport = self.https_fetch_transport();
         let default_ws_transport = self.https_ws_transport();
         let has_net = self.net.borrow().is_some();
+        let has_media = self.media.borrow().is_some();
+        if has_media {
+            self.sync_session_media_playbacks(session);
+        }
         let report = {
             let mut abi = self.abi.borrow_mut();
             let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
@@ -367,7 +544,8 @@ impl Host {
             let ws_bridge = ws_holder.as_mut().map(|w| w as &mut dyn WsBridge);
             let mut fs = self.fs.borrow_mut();
             let mut fs_holder = fs.as_mut().map(|(_, b)| HostFsBridge {
-                binding: nav_binding,
+                binding: nav_binding.clone(),
+                instance: Some(instance),
                 fs: b.as_mut(),
                 picker: &self.fs_picker,
             });
@@ -379,6 +557,12 @@ impl Host {
             let clipboard_bridge = clipboard_holder
                 .as_mut()
                 .map(|c| c as &mut dyn ClipboardBridge);
+            let mut media_pb = self.media_playback.borrow_mut();
+            let mut media_holder = has_media.then(|| HostMediaAbiBridge {
+                binding: nav_binding,
+                playback: &mut media_pb,
+            });
+            let media_bridge = media_holder.as_mut().map(|m| m as &mut dyn MediaAbiBridge);
             backend.step_frame(
                 session,
                 instance,
@@ -392,8 +576,10 @@ impl Host {
                 ws_bridge,
                 fs_bridge,
                 clipboard_bridge,
+                media_bridge,
             )?
         };
+        self.drain_media_abi_dirty();
 
         if let Some((width, height, ref rgba)) = report.presented {
             let current_dims =
@@ -426,6 +612,7 @@ impl Host {
         let Some((id, mut backend)) = self.abi.take() else {
             return false;
         };
+        self.nav_instances.borrow_mut().clear_all();
         backend.clear_all();
         self.kernel.borrow_mut().unregister(id)
     }

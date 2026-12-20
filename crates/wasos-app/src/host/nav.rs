@@ -97,6 +97,7 @@ impl Host {
         self.invalidate_fetch_generation(session, entry.generation);
         self.invalidate_ws_generation(session, entry.generation);
         self.invalidate_fs_generation(session, entry.generation);
+        self.invalidate_media_generation(session, entry.generation);
         Ok(entry)
     }
 
@@ -122,6 +123,7 @@ impl Host {
         self.invalidate_fetch_generation(session, entry.generation);
         self.invalidate_ws_generation(session, entry.generation);
         self.invalidate_fs_generation(session, entry.generation);
+        self.invalidate_media_generation(session, entry.generation);
         Ok(entry)
     }
 
@@ -136,6 +138,7 @@ impl Host {
             self.invalidate_fetch_generation(session, e.generation);
             self.invalidate_ws_generation(session, e.generation);
             self.invalidate_fs_generation(session, e.generation);
+            self.invalidate_media_generation(session, e.generation);
         }
         Ok(entry)
     }
@@ -151,6 +154,7 @@ impl Host {
             self.invalidate_fetch_generation(session, e.generation);
             self.invalidate_ws_generation(session, e.generation);
             self.invalidate_fs_generation(session, e.generation);
+            self.invalidate_media_generation(session, e.generation);
         }
         Ok(entry)
     }
@@ -212,6 +216,7 @@ impl Host {
         if let Some((_, blocks)) = self.blocks.borrow_mut().as_mut() {
             blocks.clear_verified_resources();
         }
+        self.nav_instances.borrow_mut().invalidate_nav();
         backend.clear_all();
         self.kernel.borrow_mut().unregister(id)
     }

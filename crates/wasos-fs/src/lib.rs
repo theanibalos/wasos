@@ -1,11 +1,34 @@
 //! Servicio de archivos locales concedidos de WasOS.
 
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
+#[cfg(not(unix))]
+use std::io::{Read, Seek, SeekFrom};
+#[cfg(unix)]
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 use wasos_protocol::{FileError, FileHandle, FileLimits, FileRights, Provider, SessionId};
 
 pub const FS_PROVIDER_ID: u64 = 9;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl FileIdentity {
+    fn from_metadata(_meta: &fs::Metadata) -> Self {
+        Self {
+            #[cfg(unix)]
+            dev: _meta.dev(),
+            #[cfg(unix)]
+            ino: _meta.ino(),
+        }
+    }
+}
 
 struct GrantSlot {
     owner: SessionId,
@@ -13,6 +36,8 @@ struct GrantSlot {
     root: PathBuf,
     rel: PathBuf,
     canonical: PathBuf,
+    identity: FileIdentity,
+    pinned_read: Option<File>,
 }
 
 struct GrantEntry {
@@ -83,7 +108,17 @@ impl FileService {
         if self.active_grants >= self.limits.max_grants {
             return Err(FileError::SizeExceeded);
         }
-        let (canonical_root, rel, canonical) = resolve_safe_file(root, rel_path)?;
+        let (canonical_root, rel, canonical, identity) = resolve_safe_file(root, rel_path)?;
+        let pinned_read = if rights.can_read() {
+            let file = File::open(&canonical).map_err(map_io_err)?;
+            let meta = file.metadata().map_err(map_io_err)?;
+            if !meta.is_file() || FileIdentity::from_metadata(&meta) != identity {
+                return Err(FileError::EscapeDenied);
+            }
+            Some(file)
+        } else {
+            None
+        };
         let (index, generation) = self.acquire_entry()?;
         self.entries[index].slot = Some(GrantSlot {
             owner,
@@ -91,6 +126,8 @@ impl FileService {
             root: canonical_root,
             rel,
             canonical,
+            identity,
+            pinned_read,
         });
         self.active_grants += 1;
         Ok(FileHandle {
@@ -104,17 +141,40 @@ impl FileService {
         if !slot.rights.can_read() {
             return Err(FileError::PermissionDenied);
         }
-        let path = revalidate_slot(slot)?;
-        let file = File::open(&path).map_err(map_io_err)?;
-        let max_plus_one = (self.limits.max_read_bytes as u64).saturating_add(1);
-        let mut out = Vec::new();
-        file.take(max_plus_one)
-            .read_to_end(&mut out)
-            .map_err(map_io_err)?;
+        revalidate_slot(slot)?;
+        let file = slot.pinned_read.as_ref().ok_or(FileError::IoError)?;
+        let max_plus_one = self.limits.max_read_bytes.saturating_add(1);
+        let out = read_at_bounded(file, 0, max_plus_one)?;
         if out.len() > self.limits.max_read_bytes {
             return Err(FileError::SizeExceeded);
         }
         Ok(out)
+    }
+
+    pub fn read_range(
+        &self,
+        caller: SessionId,
+        handle: FileHandle,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, FileError> {
+        let slot = self.slot_for_owner(caller, handle)?;
+        if !slot.rights.can_read() {
+            return Err(FileError::PermissionDenied);
+        }
+        if len > self.limits.max_read_bytes {
+            return Err(FileError::SizeExceeded);
+        }
+        let len_u64 = u64::try_from(len).map_err(|_| FileError::SizeExceeded)?;
+        if offset.checked_add(len_u64).is_none() {
+            return Err(FileError::InvalidLimits);
+        }
+        revalidate_slot(slot)?;
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let file = slot.pinned_read.as_ref().ok_or(FileError::IoError)?;
+        read_at_bounded(file, offset, len)
     }
 
     pub fn write(
@@ -236,7 +296,10 @@ fn map_io_err(err: std::io::Error) -> FileError {
     }
 }
 
-fn resolve_safe_file(root: &Path, rel_str: &str) -> Result<(PathBuf, PathBuf, PathBuf), FileError> {
+fn resolve_safe_file(
+    root: &Path,
+    rel_str: &str,
+) -> Result<(PathBuf, PathBuf, PathBuf, FileIdentity), FileError> {
     if rel_str.is_empty() || rel_str.contains('\0') || rel_str.contains('\\') {
         return Err(FileError::EscapeDenied);
     }
@@ -250,14 +313,17 @@ fn resolve_safe_file(root: &Path, rel_str: &str) -> Result<(PathBuf, PathBuf, Pa
         return Err(FileError::EscapeDenied);
     }
     let canonical_root = fs::canonicalize(root).map_err(map_io_err)?;
-    let canonical = verify_components(&canonical_root, rel_path)?;
-    Ok((canonical_root, rel_path.to_path_buf(), canonical))
+    let (canonical, identity) = verify_components(&canonical_root, rel_path)?;
+    Ok((canonical_root, rel_path.to_path_buf(), canonical, identity))
 }
 
-fn verify_components(canonical_root: &Path, rel_path: &Path) -> Result<PathBuf, FileError> {
+fn verify_components(
+    canonical_root: &Path,
+    rel_path: &Path,
+) -> Result<(PathBuf, FileIdentity), FileError> {
     let mut cur = canonical_root.to_path_buf();
     let mut count = 0usize;
-    let mut last_is_file = false;
+    let mut last_meta: Option<fs::Metadata> = None;
     for comp in rel_path.components() {
         let Component::Normal(seg) = comp else {
             return Err(FileError::EscapeDenied);
@@ -267,23 +333,69 @@ fn verify_components(canonical_root: &Path, rel_path: &Path) -> Result<PathBuf, 
         if meta.file_type().is_symlink() {
             return Err(FileError::EscapeDenied);
         }
-        last_is_file = meta.is_file();
+        last_meta = Some(meta);
         count += 1;
     }
-    if count == 0 || !last_is_file {
+    let Some(meta) = last_meta else {
+        return Err(FileError::EscapeDenied);
+    };
+    if count == 0 || !meta.is_file() {
         return Err(FileError::EscapeDenied);
     }
     let canonical = fs::canonicalize(&cur).map_err(map_io_err)?;
     if !canonical.starts_with(canonical_root) {
         return Err(FileError::EscapeDenied);
     }
-    Ok(canonical)
+    Ok((canonical, FileIdentity::from_metadata(&meta)))
 }
 
 fn revalidate_slot(slot: &GrantSlot) -> Result<PathBuf, FileError> {
-    let canonical = verify_components(&slot.root, &slot.rel)?;
-    if canonical != slot.canonical {
+    let (canonical, identity) = verify_components(&slot.root, &slot.rel)?;
+    if canonical != slot.canonical || identity != slot.identity {
         return Err(FileError::EscapeDenied);
     }
+    if let Some(ref file) = slot.pinned_read {
+        let meta = file.metadata().map_err(map_io_err)?;
+        if !meta.is_file() || FileIdentity::from_metadata(&meta) != slot.identity {
+            return Err(FileError::EscapeDenied);
+        }
+    }
     Ok(canonical)
+}
+
+#[cfg(unix)]
+fn read_at_bounded(file: &File, offset: u64, len: usize) -> Result<Vec<u8>, FileError> {
+    let mut buf = vec![0u8; len];
+    let mut filled = 0usize;
+    while filled < len {
+        let pos = offset
+            .checked_add(filled as u64)
+            .ok_or(FileError::InvalidLimits)?;
+        match file.read_at(&mut buf[filled..], pos) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => return Err(map_io_err(err)),
+        }
+    }
+    buf.truncate(filled);
+    Ok(buf)
+}
+
+#[cfg(not(unix))]
+fn read_at_bounded(file: &File, offset: u64, len: usize) -> Result<Vec<u8>, FileError> {
+    let mut cloned = file.try_clone().map_err(map_io_err)?;
+    cloned.seek(SeekFrom::Start(offset)).map_err(map_io_err)?;
+    let mut buf = vec![0u8; len];
+    let mut filled = 0usize;
+    while filled < len {
+        match cloned.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => return Err(map_io_err(err)),
+        }
+    }
+    buf.truncate(filled);
+    Ok(buf)
 }

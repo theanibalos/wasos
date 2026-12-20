@@ -25,7 +25,8 @@ case "$1" in
         cargo build --locked -p wasos-app --all-features
         mkdir -p target
         cp "$CARGO_TARGET_DIR/debug/wasos-app" "target/wasos-desktop.$$"
-        mv "target/wasos-desktop.$$" target/wasos-desktop ;;
+        mv "target/wasos-desktop.$$" target/wasos-desktop
+        ./scripts/build-media-helper.sh ;;
     wasm) sh examples/build.sh ;;
     check) check_workspace ;;
     browser) test_browser ;;

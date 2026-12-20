@@ -13,9 +13,12 @@ use wasos_protocol::{
     FETCH_MAX_HEADERS, FETCH_MAX_INFLIGHT_PER_SESSION, FETCH_MAX_INFLIGHT_TOTAL,
     FETCH_MAX_TIMEOUT_MS, FETCH_MAX_URL_BYTES, FETCH_META_HEADER_BYTES, FetchBridge, FetchError,
     FetchLimits, FetchMethod, FetchPoll, FetchRequest, FetchRequestId, FetchResponseMeta,
-    FileError, FileHandle, FileRights, FsBridge, GpuBridge, GpuBufferUsage, GpuError, GpuHandle,
-    GpuPipelineDesc, GpuTextureDesc, GpuTextureFormat, GpuVertexLayout, InputError,
-    MAX_CLIPBOARD_BYTES, NavMode, Provider, ReadPoll, ReadRequestId, ResourceBridge, ResourceId,
+    FileError, FileHandle, FilePickPoll, FileRights, FsBridge, GpuBridge, GpuBufferUsage, GpuError,
+    GpuHandle, GpuPipelineDesc, GpuTextureDesc, GpuTextureFormat, GpuVertexLayout, InputError,
+    MAX_CLIPBOARD_BYTES, MEDIA_ABI_EOF, MEDIA_ABI_ERR_BAD_HANDLE, MEDIA_ABI_ERR_INVALID_ARG,
+    MEDIA_ABI_ERR_OOB, MEDIA_ABI_ERR_UNAVAILABLE, MEDIA_ABI_FRAME_META_BYTES, MEDIA_ABI_INFO_BYTES,
+    MEDIA_ABI_OK, MEDIA_ABI_PENDING, MediaAbiBridge, MediaFrameLeaseId, MediaGeneration,
+    MediaPollStatus, NavMode, Provider, ReadPoll, ReadRequestId, ResourceBridge, ResourceId,
     SessionId, WS_MAX_MESSAGE_BYTES, WS_MAX_URL_BYTES, WsBridge, WsChannelId, WsError, WsMessage,
     WsMessageKind, WsPoll, validate_clipboard_text,
 };
@@ -152,6 +155,8 @@ impl ValidatedAbiModule {
                 }
                 "ws_close" => sig.params() == [ValType::I64] && sig.results() == [ValType::I32],
                 "fs_pick_open" => sig.params() == [ValType::I32] && sig.results() == [ValType::I64],
+                "fs_pick_poll" => sig.params().is_empty() && sig.results() == [ValType::I64],
+                "fs_pick_cancel" => sig.params().is_empty() && sig.results() == [ValType::I32],
                 "fs_read" => {
                     sig.params() == [ValType::I64, ValType::I64, ValType::I32, ValType::I32]
                         && sig.results() == [ValType::I32]
@@ -167,6 +172,26 @@ impl ValidatedAbiModule {
                 "clipboard_write" => {
                     sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
                 }
+                "media_open" => sig.params() == [ValType::I64] && sig.results() == [ValType::I64],
+                "media_info" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "media_set_paused" => {
+                    sig.params() == [ValType::I64, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "media_seek" => {
+                    sig.params() == [ValType::I64, ValType::I64] && sig.results() == [ValType::I32]
+                }
+                "media_poll_frame" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "media_release_frame" => {
+                    sig.params() == [ValType::I64, ValType::I64, ValType::I64]
+                        && sig.results() == [ValType::I32]
+                }
+                "media_close" => sig.params() == [ValType::I64] && sig.results() == [ValType::I32],
                 _ => false,
             };
             if !valid_sig {
@@ -234,8 +259,11 @@ struct AbiHostState {
     owned_ws_channels: Vec<WsChannelId>,
     fs_bridge: Option<*mut dyn FsBridge>,
     owned_file_handles: Vec<(i64, FileHandle, FileRights)>,
+    pending_file_pick_rights: Option<FileRights>,
     next_file_token: i64,
     clipboard_bridge: Option<*mut dyn ClipboardBridge>,
+    media_bridge: Option<*mut dyn MediaAbiBridge>,
+    owned_media_handles: Vec<i64>,
 }
 
 struct HostBridgeScope<'a> {
@@ -252,6 +280,7 @@ impl Drop for HostBridgeScope<'_> {
         st.ws_bridge = None;
         st.fs_bridge = None;
         st.clipboard_bridge = None;
+        st.media_bridge = None;
     }
 }
 
@@ -274,6 +303,7 @@ fn map_fs_err_code(err: FileError) -> i32 {
         FileError::Unavailable => -6,
         FileError::Revoked => -7,
         FileError::NotFound => -8,
+        FileError::Pending => -11,
         FileError::IoError => -10,
     }
 }
@@ -412,6 +442,7 @@ impl AbiInstance {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn instantiate(
         owner: SessionId,
         engine: &Engine,
@@ -426,6 +457,29 @@ impl AbiInstance {
         ws: Option<&mut dyn WsBridge>,
         fs: Option<&mut dyn FsBridge>,
         clipboard: Option<&mut dyn ClipboardBridge>,
+    ) -> Result<Self, AbiError> {
+        Self::instantiate_with_media(
+            owner, engine, validated, limits, width, height, gpu, resources, audio, fetch, ws, fs,
+            clipboard, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn instantiate_with_media(
+        owner: SessionId,
+        engine: &Engine,
+        validated: &ValidatedAbiModule,
+        limits: AbiLimits,
+        width: u32,
+        height: u32,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
     ) -> Result<Self, AbiError> {
         let _ = limits.validate_surface_bytes(width, height)?;
 
@@ -1654,9 +1708,14 @@ impl AbiInstance {
                     };
                     caller.data_mut().user_activated = false;
                     // SAFETY: `HostBridgeScope` mantiene válido `fs_bridge` durante la llamada al host.
-                    let res = unsafe { (&mut *bridge_ptr).pick_file(session, rights) };
+                    let res = unsafe { (&mut *bridge_ptr).start_pick_file(session, rights) };
                     match res {
-                        Ok(handle) => {
+                        Ok(FilePickPoll::Pending) => {
+                            caller.data_mut().pending_file_pick_rights = Some(rights);
+                            0
+                        }
+                        Ok(FilePickPoll::Cancelled) => -8,
+                        Ok(FilePickPoll::Ready(handle)) => {
                             let st = caller.data_mut();
                             let Some(next) = st.next_file_token.checked_add(1) else {
                                 // SAFETY: `HostBridgeScope` sigue vivo; revocamos si agotamos tokens.
@@ -1669,6 +1728,69 @@ impl AbiInstance {
                             token
                         }
                         Err(err) => map_fs_err_code(err) as i64,
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "fs_pick_poll",
+                |mut caller: Caller<'_, AbiHostState>| -> i64 {
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().fs_bridge else {
+                        return -6;
+                    };
+                    // SAFETY: `HostBridgeScope` mantiene válido `fs_bridge` durante la llamada al host.
+                    let res = unsafe { (&mut *bridge_ptr).poll_pick_file(session) };
+                    match res {
+                        Ok(FilePickPoll::Pending) => 0,
+                        Ok(FilePickPoll::Cancelled) => {
+                            caller.data_mut().pending_file_pick_rights = None;
+                            -8
+                        }
+                        Ok(FilePickPoll::Ready(handle)) => {
+                            let Some(rights) = caller.data_mut().pending_file_pick_rights.take()
+                            else {
+                                // SAFETY: `HostBridgeScope` sigue vivo; revocamos si no hay solicitud registrada.
+                                let _ = unsafe { (&mut *bridge_ptr).revoke_file(session, handle) };
+                                return -7;
+                            };
+                            let st = caller.data_mut();
+                            let Some(next) = st.next_file_token.checked_add(1) else {
+                                // SAFETY: `HostBridgeScope` sigue vivo; revocamos si agotamos tokens.
+                                let _ = unsafe { (&mut *bridge_ptr).revoke_file(session, handle) };
+                                return -4;
+                            };
+                            let token = st.next_file_token;
+                            st.next_file_token = next;
+                            st.owned_file_handles.push((token, handle, rights));
+                            token
+                        }
+                        Err(err) => {
+                            caller.data_mut().pending_file_pick_rights = None;
+                            map_fs_err_code(err) as i64
+                        }
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "fs_pick_cancel",
+                |mut caller: Caller<'_, AbiHostState>| -> i32 {
+                    let session = caller.data().session;
+                    let Some(bridge_ptr) = caller.data().fs_bridge else {
+                        return -6;
+                    };
+                    caller.data_mut().pending_file_pick_rights = None;
+                    // SAFETY: `HostBridgeScope` mantiene válido `fs_bridge` durante la llamada al host.
+                    match unsafe { (&mut *bridge_ptr).cancel_pick_file(session) } {
+                        Ok(cancelled) => i32::from(cancelled),
+                        Err(err) => map_fs_err_code(err),
                     }
                 },
             )
@@ -1701,6 +1823,17 @@ impl AbiInstance {
                     if end > mem.data(&caller).len() {
                         return -2;
                     }
+                    let offset = offset_raw as u64;
+                    let Ok(cap_u64) = u64::try_from(cap) else {
+                        return -1;
+                    };
+                    if offset
+                        .checked_add(cap_u64)
+                        .and_then(|sum| i64::try_from(sum).ok())
+                        .is_none()
+                    {
+                        return -1;
+                    }
                     let Some(&(_, handle, _)) = caller
                         .data()
                         .owned_file_handles
@@ -1714,23 +1847,21 @@ impl AbiInstance {
                         return -6;
                     };
                     // SAFETY: `HostBridgeScope` mantiene válido `fs_bridge` durante la llamada al host.
-                    let res = unsafe { (&*bridge_ptr).read_file(session, handle) };
+                    let res =
+                        unsafe { (&*bridge_ptr).read_file_range(session, handle, offset, cap) };
                     match res {
                         Ok(bytes) => {
-                            let Ok(offset) = usize::try_from(offset_raw) else {
-                                return 0;
-                            };
-                            if offset >= bytes.len() || cap == 0 {
+                            if bytes.is_empty() {
                                 return 0;
                             }
-                            let avail = bytes.len() - offset;
-                            let n = cap.min(avail);
-                            let Some(copy_end) = start.checked_add(n) else {
+                            if bytes.len() > cap {
+                                return -4;
+                            }
+                            let Some(copy_end) = start.checked_add(bytes.len()) else {
                                 return -2;
                             };
-                            mem.data_mut(&mut caller)[start..copy_end]
-                                .copy_from_slice(&bytes[offset..offset + n]);
-                            i32::try_from(n).unwrap_or(-4)
+                            mem.data_mut(&mut caller)[start..copy_end].copy_from_slice(&bytes);
+                            i32::try_from(bytes.len()).unwrap_or(-4)
                         }
                         Err(err) => {
                             if err == FileError::Revoked {
@@ -1937,6 +2068,256 @@ impl AbiInstance {
             )
             .map_err(|_| AbiError::ExecutionFailed)?;
 
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "media_open",
+                |mut caller: Caller<'_, AbiHostState>, source_handle_raw: i64| -> i64 {
+                    let Some(bridge_ptr) = caller.data().media_bridge else {
+                        return MEDIA_ABI_ERR_UNAVAILABLE as i64;
+                    };
+                    let Ok(source_handle) = u64::try_from(source_handle_raw) else {
+                        return MEDIA_ABI_ERR_BAD_HANDLE as i64;
+                    };
+                    if source_handle == 0 {
+                        return MEDIA_ABI_ERR_BAD_HANDLE as i64;
+                    }
+                    let session = caller.data().session;
+                    // SAFETY: `HostBridgeScope` mantiene válido `media_bridge` durante la llamada al host.
+                    match unsafe { (&mut *bridge_ptr).open(session, source_handle) } {
+                        Ok(handle) => {
+                            let Ok(h_i64) = i64::try_from(handle) else {
+                                let _ = unsafe { (&mut *bridge_ptr).close(session, handle) };
+                                return MEDIA_ABI_ERR_BAD_HANDLE as i64;
+                            };
+                            if h_i64 <= 0 {
+                                let _ = unsafe { (&mut *bridge_ptr).close(session, handle) };
+                                return MEDIA_ABI_ERR_BAD_HANDLE as i64;
+                            }
+                            caller.data_mut().owned_media_handles.push(h_i64);
+                            h_i64
+                        }
+                        Err(err) => err.to_abi_code() as i64,
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "media_info",
+                |mut caller: Caller<'_, AbiHostState>,
+                 handle: i64,
+                 out_ptr: i32,
+                 out_cap_raw: i32|
+                 -> i32 {
+                    let (Ok(start), Ok(cap)) =
+                        (usize::try_from(out_ptr), usize::try_from(out_cap_raw))
+                    else {
+                        return MEDIA_ABI_ERR_OOB;
+                    };
+                    let Some(end) = start.checked_add(cap) else {
+                        return MEDIA_ABI_ERR_OOB;
+                    };
+                    let Some(mem) = guest_memory(&mut caller) else {
+                        return MEDIA_ABI_ERR_OOB;
+                    };
+                    if end > mem.data(&caller).len() {
+                        return MEDIA_ABI_ERR_OOB;
+                    }
+                    if cap < MEDIA_ABI_INFO_BYTES {
+                        return MEDIA_ABI_ERR_INVALID_ARG;
+                    }
+                    if handle <= 0 || !caller.data().owned_media_handles.contains(&handle) {
+                        return MEDIA_ABI_ERR_BAD_HANDLE;
+                    }
+                    let Some(bridge_ptr) = caller.data().media_bridge else {
+                        return MEDIA_ABI_ERR_UNAVAILABLE;
+                    };
+                    let session = caller.data().session;
+                    // SAFETY: `HostBridgeScope` mantiene válido `media_bridge` durante la llamada al host.
+                    match unsafe { (&*bridge_ptr).info(session, handle as u64) } {
+                        Ok(info) => {
+                            let encoded = info.encode();
+                            mem.data_mut(&mut caller)[start..start + MEDIA_ABI_INFO_BYTES]
+                                .copy_from_slice(&encoded);
+                            MEDIA_ABI_OK
+                        }
+                        Err(err) => err.to_abi_code(),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "media_set_paused",
+                |caller: Caller<'_, AbiHostState>, handle: i64, paused: i32| -> i32 {
+                    if paused != 0 && paused != 1 {
+                        return MEDIA_ABI_ERR_INVALID_ARG;
+                    }
+                    if handle <= 0 || !caller.data().owned_media_handles.contains(&handle) {
+                        return MEDIA_ABI_ERR_BAD_HANDLE;
+                    }
+                    let Some(bridge_ptr) = caller.data().media_bridge else {
+                        return MEDIA_ABI_ERR_UNAVAILABLE;
+                    };
+                    let session = caller.data().session;
+                    // SAFETY: `HostBridgeScope` mantiene válido `media_bridge` durante la llamada al host.
+                    match unsafe {
+                        (&mut *bridge_ptr).set_paused(session, handle as u64, paused == 1)
+                    } {
+                        Ok(()) => MEDIA_ABI_OK,
+                        Err(err) => err.to_abi_code(),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "media_seek",
+                |caller: Caller<'_, AbiHostState>, handle: i64, pos_raw: i64| -> i32 {
+                    let Ok(pos_ms) = u64::try_from(pos_raw) else {
+                        return MEDIA_ABI_ERR_INVALID_ARG;
+                    };
+                    if handle <= 0 || !caller.data().owned_media_handles.contains(&handle) {
+                        return MEDIA_ABI_ERR_BAD_HANDLE;
+                    }
+                    let Some(bridge_ptr) = caller.data().media_bridge else {
+                        return MEDIA_ABI_ERR_UNAVAILABLE;
+                    };
+                    let session = caller.data().session;
+                    // SAFETY: `HostBridgeScope` mantiene válido `media_bridge` durante la llamada al host.
+                    match unsafe { (&mut *bridge_ptr).seek(session, handle as u64, pos_ms) } {
+                        Ok(_) => MEDIA_ABI_OK,
+                        Err(err) => err.to_abi_code(),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "media_poll_frame",
+                |mut caller: Caller<'_, AbiHostState>,
+                 handle: i64,
+                 out_ptr: i32,
+                 out_cap_raw: i32|
+                 -> i32 {
+                    let (Ok(start), Ok(cap)) =
+                        (usize::try_from(out_ptr), usize::try_from(out_cap_raw))
+                    else {
+                        return MEDIA_ABI_ERR_OOB;
+                    };
+                    let Some(end) = start.checked_add(cap) else {
+                        return MEDIA_ABI_ERR_OOB;
+                    };
+                    let Some(mem) = guest_memory(&mut caller) else {
+                        return MEDIA_ABI_ERR_OOB;
+                    };
+                    if end > mem.data(&caller).len() {
+                        return MEDIA_ABI_ERR_OOB;
+                    }
+                    if cap < MEDIA_ABI_FRAME_META_BYTES {
+                        return MEDIA_ABI_ERR_INVALID_ARG;
+                    }
+                    if handle <= 0 || !caller.data().owned_media_handles.contains(&handle) {
+                        return MEDIA_ABI_ERR_BAD_HANDLE;
+                    }
+                    let Some(bridge_ptr) = caller.data().media_bridge else {
+                        return MEDIA_ABI_ERR_UNAVAILABLE;
+                    };
+                    let session = caller.data().session;
+                    // SAFETY: `HostBridgeScope` mantiene válido `media_bridge` durante la llamada al host.
+                    match unsafe { (&mut *bridge_ptr).poll_frame(session, handle as u64) } {
+                        Ok(meta) => {
+                            let encoded = meta.encode();
+                            mem.data_mut(&mut caller)[start..start + MEDIA_ABI_FRAME_META_BYTES]
+                                .copy_from_slice(&encoded);
+                            match meta.status {
+                                MediaPollStatus::Ready => MEDIA_ABI_OK,
+                                MediaPollStatus::Pending => MEDIA_ABI_PENDING,
+                                MediaPollStatus::Eof => MEDIA_ABI_EOF,
+                            }
+                        }
+                        Err(err) => err.to_abi_code(),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "media_release_frame",
+                |caller: Caller<'_, AbiHostState>,
+                 handle: i64,
+                 lease_raw: i64,
+                 gen_raw: i64|
+                 -> i32 {
+                    let (Ok(lease_id), Ok(generation)) =
+                        (u64::try_from(lease_raw), u64::try_from(gen_raw))
+                    else {
+                        return MEDIA_ABI_ERR_INVALID_ARG;
+                    };
+                    if handle <= 0 || !caller.data().owned_media_handles.contains(&handle) {
+                        return MEDIA_ABI_ERR_BAD_HANDLE;
+                    }
+                    let Some(bridge_ptr) = caller.data().media_bridge else {
+                        return MEDIA_ABI_ERR_UNAVAILABLE;
+                    };
+                    let session = caller.data().session;
+                    // SAFETY: `HostBridgeScope` mantiene válido `media_bridge` durante la llamada al host.
+                    match unsafe {
+                        (&mut *bridge_ptr).release_frame(
+                            session,
+                            handle as u64,
+                            MediaFrameLeaseId(lease_id),
+                            MediaGeneration(generation),
+                        )
+                    } {
+                        Ok(()) => MEDIA_ABI_OK,
+                        Err(err) => err.to_abi_code(),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "media_close",
+                |mut caller: Caller<'_, AbiHostState>, handle: i64| -> i32 {
+                    if handle <= 0 {
+                        return MEDIA_ABI_ERR_BAD_HANDLE;
+                    }
+                    let Some(pos) = caller
+                        .data()
+                        .owned_media_handles
+                        .iter()
+                        .position(|h| *h == handle)
+                    else {
+                        return MEDIA_ABI_ERR_BAD_HANDLE;
+                    };
+                    let Some(bridge_ptr) = caller.data().media_bridge else {
+                        return MEDIA_ABI_ERR_UNAVAILABLE;
+                    };
+                    caller.data_mut().owned_media_handles.swap_remove(pos);
+                    let session = caller.data().session;
+                    // SAFETY: `HostBridgeScope` mantiene válido `media_bridge` durante la llamada al host.
+                    match unsafe { (&mut *bridge_ptr).close(session, handle as u64) } {
+                        Ok(()) => MEDIA_ABI_OK,
+                        Err(err) => err.to_abi_code(),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
         let store_limits = StoreLimitsBuilder::new()
             .instances(1)
             .memories(1)
@@ -1970,8 +2351,11 @@ impl AbiInstance {
             owned_ws_channels: Vec::new(),
             fs_bridge: None,
             owned_file_handles: Vec::new(),
+            pending_file_pick_rights: None,
             next_file_token: 1,
             clipboard_bridge: None,
+            media_bridge: None,
+            owned_media_handles: Vec::new(),
         };
         let mut store = Store::new(engine, state);
         store.limiter(|st| &mut st.store_limits);
@@ -2034,6 +2418,13 @@ impl AbiInstance {
                     unsafe { std::mem::transmute(raw) };
                 store.data_mut().clipboard_bridge = Some(erased);
             }
+            if let Some(bridge) = media {
+                let raw: *mut (dyn MediaAbiBridge + '_) = bridge;
+                // SAFETY: `HostBridgeScope` borra `media_bridge` en `Drop` antes de que finalice el préstamo `media`.
+                let erased: *mut (dyn MediaAbiBridge + 'static) =
+                    unsafe { std::mem::transmute(raw) };
+                store.data_mut().media_bridge = Some(erased);
+            }
             let scope = HostBridgeScope { store: &mut store };
             let res = init_fn
                 .call(
@@ -2087,6 +2478,13 @@ impl AbiInstance {
                         let _ = unsafe { (&mut *bridge_ptr).revoke_file(owner, h) };
                     }
                 }
+                if let Some(bridge_ptr) = scope.store.data().media_bridge {
+                    let handles = std::mem::take(&mut scope.store.data_mut().owned_media_handles);
+                    for h in handles.into_iter().rev() {
+                        // SAFETY: `bridge_ptr` sigue vivo mientras `scope` no se haya soltado.
+                        let _ = unsafe { (&mut *bridge_ptr).close(owner, h as u64) };
+                    }
+                }
             }
             res
         };
@@ -2121,6 +2519,26 @@ impl AbiInstance {
         ws: Option<&mut dyn WsBridge>,
         fs: Option<&mut dyn FsBridge>,
         clipboard: Option<&mut dyn ClipboardBridge>,
+    ) -> Result<AbiFrameReport, AbiError> {
+        self.step_frame_with_media(
+            dt_ms, now_ms, events, gpu, resources, audio, fetch, ws, fs, clipboard, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn step_frame_with_media(
+        &mut self,
+        dt_ms: u32,
+        now_ms: u64,
+        events: Vec<AbiEvent>,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
     ) -> Result<AbiFrameReport, AbiError> {
         {
             let st = self.store.data_mut();
@@ -2184,6 +2602,13 @@ impl AbiInstance {
                     unsafe { std::mem::transmute(raw) };
                 self.store.data_mut().clipboard_bridge = Some(erased);
             }
+            if let Some(bridge) = media {
+                let raw: *mut (dyn MediaAbiBridge + '_) = bridge;
+                // SAFETY: `HostBridgeScope` limpia `media_bridge` en `Drop` antes de salir de este bloque.
+                let erased: *mut (dyn MediaAbiBridge + 'static) =
+                    unsafe { std::mem::transmute(raw) };
+                self.store.data_mut().media_bridge = Some(erased);
+            }
             let scope = HostBridgeScope {
                 store: &mut self.store,
             };
@@ -2205,7 +2630,7 @@ impl AbiInstance {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn destroy_bridge_resources(
+    pub(crate) fn destroy_bridge_resources_with_media(
         &mut self,
         gpu: Option<&mut dyn GpuBridge>,
         resources: Option<&mut dyn ResourceBridge>,
@@ -2213,6 +2638,7 @@ impl AbiInstance {
         fetch: Option<&mut dyn FetchBridge>,
         ws: Option<&mut dyn WsBridge>,
         fs: Option<&mut dyn FsBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
     ) {
         let handles = std::mem::take(&mut self.store.data_mut().owned_gpu_handles);
         let reqs = std::mem::take(&mut self.store.data_mut().owned_read_requests);
@@ -2220,7 +2646,19 @@ impl AbiInstance {
         let fetches = std::mem::take(&mut self.store.data_mut().owned_fetch_requests);
         let channels = std::mem::take(&mut self.store.data_mut().owned_ws_channels);
         let file_handles = std::mem::take(&mut self.store.data_mut().owned_file_handles);
+        let had_pending_pick = self
+            .store
+            .data_mut()
+            .pending_file_pick_rights
+            .take()
+            .is_some();
+        let media_handles = std::mem::take(&mut self.store.data_mut().owned_media_handles);
         let session = self.store.data().session;
+        if let Some(bridge) = media {
+            for h in media_handles.into_iter().rev() {
+                let _ = bridge.close(session, h as u64);
+            }
+        }
         if let Some(bridge) = gpu {
             for (h, _) in handles.into_iter().rev() {
                 let _ = bridge.destroy_handle(session, h);
@@ -2247,6 +2685,9 @@ impl AbiInstance {
             }
         }
         if let Some(bridge) = fs {
+            if had_pending_pick {
+                let _ = bridge.cancel_pick_file(session);
+            }
             for (_, h, _) in file_handles.into_iter().rev() {
                 let _ = bridge.revoke_file(session, h);
             }
@@ -2457,6 +2898,27 @@ impl AbiManager {
         fs: Option<&mut dyn FsBridge>,
         clipboard: Option<&mut dyn ClipboardBridge>,
     ) -> Result<AbiInstanceId, AbiError> {
+        self.spawn_with_media_bridge(
+            owner, bytes, width, height, gpu, resources, audio, fetch, ws, fs, clipboard, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_media_bridge(
+        &mut self,
+        owner: SessionId,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
+    ) -> Result<AbiInstanceId, AbiError> {
         if self.instances.len() >= self.limits.max_instances {
             return Err(AbiError::InstanceLimitExceeded);
         }
@@ -2472,7 +2934,7 @@ impl AbiManager {
             .next_id
             .checked_add(1)
             .ok_or(AbiError::InstanceLimitExceeded)?;
-        let instance = AbiInstance::instantiate(
+        let instance = AbiInstance::instantiate_with_media(
             owner,
             engine,
             &validated,
@@ -2486,6 +2948,7 @@ impl AbiManager {
             ws,
             fs,
             clipboard,
+            media,
         )?;
         let id = AbiInstanceId(self.next_id);
         self.next_id = next_id;
@@ -2621,6 +3084,29 @@ impl AbiManager {
         fs: Option<&mut dyn FsBridge>,
         clipboard: Option<&mut dyn ClipboardBridge>,
     ) -> Result<AbiFrameReport, AbiError> {
+        self.step_frame_with_media_bridge(
+            caller, id, dt_ms, now_ms, events, gpu, resources, audio, fetch, ws, fs, clipboard,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_frame_with_media_bridge(
+        &mut self,
+        caller: SessionId,
+        id: AbiInstanceId,
+        dt_ms: u32,
+        now_ms: u64,
+        events: Vec<AbiEvent>,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
+    ) -> Result<AbiFrameReport, AbiError> {
         let entry = self
             .instances
             .get_mut(&id.0)
@@ -2628,8 +3114,8 @@ impl AbiManager {
         if entry.owner != caller {
             return Err(AbiError::WrongOwner);
         }
-        entry.instance.step_frame(
-            dt_ms, now_ms, events, gpu, resources, audio, fetch, ws, fs, clipboard,
+        entry.instance.step_frame_with_media(
+            dt_ms, now_ms, events, gpu, resources, audio, fetch, ws, fs, clipboard, media,
         )
     }
 
@@ -2705,6 +3191,22 @@ impl AbiManager {
         ws: Option<&mut dyn WsBridge>,
         fs: Option<&mut dyn FsBridge>,
     ) -> Result<(), AbiError> {
+        self.destroy_with_media_bridge(caller, id, gpu, resources, audio, fetch, ws, fs, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn destroy_with_media_bridge(
+        &mut self,
+        caller: SessionId,
+        id: AbiInstanceId,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
+    ) -> Result<(), AbiError> {
         let entry = self
             .instances
             .get(&id.0)
@@ -2715,7 +3217,7 @@ impl AbiManager {
         if let Some(mut removed) = self.instances.remove(&id.0) {
             removed
                 .instance
-                .destroy_bridge_resources(gpu, resources, audio, fetch, ws, fs);
+                .destroy_bridge_resources_with_media(gpu, resources, audio, fetch, ws, fs, media);
         }
         Ok(())
     }

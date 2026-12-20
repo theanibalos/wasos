@@ -11,9 +11,29 @@ fn main() -> ExitCode {
             return wasos_app::run_abi_child();
         }
         if arg == "--desktop" {
-            let path = args.next().map(PathBuf::from);
-            if args.next().is_none() {
-                return wasos_app::run_desktop(path.as_deref());
+            let mut path: Option<PathBuf> = None;
+            let mut fixture: Option<PathBuf> = None;
+            let mut valid = true;
+            while let Some(next) = args.next() {
+                if next == "--media-fixture" {
+                    let Some(mp4) = args.next() else {
+                        valid = false;
+                        break;
+                    };
+                    if fixture.is_some() {
+                        valid = false;
+                        break;
+                    }
+                    fixture = Some(PathBuf::from(mp4));
+                } else if path.is_none() {
+                    path = Some(PathBuf::from(next));
+                } else {
+                    valid = false;
+                    break;
+                }
+            }
+            if valid {
+                return wasos_app::run_desktop_with_fixture(path.as_deref(), fixture.as_deref());
             }
         }
         if arg == "--serve"
@@ -32,7 +52,7 @@ fn main() -> ExitCode {
                     };
                     if args.next().is_some() {
                         eprintln!(
-                            "uso: wasos-app [--worker-child | --abi-child | --desktop [url|app.wasm] | --serve <dir> [--port 8443]]"
+                            "uso: wasos-app [--worker-child | --abi-child | --desktop [url|app.wasm] [--media-fixture <archivo.mp4>] | --serve <dir> [--port 8443]]"
                         );
                         return ExitCode::from(2);
                     }
@@ -40,7 +60,7 @@ fn main() -> ExitCode {
                 }
                 Some(_) => {
                     eprintln!(
-                        "uso: wasos-app [--worker-child | --abi-child | --desktop [url|app.wasm] | --serve <dir> [--port 8443]]"
+                        "uso: wasos-app [--worker-child | --abi-child | --desktop [url|app.wasm] [--media-fixture <archivo.mp4>] | --serve <dir> [--port 8443]]"
                     );
                     return ExitCode::from(2);
                 }
@@ -48,7 +68,7 @@ fn main() -> ExitCode {
             return wasos_app::run_serve(&dir, port);
         }
         eprintln!(
-            "uso: wasos-app [--worker-child | --abi-child | --desktop [url|app.wasm] | --serve <dir> [--port 8443]]"
+            "uso: wasos-app [--worker-child | --abi-child | --desktop [url|app.wasm] [--media-fixture <archivo.mp4>] | --serve <dir> [--port 8443]]"
         );
         return ExitCode::from(2);
     }

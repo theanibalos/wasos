@@ -2,9 +2,44 @@ use super::Host;
 use std::net::SocketAddr;
 use wasos_protocol::{
     AbiInstanceId, AbiNavRequest, AppRoute, BlockError, ContentHash, HttpsError, LoadError,
-    LoadSource, LoadedWasmApp, MAX_MANIFEST_BYTES, ManifestError, NavDecision, NavGeneration,
-    NavMode, NetUrl, ResourceId, SessionId, VerifiedOrigin, sha256,
+    LoadSource, LoadedWasmApp, MAX_MANIFEST_BYTES, ManifestError, NavDecision, NavError,
+    NavGeneration, NavMode, NetUrl, ResourceId, SessionId, VerifiedOrigin, sha256,
 };
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedLocalApp {
+    pub origin: VerifiedOrigin,
+    pub hash: ContentHash,
+    pub instance: AbiInstanceId,
+    pub bytes_len: usize,
+}
+
+struct ProvisionalLoadGuard<'a> {
+    host: &'a Host,
+    session: SessionId,
+}
+
+impl<'a> ProvisionalLoadGuard<'a> {
+    fn acquire(host: &'a Host, session: SessionId) -> Result<Self, LoadError> {
+        let inserted = host
+            .nav_instances
+            .borrow_mut()
+            .provisional_sessions
+            .insert(session.0);
+        if !inserted {
+            return Err(LoadError::Nav(NavError::StaleGeneration));
+        }
+        Ok(Self { host, session })
+    }
+}
+
+impl Drop for ProvisionalLoadGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.host.nav_instances.try_borrow_mut() {
+            state.provisional_sessions.remove(&self.session.0);
+        }
+    }
+}
 
 impl Host {
     #[allow(clippy::too_many_arguments)]
@@ -81,6 +116,16 @@ impl Host {
         let origin = Self::origin_for_url(&url)?;
         let route = AppRoute::parse(url.path_and_query()).map_err(LoadError::Nav)?;
 
+        if !record_nav {
+            let cur = self
+                .nav_current(session)
+                .map_err(LoadError::Nav)?
+                .ok_or(LoadError::Nav(NavError::StaleGeneration))?;
+            if cur.origin != origin || cur.route != route {
+                return Err(LoadError::Nav(NavError::StaleGeneration));
+            }
+        }
+
         let (bytes, hash, source) = match known_hash {
             Some(expected_hash) => match self.cache_get(&origin, expected_hash) {
                 Ok(cached) => (cached, expected_hash, LoadSource::CacheHit),
@@ -90,22 +135,90 @@ impl Host {
         };
 
         let bytes_len = bytes.len();
+        let _provisional = ProvisionalLoadGuard::acquire(self, session)?;
         let instance = self
-            .spawn_abi_app(session, &bytes, width, height)
+            .spawn_abi_app_provisional(session, &bytes, width, height)
             .map_err(LoadError::Abi)?;
-        if record_nav && let Err(err) = self.host_navigate(session, origin.clone(), route) {
-            let _ = self.destroy_abi_app(session, instance);
-            return Err(LoadError::Nav(err));
-        }
-        if let Some(prev) = prev_instance {
+        let entry = if record_nav {
+            match self.host_navigate(session, origin.clone(), route) {
+                Ok(entry) => entry,
+                Err(err) => {
+                    let _ = self.destroy_abi_app(session, instance);
+                    return Err(LoadError::Nav(err));
+                }
+            }
+        } else {
+            match self.nav_current(session) {
+                Ok(Some(entry)) if entry.origin == origin && entry.route == route => entry,
+                Ok(_) => {
+                    let _ = self.destroy_abi_app(session, instance);
+                    return Err(LoadError::Nav(NavError::StaleGeneration));
+                }
+                Err(err) => {
+                    let _ = self.destroy_abi_app(session, instance);
+                    return Err(LoadError::Nav(err));
+                }
+            }
+        };
+        self.bind_instance_nav(session, instance, entry.origin.clone(), entry.generation);
+        if let Some(prev) = prev_instance
+            && prev != instance
+        {
             let _ = self.destroy_abi_app(session, prev);
         }
 
         Ok(LoadedWasmApp {
-            origin,
+            origin: entry.origin,
             url,
             hash,
             source,
+            instance,
+            bytes_len,
+        })
+    }
+
+    /// Carga un módulo local con `wasos_init` provisional (sin autoridad heredada),
+    /// confirma la navegación a `origin` `/local.wasm`, vincula `(session, instance)`
+    /// a `(origin, generation)` y destruye `prev_instance` solo tras confirmar.
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_local_wasm(
+        &self,
+        session: SessionId,
+        origin: VerifiedOrigin,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        prev_instance: Option<AbiInstanceId>,
+    ) -> Result<LoadedLocalApp, LoadError> {
+        if self.abi.borrow().is_none() || self.nav.borrow().is_none() {
+            return Err(LoadError::Unavailable);
+        }
+        if !self.sessions.borrow().contains_key(&session.0) {
+            return Err(LoadError::Unavailable);
+        }
+        let route = AppRoute::parse("/local.wasm").map_err(LoadError::Nav)?;
+        let hash = sha256(bytes);
+        let bytes_len = bytes.len();
+        let _provisional = ProvisionalLoadGuard::acquire(self, session)?;
+        let instance = self
+            .spawn_abi_app_provisional(session, bytes, width, height)
+            .map_err(LoadError::Abi)?;
+        let entry = match self.host_navigate(session, origin, route) {
+            Ok(entry) => entry,
+            Err(err) => {
+                let _ = self.destroy_abi_app(session, instance);
+                return Err(LoadError::Nav(err));
+            }
+        };
+        self.bind_instance_nav(session, instance, entry.origin.clone(), entry.generation);
+        if let Some(prev) = prev_instance
+            && prev != instance
+        {
+            let _ = self.destroy_abi_app(session, prev);
+        }
+        Ok(LoadedLocalApp {
+            origin: entry.origin,
+            hash,
             instance,
             bytes_len,
         })

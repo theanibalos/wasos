@@ -9,6 +9,7 @@ mod fs;
 mod gpu;
 mod https;
 mod input;
+mod media;
 mod nav;
 mod net;
 mod shell;
@@ -17,14 +18,15 @@ mod surface;
 mod worker;
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::Receiver;
 use wasos_kernel::{Kernel, Port};
-use wasos_protocol::{Executor, Provider, SessionId, WorkerError};
+use wasos_protocol::{Executor, NavGeneration, Provider, SessionId, VerifiedOrigin, WorkerError};
 
 pub use abi::AbiStats;
 pub use audio::AudioStats;
 pub use blocks::{AsyncBlocksStats, BlocksStats};
+pub use browser::LoadedLocalApp;
 pub use cache::CacheStats;
 pub use data::DataPlaneStats;
 pub use display::DisplayStats;
@@ -32,6 +34,11 @@ pub use fs::FsStats;
 pub use gpu::GpuStats;
 pub use https::HttpsStats;
 pub use input::InputStats;
+pub use media::{
+    AudioFramePoll, AudioQueueStats, AudioStreamInfo, DecodedAudioFrame, DecodedVideoFrame,
+    MediaPlaybackSnapshot, MediaPlaybackStats, MediaStats, Mp4ProbeResult, VideoFramePoll,
+    VideoStreamInfo,
+};
 pub use nav::NavStats;
 pub use net::NetStats;
 pub use shell::ChromeSnapshot;
@@ -60,6 +67,8 @@ pub(crate) use https::HttpsBackend;
 #[allow(unused_imports)]
 pub(crate) use input::InputBackend;
 #[allow(unused_imports)]
+pub(crate) use media::MediaBackend;
+#[allow(unused_imports)]
 pub(crate) use nav::NavBackend;
 #[allow(unused_imports)]
 pub(crate) use net::NetBackend;
@@ -73,6 +82,36 @@ pub(crate) use surface::SurfaceBackend;
 pub(super) type Outcome = Result<i32, WorkerError>;
 pub(super) type Launch = Box<dyn Fn() -> (Box<dyn Executor>, Box<dyn Provider>)>;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct InstanceNavBinding {
+    pub(super) origin: VerifiedOrigin,
+    pub(super) generation: NavGeneration,
+}
+
+#[derive(Default)]
+pub(super) struct NavInstanceState {
+    pub(super) provisional_sessions: BTreeSet<u64>,
+    pub(super) bindings: BTreeMap<(u64, u64), InstanceNavBinding>,
+}
+
+impl NavInstanceState {
+    pub(super) fn invalidate_nav(&mut self) {
+        for binding in self.bindings.values_mut() {
+            binding.generation = NavGeneration(0);
+        }
+    }
+
+    pub(super) fn close_session(&mut self, session: SessionId) {
+        self.provisional_sessions.remove(&session.0);
+        self.bindings.retain(|(sid, _), _| *sid != session.0);
+    }
+
+    pub(super) fn clear_all(&mut self) {
+        self.provisional_sessions.clear();
+        self.bindings.clear();
+    }
+}
+
 #[derive(Default)]
 pub struct Host {
     pub(crate) kernel: RefCell<Kernel>,
@@ -83,6 +122,7 @@ pub struct Host {
     input: RefCell<Option<(u64, Box<dyn InputBackend>)>>,
     fs: RefCell<Option<(u64, Box<dyn FsBackend>)>>,
     fs_picker: RefCell<fs::FsPickerState>,
+    nav_instances: RefCell<NavInstanceState>,
     net: RefCell<Option<(u64, Box<dyn NetBackend>)>>,
     https: RefCell<Option<(u64, Box<dyn HttpsBackend>)>>,
     nav: RefCell<Option<(u64, Box<dyn NavBackend>)>>,
@@ -93,6 +133,8 @@ pub struct Host {
     gpu: RefCell<Option<(u64, Box<dyn GpuBackend>)>>,
     audio: RefCell<Option<(u64, Box<dyn AudioBackend>)>>,
     storage: RefCell<Option<(u64, Box<dyn StorageBackend>)>>,
+    media: RefCell<Option<(u64, Box<dyn MediaBackend>)>>,
+    media_playback: RefCell<media::MediaPlaybackState>,
     sessions: RefCell<BTreeMap<u64, Active>>,
 }
 
@@ -176,6 +218,12 @@ impl Host {
         {
             backend.clear_runtime();
         }
+        self.clear_media_playbacks();
+        if let Ok(mut media) = self.media.try_borrow_mut()
+            && let Some((_, backend)) = media.as_mut()
+        {
+            backend.clear_all();
+        }
         if let Ok(mut gpu) = self.gpu.try_borrow_mut()
             && let Some((_, backend)) = gpu.as_mut()
         {
@@ -190,6 +238,9 @@ impl Host {
             && let Some((_, backend)) = input.as_mut()
         {
             backend.clear_all();
+        }
+        if let Ok(mut nav_instances) = self.nav_instances.try_borrow_mut() {
+            nav_instances.clear_all();
         }
         if let Ok(mut fs_picker) = self.fs_picker.try_borrow_mut() {
             fs_picker.clear_all();
@@ -231,6 +282,10 @@ impl Host {
         if let Some((_, backend)) = self.abi.borrow_mut().as_mut() {
             backend.close_session(sid);
         }
+        self.close_media_playbacks_for_session(sid);
+        if let Some((_, backend)) = self.media.borrow_mut().as_mut() {
+            backend.close_session(sid);
+        }
         if let Some((_, backend)) = self.audio.borrow_mut().as_mut() {
             backend.close_session(sid);
         }
@@ -251,6 +306,9 @@ impl Host {
         }
         if let Some((_, backend)) = self.net.borrow_mut().as_mut() {
             backend.close_session(sid);
+        }
+        if let Ok(mut nav_instances) = self.nav_instances.try_borrow_mut() {
+            nav_instances.close_session(sid);
         }
         if let Ok(mut fs_picker) = self.fs_picker.try_borrow_mut() {
             fs_picker.close_session(sid);

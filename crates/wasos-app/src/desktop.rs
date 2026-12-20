@@ -1,29 +1,85 @@
 use crate::{Host, boot};
+use wasos_protocol::{AbiError, AbiEvent, AbiEventKind, AbiFrameReport, VerifiedOrigin};
 
-pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process::ExitCode {
+struct DesktopTab {
+    tab: wasos_protocol::TabId,
+    session: wasos_protocol::SessionId,
+    surface: wasos_protocol::SurfaceId,
+    instance: Option<wasos_protocol::AbiInstanceId>,
+    origin: VerifiedOrigin,
+    label: String,
+    url: String,
+    badge: String,
+    alert: Option<String>,
+    pending_resize: Option<(u32, u32)>,
+}
+
+enum TabFrameOutcome {
+    Idle,
+    Stepped {
+        inst: wasos_protocol::AbiInstanceId,
+        report: AbiFrameReport,
+    },
+    TabFailed {
+        cleared_confirm: bool,
+    },
+    GlobalUnavailable(AbiError),
+}
+
+fn step_active_tab_frame(
+    host: &Host,
+    tab: &mut DesktopTab,
+    dt: u32,
+    now: u64,
+    pending_confirm: &mut Option<String>,
+) -> TabFrameOutcome {
+    let Some(inst) = tab.instance else {
+        tab.pending_resize = None;
+        return TabFrameOutcome::Idle;
+    };
+    let extra: Vec<AbiEvent> = tab
+        .pending_resize
+        .take()
+        .map(|(rw, rh)| {
+            vec![AbiEvent {
+                kind: AbiEventKind::Resize,
+                a: rw,
+                b: rh,
+                c: 1000,
+            }]
+        })
+        .unwrap_or_default();
+    match host.step_tab_frame_isolated(tab.session, &mut tab.instance, tab.surface, dt, now, &extra)
+    {
+        Ok(Some(report)) => TabFrameOutcome::Stepped { inst, report },
+        Ok(None) => TabFrameOutcome::Idle,
+        Err(AbiError::Unavailable) => TabFrameOutcome::GlobalUnavailable(AbiError::Unavailable),
+        Err(err) => {
+            tab.pending_resize = None;
+            tab.badge = "ERROR".to_owned();
+            tab.alert = Some(format!(
+                "ERROR EN FRAME: {err:?} (R recargar, Ctrl+W cerrar)"
+            ));
+            let cleared_confirm = pending_confirm.take().is_some();
+            TabFrameOutcome::TabFailed { cleared_confirm }
+        }
+    }
+}
+
+pub(super) fn run_desktop_window(
+    path: Option<&std::path::Path>,
+    fixture_path: Option<&std::path::Path>,
+) -> std::process::ExitCode {
     use std::collections::BTreeMap;
     use std::net::{SocketAddr, ToSocketAddrs};
     use wasos_protocol::{
-        AbiEvent, AbiEventKind, AppRoute, BackgroundTabPolicy, BackgroundTabScheduler,
-        ChromeBarState, ChromeTabBarItem, ContentHash, DisplayConfig, DisplayEvent, LoadError,
-        LoadSource, NavDecision, NetUrl, VerifiedOrigin, is_public_ip, sha256,
+        AppRoute, BackgroundTabPolicy, BackgroundTabScheduler, ChromeBarState, ChromeTabBarItem,
+        ContentHash, DisplayConfig, DisplayEvent, LoadError, LoadSource, NavDecision, NetUrl,
+        is_public_ip,
     };
 
     const MAX_DESKTOP_WASM_BYTES: u64 = 2 * 1024 * 1024;
     const DEFAULT_DOCKER_INDEX: &str = "http://localhost:8080/index.wasm";
-
-    struct DesktopTab {
-        tab: wasos_protocol::TabId,
-        session: wasos_protocol::SessionId,
-        surface: wasos_protocol::SurfaceId,
-        instance: Option<wasos_protocol::AbiInstanceId>,
-        origin: VerifiedOrigin,
-        label: String,
-        url: String,
-        badge: String,
-        alert: Option<String>,
-        pending_resize: Option<(u32, u32)>,
-    }
 
     fn short_hash(hash: &ContentHash) -> String {
         let b = hash.0;
@@ -86,24 +142,25 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
             content_size.0.clamp(160, 1024),
             content_size.1.clamp(100, 768),
         );
-        let local_hash = sha256(&local_bytes);
-        match host.spawn_abi_app(tab.session, &local_bytes, init_w, init_h) {
-            Ok(inst) => {
-                if let Some(prev) = tab.instance.replace(inst) {
-                    let _ = host.destroy_abi_app(tab.session, prev);
-                }
-                let local_origin = file_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .and_then(|n| VerifiedOrigin::local(n).ok())
-                    .unwrap_or_else(|| VerifiedOrigin::local("app.wasm").unwrap());
-                if let Ok(route) = AppRoute::parse("/local.wasm") {
-                    let _ = host.host_navigate(tab.session, local_origin.clone(), route);
-                }
-                tab.origin = local_origin;
+        let local_origin = file_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| VerifiedOrigin::local(n).ok())
+            .unwrap_or_else(|| VerifiedOrigin::local("app.wasm").unwrap());
+        match host.load_local_wasm(
+            tab.session,
+            local_origin,
+            &local_bytes,
+            init_w,
+            init_h,
+            tab.instance,
+        ) {
+            Ok(loaded) => {
+                tab.instance = Some(loaded.instance);
+                tab.origin = loaded.origin;
                 tab.label = "Local".to_owned();
                 tab.url = raw_path.to_owned();
-                tab.badge = format!("LOCAL {}", short_hash(&local_hash));
+                tab.badge = format!("LOCAL {}", short_hash(&loaded.hash));
                 tab.alert = None;
                 tab.pending_resize = Some(content_size);
             }
@@ -188,6 +245,18 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
                 }
             }
             Err(err) => {
+                if !record_nav {
+                    // La navegación ya avanzó en `NavManager`: destruir instancia vieja para
+                    // nunca mostrar la identidad nueva sobre contenido anterior.
+                    if let Some(prev) = tab.instance.take() {
+                        let _ = host.destroy_abi_app(tab.session, prev);
+                    }
+                    if let Ok(Some(entry)) = host.nav_current(tab.session) {
+                        tab.origin = entry.origin;
+                        tab.url = format_entry_url(&tab.origin, &entry.route);
+                    }
+                    tab.badge = "ERROR".to_owned();
+                }
                 tab.alert = Some(format!("SIN CONEXION / BLOQUEADO: {err:?}"));
             }
         }
@@ -316,6 +385,31 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
         );
     } else {
         load_local_into_tab(&host, (cfg.width, cfg.height), &mut tabs[0], &initial_url);
+        if let Some(mp4) = fixture_path
+            && tabs[0].instance.is_some()
+            && let Ok(Some(entry)) = host.nav_current(tabs[0].session)
+        {
+            let helper = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|dir| dir.join("wasos-media-helper")));
+            match helper {
+                Some(helper_path) => {
+                    if let Err(err) = host.media_open_mp4_fixture(
+                        tabs[0].session,
+                        entry.generation,
+                        mp4,
+                        &helper_path,
+                    ) {
+                        tabs[0].alert = Some(format!("MP4 BLOQUEADO: {err:?}"));
+                    } else {
+                        tabs[0].badge = "MP4 LOCAL".to_owned();
+                    }
+                }
+                None => {
+                    tabs[0].alert = Some("MP4 BLOQUEADO: falta wasos-media-helper".to_owned());
+                }
+            }
+        }
     }
 
     let mut active_idx = 0usize;
@@ -549,19 +643,24 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
                     let csize = window.content_size();
                     if is_web_url(&tabs[active_idx].url) {
                         let sid = tabs[active_idx].session;
-                        let target = match host.nav_reload(sid) {
-                            Ok(entry) => format_entry_url(&entry.origin, &entry.route),
-                            Err(_) => tabs[active_idx].url.clone(),
-                        };
-                        load_url_into_tab(
-                            &host,
-                            csize,
-                            &mut tabs[active_idx],
-                            &mut url_hashes,
-                            &target,
-                            false,
-                            None,
-                        );
+                        match host.nav_reload(sid) {
+                            Ok(entry) => {
+                                let target = format_entry_url(&entry.origin, &entry.route);
+                                load_url_into_tab(
+                                    &host,
+                                    csize,
+                                    &mut tabs[active_idx],
+                                    &mut url_hashes,
+                                    &target,
+                                    false,
+                                    None,
+                                );
+                            }
+                            Err(err) => {
+                                tabs[active_idx].alert =
+                                    Some(format!("RECARGA BLOQUEADA: {err:?}"));
+                            }
+                        }
                     } else {
                         let path_str = tabs[active_idx].url.clone();
                         load_local_into_tab(&host, csize, &mut tabs[active_idx], &path_str);
@@ -607,6 +706,9 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
                         } else {
                             "AUDIO ACTIVO".to_owned()
                         });
+                        continue;
+                    }
+                    if tabs[active_idx].instance.is_none() {
                         continue;
                     }
                     tabs[active_idx].alert = None;
@@ -655,69 +757,57 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
 
         let mut submitted = false;
         let active_tab_id = tabs[active_idx].tab;
-        if bg_scheduler.should_step(active_tab_id, true, now)
-            && let Some(inst) = tabs[active_idx].instance
-        {
-            let extra: Vec<AbiEvent> = tabs[active_idx]
-                .pending_resize
-                .take()
-                .map(|(rw, rh)| {
-                    vec![AbiEvent {
-                        kind: AbiEventKind::Resize,
-                        a: rw,
-                        b: rh,
-                        c: 1000,
-                    }]
-                })
-                .unwrap_or_default();
-
-            let report = match host.step_interactive_session_with_events(
-                tabs[active_idx].session,
-                inst,
-                tabs[active_idx].surface,
-                dt,
-                now,
-                &extra,
-            ) {
-                Ok(rep) => rep,
-                Err(err) => {
-                    eprintln!("error ejecutando frame: {err:?}");
-                    return std::process::ExitCode::FAILURE;
-                }
-            };
-
-            submitted = report.gpu_submitted;
-            let audio_frames = ((48_000u64 * dt as u64) / 1_000).clamp(1, 4_800) as usize;
-            let _ = host.audio_drain_all(audio_frames);
-            if pending_confirm.is_none()
-                && let Some(req) = report.nav_request
+        if bg_scheduler.should_step(active_tab_id, true, now) {
+            match step_active_tab_frame(&host, &mut tabs[active_idx], dt, now, &mut pending_confirm)
             {
-                match host.evaluate_nav_request(&tabs[active_idx].origin, &req) {
-                    Ok(NavDecision::LoadSameOrigin { target_url, .. }) => {
-                        let known = url_hashes.get(&target_url).copied();
-                        let csize = window.content_size();
-                        load_url_into_tab(
-                            &host,
-                            csize,
-                            &mut tabs[active_idx],
-                            &mut url_hashes,
-                            &target_url,
-                            true,
-                            known,
-                        );
-                        // No mezclar un frame anterior con la identidad del nuevo destino.
-                        if tabs[active_idx].instance != Some(inst) {
-                            continue;
+                TabFrameOutcome::Idle => {}
+                TabFrameOutcome::Stepped { inst, report } => {
+                    submitted = report.gpu_submitted;
+                    let audio_frames = ((48_000u64 * dt as u64) / 1_000).clamp(1, 4_800) as usize;
+                    let _ = host.audio_drain_all(audio_frames);
+                    if pending_confirm.is_none()
+                        && let Some(req) = report.nav_request
+                    {
+                        match host.evaluate_nav_request(&tabs[active_idx].origin, &req) {
+                            Ok(NavDecision::LoadSameOrigin { target_url, .. }) => {
+                                let known = url_hashes.get(&target_url).copied();
+                                let csize = window.content_size();
+                                load_url_into_tab(
+                                    &host,
+                                    csize,
+                                    &mut tabs[active_idx],
+                                    &mut url_hashes,
+                                    &target_url,
+                                    true,
+                                    known,
+                                );
+                                // No mezclar un frame anterior con la identidad del nuevo destino.
+                                if tabs[active_idx].instance != Some(inst) {
+                                    continue;
+                                }
+                            }
+                            Ok(NavDecision::RequireHostConfirmation { target_url, .. }) => {
+                                pending_confirm = Some(target_url);
+                                window.set_confirm_pending(true);
+                                let _ = host.enter_host_dialog();
+                            }
+                            Err(err) => {
+                                tabs[active_idx].alert = Some(format!("BLOQUEADO: {err:?}"));
+                            }
                         }
                     }
-                    Ok(NavDecision::RequireHostConfirmation { target_url, .. }) => {
-                        pending_confirm = Some(target_url);
-                        window.set_confirm_pending(true);
-                        let _ = host.enter_host_dialog();
+                }
+                TabFrameOutcome::TabFailed { cleared_confirm } => {
+                    if cleared_confirm {
+                        window.set_confirm_pending(false);
+                        if !host_dialog && !address_editing {
+                            let _ = host.leave_host_dialog();
+                        }
                     }
-                    Err(err) => {
-                        tabs[active_idx].alert = Some(format!("BLOQUEADO: {err:?}"));
-                    }
+                }
+                TabFrameOutcome::GlobalUnavailable(err) => {
+                    eprintln!("error global de ABI ejecutando frame: {err:?}");
+                    return std::process::ExitCode::FAILURE;
                 }
             }
         } else {
@@ -767,8 +857,9 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
         }
         let chrome =
             gpu.then(|| wasos_display::render_chrome_rgba(w, chrome_h, &chrome_tabs, &bar));
+        let media_gpu = host.media_has_active_gpu_playback(active.session);
         if let Some(ref pixels) = chrome
-            && submitted
+            && (submitted || media_gpu)
         {
             let (cw, ch) = window.content_size();
             window.set_content_size(cw, ch);
@@ -820,13 +911,28 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
             }
         } else {
             let dest_line = format!("Destino: {}", active.url);
-            let lines = [
-                dest_line.as_str(),
-                "Pulsa [L] para escribir una URL (http://localhost o https://)",
-                "Pulsa [+] o [Ctrl+T] para abrir pestana / [x] o [Ctrl+W] cerrar",
-                "Pulsa [R] para reintentar · Ejemplo: http://localhost:8080/index.wasm",
-            ];
-            let title = "WasOS · Sin aplicacion cargada";
+            let alert_line = active.alert.as_deref().unwrap_or("");
+            let is_error = active.badge == "ERROR";
+            let lines = if is_error {
+                [
+                    alert_line,
+                    dest_line.as_str(),
+                    "Pulsa [R] para recargar la pestana",
+                    "Pulsa [x] o [Ctrl+W] para cerrar · Otras pestanas siguen activas",
+                ]
+            } else {
+                [
+                    dest_line.as_str(),
+                    "Pulsa [L] para escribir una URL (http://localhost o https://)",
+                    "Pulsa [+] o [Ctrl+T] para abrir pestana / [x] o [Ctrl+W] cerrar",
+                    "Pulsa [R] para reintentar · Ejemplo: http://localhost:8080/index.wasm",
+                ]
+            };
+            let title = if is_error {
+                "WasOS · Error en pestana"
+            } else {
+                "WasOS · Sin aplicacion cargada"
+            };
             if let Some(ref pixels) = chrome {
                 let content =
                     wasos_display::render_empty_content_rgba(w, h - chrome_h, title, &lines);
@@ -855,4 +961,94 @@ pub(super) fn run_desktop_window(path: Option<&std::path::Path>) -> std::process
 
     host.shutdown();
     std::process::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasos_protocol::Rect;
+
+    fn trap_module() -> &'static [u8] {
+        // Módulo mínimo: memory(1), wasos_init(i32,i32), wasos_frame(i32) -> unreachable
+        &[
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60, 0x02, 0x7f,
+            0x7f, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x03, 0x03, 0x02, 0x00, 0x01, 0x05, 0x03, 0x01,
+            0x00, 0x01, 0x07, 0x25, 0x03, 0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00,
+            0x0a, b'w', b'a', b's', b'o', b's', b'_', b'i', b'n', b'i', b't', 0x00, 0x00, 0x0b,
+            b'w', b'a', b's', b'o', b's', b'_', b'f', b'r', b'a', b'm', b'e', 0x00, 0x01, 0x0a,
+            0x08, 0x02, 0x02, 0x00, 0x0b, 0x03, 0x00, 0x00, 0x0b,
+        ]
+    }
+
+    #[test]
+    fn desktop_step_marks_error_and_clears_confirm() {
+        let host = boot().unwrap();
+        let origin = VerifiedOrigin::local("trap.wasm").unwrap();
+        let tab_id = host.open_tab(origin.clone()).unwrap();
+        let session = host.tab_session(tab_id).unwrap();
+        let surface = host
+            .create_tab_surface(tab_id, Rect::new(0, 56, 160, 100).unwrap())
+            .unwrap();
+        let loaded = host
+            .load_local_wasm(session, origin.clone(), trap_module(), 160, 100, None)
+            .unwrap();
+        let mut tab = DesktopTab {
+            tab: tab_id,
+            session,
+            surface,
+            instance: Some(loaded.instance),
+            origin,
+            label: "Local".to_owned(),
+            url: "trap.wasm".to_owned(),
+            badge: "LOCAL".to_owned(),
+            alert: None,
+            pending_resize: Some((320, 200)),
+        };
+        let mut pending_confirm = Some("https://externo.wasos.local/".to_owned());
+
+        match step_active_tab_frame(&host, &mut tab, 16, 100, &mut pending_confirm) {
+            TabFrameOutcome::TabFailed { cleared_confirm } => assert!(cleared_confirm),
+            _ => panic!("esperaba TabFailed"),
+        }
+        assert!(tab.instance.is_none());
+        assert!(tab.pending_resize.is_none());
+        assert_eq!(tab.badge, "ERROR");
+        assert!(
+            tab.alert
+                .as_deref()
+                .is_some_and(|m| m.contains("ERROR EN FRAME"))
+        );
+        assert!(pending_confirm.is_none());
+        assert_eq!(host.abi_session_instances(session), Ok(0));
+
+        // Un error global de proveedor (ABI ausente) mantiene su propio diagnóstico.
+        let loaded2 = host
+            .load_local_wasm(
+                session,
+                tab.origin.clone(),
+                &[
+                    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60, 0x02,
+                    0x7f, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x03, 0x03, 0x02, 0x00, 0x01, 0x05,
+                    0x03, 0x01, 0x00, 0x01, 0x07, 0x25, 0x03, 0x06, b'm', b'e', b'm', b'o', b'r',
+                    b'y', 0x02, 0x00, 0x0a, b'w', b'a', b's', b'o', b's', b'_', b'i', b'n', b'i',
+                    b't', 0x00, 0x00, 0x0b, b'w', b'a', b's', b'o', b's', b'_', b'f', b'r', b'a',
+                    b'm', b'e', 0x00, 0x01, 0x0a, 0x07, 0x02, 0x02, 0x00, 0x0b, 0x02, 0x00, 0x0b,
+                ],
+                160,
+                100,
+                None,
+            )
+            .unwrap();
+        tab.instance = Some(loaded2.instance);
+        tab.badge = "LOCAL".to_owned();
+        tab.alert = None;
+        assert!(host.remove_abi());
+        match step_active_tab_frame(&host, &mut tab, 16, 116, &mut pending_confirm) {
+            TabFrameOutcome::GlobalUnavailable(AbiError::Unavailable) => {}
+            _ => panic!("esperaba GlobalUnavailable"),
+        }
+        assert!(tab.instance.is_some());
+        assert_eq!(tab.badge, "LOCAL");
+        assert!(tab.alert.is_none());
+    }
 }

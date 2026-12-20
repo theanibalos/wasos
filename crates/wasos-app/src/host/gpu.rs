@@ -149,6 +149,7 @@ impl Host {
         let Some((id, mut backend)) = self.gpu.take() else {
             return false;
         };
+        self.detach_media_gpu();
         backend.clear_all();
         self.kernel.borrow_mut().unregister(id)
     }

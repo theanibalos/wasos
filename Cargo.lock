@@ -2023,6 +2023,7 @@ dependencies = [
  "wasos-https",
  "wasos-input",
  "wasos-kernel",
+ "wasos-media",
  "wasos-nav",
  "wasos-net",
  "wasos-protocol",
@@ -2112,6 +2113,14 @@ dependencies = [
 name = "wasos-kernel"
 version = "0.1.0"
 dependencies = [
+ "wasos-protocol",
+]
+
+[[package]]
+name = "wasos-media"
+version = "0.1.0"
+dependencies = [
+ "libc",
  "wasos-protocol",
 ]
 

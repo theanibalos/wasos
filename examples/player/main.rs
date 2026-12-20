@@ -38,6 +38,12 @@ unsafe extern "C" {
     fn audio_write_pcm(stream_id: i32, ptr: i32, len: i32) -> i32;
     fn audio_clock_ms(stream_id: i32) -> i64;
     fn audio_close(stream_id: i32) -> i32;
+    fn media_open(source_handle: i64) -> i64;
+    fn media_info(handle: i64, out_ptr: i32, out_cap: i32) -> i32;
+    fn media_set_paused(handle: i64, paused: i32) -> i32;
+    fn media_poll_frame(handle: i64, out_meta_ptr: i32, out_meta_cap: i32) -> i32;
+    fn media_release_frame(handle: i64, lease_id: i64, generation: i64) -> i32;
+    fn media_close(handle: i64) -> i32;
 }
 
 const HDR_LEN: usize = 16;
@@ -62,6 +68,12 @@ const PHASE_HDR: u8 = 1;
 const PHASE_PLAY: u8 = 2;
 const PHASE_STANDALONE: u8 = 3;
 const PHASE_ERROR: u8 = 4;
+const PHASE_MP4: u8 = 5;
+
+const MEDIA_ABI_INFO_BYTES: i32 = 48;
+const MEDIA_ABI_FRAME_META_BYTES: i32 = 32;
+const MEDIA_ABI_OK: i32 = 0;
+const MEDIA_ABI_EOF: i32 = 2;
 
 const SW_W: usize = 16;
 const SW_H: usize = 16;
@@ -110,6 +122,8 @@ struct State {
     tex_v: i32,
     pipeline: i32,
     vbuf: i32,
+    media_handle: i64,
+    media_eof: bool,
     error_shown: bool,
 }
 
@@ -140,6 +154,8 @@ static STATE: Cell<State> = Cell(UnsafeCell::new(State {
     tex_v: 0,
     pipeline: 0,
     vbuf: 0,
+    media_handle: 0,
+    media_eof: false,
     error_shown: false,
 }));
 
@@ -151,6 +167,20 @@ fn read_u16_le(bytes: &[u8], off: usize) -> u16 {
 #[inline(always)]
 fn read_u64_le(bytes: &[u8], off: usize) -> u64 {
     u64::from_le_bytes([
+        bytes[off],
+        bytes[off + 1],
+        bytes[off + 2],
+        bytes[off + 3],
+        bytes[off + 4],
+        bytes[off + 5],
+        bytes[off + 6],
+        bytes[off + 7],
+    ])
+}
+
+#[inline(always)]
+fn read_i64_le(bytes: &[u8], off: usize) -> i64 {
+    i64::from_le_bytes([
         bytes[off],
         bytes[off + 1],
         bytes[off + 2],
@@ -372,6 +402,9 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
                     let _ = resource_read_cancel(st.inflight_req);
                     st.inflight_req = 0;
                 }
+            } else if is_toggle && st.phase == PHASE_MP4 && st.media_handle > 0 {
+                st.paused = !st.paused;
+                let _ = media_set_paused(st.media_handle, if st.paused { 1 } else { 0 });
             }
         }
 
@@ -383,7 +416,43 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
             return;
         }
 
+        if st.phase == PHASE_MP4 {
+            let mut m_info = [0u8; 48];
+            if media_info(st.media_handle, m_info.as_mut_ptr() as i32, MEDIA_ABI_INFO_BYTES) < 0 {
+                let _ = media_close(st.media_handle);
+                st.media_handle = 0;
+                enter_error(st);
+                return;
+            }
+            let mut meta = [0u8; 32];
+            let rc = media_poll_frame(
+                st.media_handle,
+                meta.as_mut_ptr() as i32,
+                MEDIA_ABI_FRAME_META_BYTES,
+            );
+            if rc == MEDIA_ABI_OK {
+                let lease_id = read_i64_le(&meta, 0);
+                let generation = read_i64_le(&meta, 16);
+                let _ = media_release_frame(st.media_handle, lease_id, generation);
+            } else if rc == MEDIA_ABI_EOF {
+                st.media_eof = true;
+            } else if rc < 0 {
+                let _ = media_close(st.media_handle);
+                st.media_handle = 0;
+                enter_error(st);
+            }
+            return;
+        }
+
         if st.phase == PHASE_INIT {
+            // Intentar primero la concesión MP4 explícita del laboratorio (`MED05A`).
+            // Si no hay concesión o falta el proveedor `media`, conservar el flujo WASAV01.
+            let mh = media_open(1);
+            if mh > 0 {
+                st.media_handle = mh;
+                st.phase = PHASE_MP4;
+                return;
+            }
             let rc = resource_info(0, info.as_mut_ptr() as i32);
             if rc != 1 {
                 st.phase = PHASE_STANDALONE;

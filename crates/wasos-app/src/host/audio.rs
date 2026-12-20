@@ -120,6 +120,7 @@ impl Host {
         let Some((id, mut backend)) = self.audio.take() else {
             return false;
         };
+        self.detach_media_audio();
         backend.clear_all();
         self.kernel.borrow_mut().unregister(id)
     }
