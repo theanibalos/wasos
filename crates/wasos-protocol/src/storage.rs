@@ -1,6 +1,17 @@
 //! Contrato de almacenamiento clave-valor persistente aislado por `VerifiedOrigin`.
 
-use crate::VerifiedOrigin;
+use crate::{SessionId, VerifiedOrigin};
+
+/// Códigos de retorno de la ABI `wasos_v0` para almacenamiento clave-valor por origen (`KV01`).
+pub const STORAGE_ABI_OK: i32 = 0;
+pub const STORAGE_ABI_NOT_FOUND: i32 = -1;
+pub const STORAGE_ABI_INVALID_KEY: i32 = -2;
+pub const STORAGE_ABI_INVALID_PTR: i32 = -3;
+pub const STORAGE_ABI_QUOTA: i32 = -4;
+pub const STORAGE_ABI_UNAVAILABLE: i32 = -5;
+pub const STORAGE_ABI_STALE: i32 = -6;
+pub const STORAGE_ABI_BUFFER_TOO_SMALL: i32 = -7;
+pub const STORAGE_ABI_ERROR: i32 = -8;
 
 /// Identificador máximo de una clave en bytes ASCII.
 pub const STORAGE_KEY_MAX_BYTES: usize = 128;
@@ -32,6 +43,23 @@ pub enum StorageError {
     CorruptedState,
     IoError,
     Unavailable,
+}
+
+impl StorageError {
+    pub const fn to_abi_code(self) -> i32 {
+        match self {
+            Self::NotFound => STORAGE_ABI_NOT_FOUND,
+            Self::InvalidKey => STORAGE_ABI_INVALID_KEY,
+            Self::InvalidLimits => STORAGE_ABI_INVALID_PTR,
+            Self::InvalidOrigin => STORAGE_ABI_STALE,
+            Self::QuotaExceeded
+            | Self::KeyLimitReached
+            | Self::OriginLimitReached
+            | Self::ValueTooLarge => STORAGE_ABI_QUOTA,
+            Self::Unavailable => STORAGE_ABI_UNAVAILABLE,
+            Self::SymlinkDenied | Self::CorruptedState | Self::IoError => STORAGE_ABI_ERROR,
+        }
+    }
 }
 
 /// Límites estrictos de almacenamiento por origen y totales.
@@ -131,4 +159,11 @@ pub trait StorageBridge {
     fn list_keys(&self, origin: &VerifiedOrigin) -> Result<Vec<String>, StorageError>;
     fn clear_origin(&mut self, origin: &VerifiedOrigin) -> Result<(), StorageError>;
     fn origin_bytes(&self, origin: &VerifiedOrigin) -> Result<u64, StorageError>;
+}
+
+/// Puente ABI `wasos_v0` de almacenamiento clave-valor cuyo `VerifiedOrigin` deriva siempre el host.
+pub trait StorageAbiBridge {
+    fn get(&self, session: SessionId, key: &str) -> Result<Option<Vec<u8>>, StorageError>;
+    fn set(&mut self, session: SessionId, key: &str, value: &[u8]) -> Result<(), StorageError>;
+    fn delete(&mut self, session: SessionId, key: &str) -> Result<bool, StorageError>;
 }

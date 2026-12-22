@@ -29,16 +29,19 @@ fn display_mapping() {
         Some(DisplayEvent::Quit)
     );
     assert_eq!(map_scancode(SCANCODE_ESCAPE, false), None);
+    assert_eq!(map_scancode(SCANCODE_1, true), None);
+    assert_eq!(map_scancode(SCANCODE_2, true), None);
+    assert_eq!(map_scancode(SCANCODE_H, true), None);
     assert_eq!(
-        map_scancode(SCANCODE_1, true),
+        wasos_display::map_shortcut_scancode(SCANCODE_1, true, true),
         Some(DisplayEvent::SwitchTab(0))
     );
     assert_eq!(
-        map_scancode(SCANCODE_2, true),
+        wasos_display::map_shortcut_scancode(SCANCODE_2, true, true),
         Some(DisplayEvent::SwitchTab(1))
     );
     assert_eq!(
-        map_scancode(SCANCODE_H, true),
+        wasos_display::map_shortcut_scancode(SCANCODE_H, true, true),
         Some(DisplayEvent::ToggleHostDialog)
     );
     assert_eq!(
@@ -219,16 +222,24 @@ fn display_browser_chrome() {
         Some(ChromeHit::AddressBar)
     );
 
+    assert_eq!(map_scancode(SCANCODE_L, true), None);
     assert_eq!(
-        map_scancode(SCANCODE_L, true),
+        wasos_display::map_shortcut_scancode(SCANCODE_L, true, true),
         Some(DisplayEvent::FocusAddressBar)
     );
-    assert_eq!(map_scancode(SCANCODE_L, false), None);
     assert_eq!(
-        map_scancode(SCANCODE_R, true),
+        wasos_display::map_shortcut_scancode(SCANCODE_L, false, true),
+        None
+    );
+    assert_eq!(map_scancode(SCANCODE_R, true), None);
+    assert_eq!(
+        wasos_display::map_shortcut_scancode(SCANCODE_R, true, true),
         Some(DisplayEvent::NavReload)
     );
-    assert_eq!(map_scancode(SCANCODE_R, false), None);
+    assert_eq!(
+        wasos_display::map_shortcut_scancode(SCANCODE_R, false, true),
+        None
+    );
 
     assert_eq!(
         sanitize_address_text("https://a.local/x\n"),
@@ -266,11 +277,15 @@ fn display_address_guard() {
 
 #[test]
 fn display_cursor_and_wheel() {
+    assert_eq!(map_scancode(SCANCODE_3, true), None);
     assert_eq!(
-        map_scancode(SCANCODE_3, true),
+        wasos_display::map_shortcut_scancode(SCANCODE_3, true, true),
         Some(DisplayEvent::SwitchTab(2))
     );
-    assert_eq!(map_scancode(SCANCODE_3, false), None);
+    assert_eq!(
+        wasos_display::map_shortcut_scancode(SCANCODE_3, false, true),
+        None
+    );
 
     assert_eq!(
         map_address_scancode(SCANCODE_LEFT, true),
@@ -456,7 +471,12 @@ fn display_tab_controls() {
             InputEvent::key(3, KeyAction::Down).unwrap()
         ))
     );
-    assert_eq!(map_shortcut_scancode(SCANCODE_T, true, false), None);
+    assert_eq!(
+        map_shortcut_scancode(SCANCODE_T, true, false),
+        Some(DisplayEvent::Input(
+            InputEvent::key(b't' as u32, KeyAction::Down).unwrap()
+        ))
+    );
 
     // Renderizado RGBA con dos pestañas no falla y pinta '+' y 'x'
     let tabs = [

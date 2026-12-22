@@ -470,3 +470,34 @@ fn abi_process_crash_quota_and_recovery_attack() {
         assert!(live_children().is_empty());
     });
 }
+
+#[test]
+fn idle_process_instance_scope() {
+    supervised("idle_process_instance_scope", || {
+        let host = wasos_app::boot().unwrap();
+        assert!(host.remove_abi());
+        host.install_abi_process().unwrap();
+        let tab = host
+            .open_tab(VerifiedOrigin::local("idle.wasm").unwrap())
+            .unwrap();
+        let session = host.tab_session(tab).unwrap();
+        for marker in [true, false] {
+            let export = if marker {
+                r#"(func (export "wasos_on_demand") unreachable)"#
+            } else {
+                ""
+            };
+            let bytes = wat::parse_str(format!(
+                r#"(module (memory (export "memory") 1)
+                {export} (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)))"#
+            ))
+            .unwrap();
+            let id = host.spawn_abi_app(session, &bytes, 4, 4).unwrap();
+            let report = host.step_abi_app(session, id, 16, 0, vec![]).unwrap();
+            assert_eq!(report.on_demand, marker);
+            host.destroy_abi_app(session, id).unwrap();
+        }
+        assert!(live_children().is_empty());
+    });
+}

@@ -66,9 +66,20 @@ fn step_active_tab_frame(
     }
 }
 
+// Solo se consulta después de presentar. La marca no concede capacidades ni cambia cuotas.
+fn can_wait_for_input(host: &Host, on_demand: bool, picker_open: bool) -> bool {
+    on_demand
+        && !picker_open
+        && !host
+            .audio_stats()
+            .is_ok_and(|stats| stats.buffered_bytes > 0)
+        && host.media_playback_stats().active_playbacks == 0
+}
+
 pub(super) fn run_desktop_window(
     path: Option<&std::path::Path>,
     fixture_path: Option<&std::path::Path>,
+    storage_dir: Option<&std::path::Path>,
 ) -> std::process::ExitCode {
     use std::collections::BTreeMap;
     use std::net::{SocketAddr, ToSocketAddrs};
@@ -80,6 +91,7 @@ pub(super) fn run_desktop_window(
 
     const MAX_DESKTOP_WASM_BYTES: u64 = 2 * 1024 * 1024;
     const DEFAULT_DOCKER_INDEX: &str = "http://localhost:8080/index.wasm";
+    const EMBEDDED_WELCOME_WASM: &[u8] = include_bytes!("../../../www/index.wasm");
 
     fn short_hash(hash: &ContentHash) -> String {
         let b = hash.0;
@@ -160,7 +172,11 @@ pub(super) fn run_desktop_window(
                 tab.origin = loaded.origin;
                 tab.label = "Local".to_owned();
                 tab.url = raw_path.to_owned();
-                tab.badge = format!("LOCAL {}", short_hash(&loaded.hash));
+                tab.badge = if host.storage_is_persistent() {
+                    format!("LOCAL·EFIMERO {}", short_hash(&loaded.hash))
+                } else {
+                    format!("LOCAL {}", short_hash(&loaded.hash))
+                };
                 tab.alert = None;
                 tab.pending_resize = Some(content_size);
             }
@@ -274,6 +290,12 @@ pub(super) fn run_desktop_window(
 
     let _ = host.add_https_system_roots();
     let _ = host.enable_audio_system_output();
+    if let Some(dir) = storage_dir
+        && let Err(msg) = host.configure_persistent_storage(dir)
+    {
+        eprintln!("{msg}");
+        return std::process::ExitCode::FAILURE;
+    }
 
     let cfg = match DisplayConfig::new(800, 540, 56, 1) {
         Ok(c) => c,
@@ -315,6 +337,93 @@ pub(super) fn run_desktop_window(
         .clone()
         .unwrap_or_else(|| DEFAULT_DOCKER_INDEX.to_owned());
 
+    struct ActiveNativePick {
+        request: wasos_protocol::FilePickRequest,
+        dialog: wasos_display::NativeFileDialogHandle,
+    }
+
+    fn poll_active_native_pick(
+        host: &Host,
+        tabs: &mut [DesktopTab],
+        active_pick: &mut Option<ActiveNativePick>,
+        host_dialog: bool,
+        address_editing: bool,
+        pending_confirm: &Option<String>,
+    ) {
+        let Some(pick) = active_pick.take() else {
+            return;
+        };
+        let req = pick.request;
+        let owner_alive = tabs
+            .iter()
+            .any(|t| t.session == req.session && t.instance == Some(req.instance));
+        let request_still_pending = owner_alive
+            && host
+                .pending_pick_request(req.session, req.instance)
+                .is_some_and(|cur| cur.request_id == req.request_id);
+        let release_modal = |host: &Host| {
+            if !host_dialog && !address_editing && pending_confirm.is_none() {
+                let _ = host.leave_host_dialog();
+            }
+        };
+        if !request_still_pending {
+            let _ = host.cancel_picked_file(req.request_id, req.session, req.instance);
+            eprintln!(
+                "wasos-picker: solicitud #{} descartada (pestana o generacion cerrada)",
+                req.request_id.0
+            );
+            release_modal(host);
+            return;
+        }
+        match pick.dialog.try_poll() {
+            None => {
+                *active_pick = Some(pick);
+            }
+            Some(wasos_display::NativeDialogOutcome::Selected(selected_path)) => {
+                let nav_gen = req.nav_gen.unwrap_or(wasos_protocol::NavGeneration(0));
+                match host.complete_native_picked_file(
+                    req.request_id,
+                    req.session,
+                    req.instance,
+                    nav_gen,
+                    &selected_path,
+                    req.rights,
+                ) {
+                    Ok(()) => {
+                        eprintln!("wasos-picker: solicitud #{} aceptada", req.request_id.0);
+                    }
+                    Err(err) => {
+                        let _ = host.cancel_picked_file(req.request_id, req.session, req.instance);
+                        if let Some(tab) = tabs.iter_mut().find(|t| t.session == req.session) {
+                            tab.alert = Some(format!("ARCHIVO RECHAZADO: {err:?}"));
+                        }
+                        eprintln!(
+                            "wasos-picker: solicitud #{} rechazada ({err:?})",
+                            req.request_id.0
+                        );
+                    }
+                }
+                release_modal(host);
+            }
+            Some(wasos_display::NativeDialogOutcome::Cancelled) => {
+                let _ = host.cancel_picked_file(req.request_id, req.session, req.instance);
+                eprintln!("wasos-picker: solicitud #{} cancelada", req.request_id.0);
+                release_modal(host);
+            }
+            Some(wasos_display::NativeDialogOutcome::Error) => {
+                let _ = host.cancel_picked_file(req.request_id, req.session, req.instance);
+                if let Some(tab) = tabs.iter_mut().find(|t| t.session == req.session) {
+                    tab.alert = Some("ERROR ABRIENDO SELECTOR NATIVO".to_owned());
+                }
+                eprintln!(
+                    "wasos-picker: solicitud #{} error del selector",
+                    req.request_id.0
+                );
+                release_modal(host);
+            }
+        }
+    }
+
     fn open_desktop_tab(
         host: &Host,
         cfg: DisplayConfig,
@@ -329,6 +438,7 @@ pub(super) fn run_desktop_window(
             let _ = host.close_tab(tab);
             format!("error consultando sesión de pestaña: {err:?}")
         })?;
+        let _ = host.enable_async_picker(session, true);
         let Some(bounds) = wasos_protocol::Rect::new(0, cfg.chrome_height, cfg.width, cfg.height)
         else {
             let _ = host.close_tab(tab);
@@ -383,6 +493,25 @@ pub(super) fn run_desktop_window(
             true,
             None,
         );
+        if path.is_none() && tabs[0].instance.is_none() {
+            let (init_w, init_h) = (cfg.width.clamp(160, 1024), cfg.height.clamp(100, 768));
+            let welcome_origin = VerifiedOrigin::local("index.wasm").unwrap();
+            if let Ok(loaded) = host.load_local_wasm(
+                tabs[0].session,
+                welcome_origin,
+                EMBEDDED_WELCOME_WASM,
+                init_w,
+                init_h,
+                None,
+            ) {
+                tabs[0].instance = Some(loaded.instance);
+                tabs[0].origin = loaded.origin;
+                tabs[0].label = "Inicio".to_owned();
+                tabs[0].url = "local:index.wasm".to_owned();
+                tabs[0].badge = "INICIO".to_owned();
+                tabs[0].alert = None;
+            }
+        }
     } else {
         load_local_into_tab(&host, (cfg.width, cfg.height), &mut tabs[0], &initial_url);
         if let Some(mp4) = fixture_path
@@ -423,12 +552,16 @@ pub(super) fn run_desktop_window(
     let mut address_buf = String::new();
     let mut address_cursor = 0usize;
     let mut pending_confirm: Option<String> = None;
+    let mut active_pick: Option<ActiveNativePick> = None;
+    let mut last_opened_pick_id: Option<wasos_protocol::FilePickRequestId> = None;
+    let mut active_ime_composing = false;
 
     let reset_transient_ui = |window: &mut wasos_display::SdlWindow,
                               host: &Host,
                               address_editing: &mut bool,
                               pending_confirm: &mut Option<String>,
-                              host_dialog: bool| {
+                              host_dialog: bool,
+                              pick_active: bool| {
         let mut had_modal = false;
         if *address_editing {
             *address_editing = false;
@@ -439,14 +572,32 @@ pub(super) fn run_desktop_window(
             window.set_confirm_pending(false);
             had_modal = true;
         }
-        if had_modal && !host_dialog {
+        if had_modal && !host_dialog && !pick_active {
             let _ = host.leave_host_dialog();
         }
     };
 
+    let mut wait_for_input = false;
     'desktop: loop {
-        let mut close_req: Option<usize> = None;
-        for ev in window.poll_events(tabs.len()) {
+        let mut close_batch = wasos_display::TabCloseBatch::new();
+        let events = if wait_for_input {
+            let before = window.ticks_ms();
+            match window.wait_events(tabs.len(), 250) {
+                Some(events) => events,
+                // Un timeout no requiere ejecutar el guest ni volver a copiar la pantalla.
+                None if window.ticks_ms().saturating_sub(before) >= 250 => continue,
+                None => {
+                    // Error o retorno anticipado de SDL. Evitar el sondeo activo.
+                    window.delay_ms(16);
+                    window.poll_events(tabs.len())
+                }
+            }
+        } else {
+            window.poll_events(tabs.len())
+        };
+        // Una navegación que reinicia la vuelta necesita el primer frame sin esperar.
+        wait_for_input = false;
+        for ev in events {
             match ev {
                 DisplayEvent::Quit => break 'desktop,
                 DisplayEvent::WindowResized { width, height } => {
@@ -457,24 +608,28 @@ pub(super) fn run_desktop_window(
                 }
                 DisplayEvent::SwitchTab(idx) => {
                     if idx < tabs.len() && idx != active_idx {
+                        active_ime_composing = false;
                         reset_transient_ui(
                             &mut window,
                             &host,
                             &mut address_editing,
                             &mut pending_confirm,
                             host_dialog,
+                            active_pick.is_some(),
                         );
                         active_idx = idx;
                         let _ = host.activate_tab(tabs[active_idx].tab);
                     }
                 }
                 DisplayEvent::NewTab => {
+                    active_ime_composing = false;
                     reset_transient_ui(
                         &mut window,
                         &host,
                         &mut address_editing,
                         &mut pending_confirm,
                         host_dialog,
+                        active_pick.is_some(),
                     );
                     let blank_origin = VerifiedOrigin::local("blank.wasm").unwrap();
                     match open_desktop_tab(
@@ -496,15 +651,15 @@ pub(super) fn run_desktop_window(
                     }
                 }
                 DisplayEvent::CloseTab(idx) => {
-                    if idx < tabs.len() {
-                        close_req = Some(idx);
-                    }
+                    let open_ids: Vec<_> = tabs.iter().map(|t| t.tab).collect();
+                    close_batch.push_index(&open_ids, idx);
                 }
                 DisplayEvent::CloseActiveTab => {
-                    close_req = Some(active_idx);
+                    let open_ids: Vec<_> = tabs.iter().map(|t| t.tab).collect();
+                    close_batch.push_index(&open_ids, active_idx);
                 }
                 DisplayEvent::ToggleHostDialog => {
-                    if address_editing {
+                    if address_editing || active_pick.is_some() {
                         continue;
                     }
                     host_dialog = !host_dialog;
@@ -515,6 +670,7 @@ pub(super) fn run_desktop_window(
                     }
                 }
                 DisplayEvent::FocusAddressBar => {
+                    active_ime_composing = false;
                     address_editing = true;
                     address_buf = tabs[active_idx].url.clone();
                     address_cursor = address_buf.chars().count();
@@ -568,7 +724,7 @@ pub(super) fn run_desktop_window(
                     if address_editing {
                         address_editing = false;
                         window.set_address_editing(false);
-                        if !host_dialog {
+                        if !host_dialog && active_pick.is_none() {
                             let _ = host.leave_host_dialog();
                         }
                     }
@@ -577,7 +733,7 @@ pub(super) fn run_desktop_window(
                     if address_editing {
                         address_editing = false;
                         window.set_address_editing(false);
-                        if !host_dialog {
+                        if !host_dialog && active_pick.is_none() {
                             let _ = host.leave_host_dialog();
                         }
                         let submitted = address_buf.trim().to_owned();
@@ -669,7 +825,7 @@ pub(super) fn run_desktop_window(
                 DisplayEvent::HostConfirm => {
                     if let Some(target_url) = pending_confirm.take() {
                         window.set_confirm_pending(false);
-                        if !host_dialog {
+                        if !host_dialog && active_pick.is_none() {
                             let _ = host.leave_host_dialog();
                         }
                         let known = url_hashes.get(&target_url).copied();
@@ -688,14 +844,87 @@ pub(super) fn run_desktop_window(
                 DisplayEvent::HostDeny => {
                     if pending_confirm.take().is_some() {
                         window.set_confirm_pending(false);
-                        if !host_dialog {
+                        if !host_dialog && active_pick.is_none() {
                             let _ = host.leave_host_dialog();
                         }
                         tabs[active_idx].alert =
                             Some("CANCELADO: enlace externo rechazado por usuario".to_owned());
                     }
                 }
+                DisplayEvent::ImePreedit { text, cursor_bytes } => {
+                    if address_editing
+                        || host_dialog
+                        || pending_confirm.is_some()
+                        || tabs[active_idx].instance.is_none()
+                    {
+                        continue;
+                    }
+                    if let Ok(ev) = wasos_protocol::InputEvent::ime_preedit(&text, cursor_bytes) {
+                        active_ime_composing = true;
+                        let _ = host.dispatch_input(ev);
+                    }
+                }
+                DisplayEvent::ImeCommit(text) => {
+                    if address_editing
+                        || host_dialog
+                        || pending_confirm.is_some()
+                        || tabs[active_idx].instance.is_none()
+                    {
+                        active_ime_composing = false;
+                        continue;
+                    }
+                    if let Ok(ev) = wasos_protocol::InputEvent::ime_commit(&text) {
+                        active_ime_composing = false;
+                        let _ = host.dispatch_input(ev);
+                    }
+                }
+                DisplayEvent::ImeCancel => {
+                    if active_ime_composing {
+                        active_ime_composing = false;
+                        if !address_editing
+                            && !host_dialog
+                            && pending_confirm.is_none()
+                            && tabs[active_idx].instance.is_some()
+                        {
+                            let _ = host.dispatch_input(wasos_protocol::InputEvent::ime_cancel());
+                        }
+                    }
+                }
+                DisplayEvent::GamepadConnected(_) | DisplayEvent::GamepadDisconnected(_) => {
+                    // OS05: El mando no concede activación de usuario, navegación ni portapapeles.
+                    continue;
+                }
                 DisplayEvent::Input(input_ev) => {
+                    if let wasos_protocol::InputEvent::Key {
+                        action: wasos_protocol::KeyAction::Down,
+                        code: 0x4000_0044, // SDLK_F11
+                    } = input_ev
+                    {
+                        let fs = window.toggle_fullscreen();
+                        tabs[active_idx].alert = Some(if fs {
+                            "PANTALLA COMPLETA (F11 para salir)".to_owned()
+                        } else {
+                            "VENTANA NORMAL".to_owned()
+                        });
+                        continue;
+                    }
+                    if matches!(
+                        input_ev,
+                        wasos_protocol::InputEvent::Key {
+                            action: wasos_protocol::KeyAction::Down,
+                            code: 109, // 'm'
+                        }
+                    ) && (host_dialog
+                        || host.media_has_active_gpu_playback(tabs[active_idx].session))
+                    {
+                        let muted = host.toggle_audio_session_muted(tabs[active_idx].session);
+                        tabs[active_idx].alert = Some(if muted {
+                            "AUDIO MUTEADO (M para activar)".to_owned()
+                        } else {
+                            "AUDIO ACTIVO".to_owned()
+                        });
+                        continue;
+                    }
                     if host_dialog
                         && let wasos_protocol::InputEvent::Text(ref t) = input_ev
                         && t.eq_ignore_ascii_case("m")
@@ -717,19 +946,32 @@ pub(super) fn run_desktop_window(
             }
         }
 
-        if let Some(idx) = close_req
-            && idx < tabs.len()
-        {
+        if !close_batch.is_empty() {
             reset_transient_ui(
                 &mut window,
                 &host,
                 &mut address_editing,
                 &mut pending_confirm,
                 host_dialog,
+                active_pick.is_some(),
             );
-            let removed = tabs.remove(idx);
-            bg_scheduler.forget_tab(removed.tab);
-            let _ = host.close_tab(removed.tab);
+            let mut open_ids: Vec<_> = tabs.iter().map(|t| t.tab).collect();
+            let closed_ids = close_batch.apply(&mut open_ids, &mut active_idx);
+            for closed_id in closed_ids {
+                if let Some(pos) = tabs.iter().position(|t| t.tab == closed_id) {
+                    let removed = tabs.remove(pos);
+                    bg_scheduler.forget_tab(removed.tab);
+                    let _ = host.close_tab(removed.tab);
+                }
+            }
+            poll_active_native_pick(
+                &host,
+                &mut tabs,
+                &mut active_pick,
+                host_dialog,
+                address_editing,
+                &pending_confirm,
+            );
             if tabs.is_empty() {
                 let blank_origin = VerifiedOrigin::local("blank.wasm").unwrap();
                 match open_desktop_tab(&host, cfg, blank_origin, "Nueva".to_owned(), String::new())
@@ -743,10 +985,6 @@ pub(super) fn run_desktop_window(
                         break 'desktop;
                     }
                 }
-            } else if idx < active_idx {
-                active_idx -= 1;
-            } else {
-                active_idx = active_idx.min(tabs.len() - 1);
             }
             let _ = host.activate_tab(tabs[active_idx].tab);
         }
@@ -755,14 +993,38 @@ pub(super) fn run_desktop_window(
         let dt = (now.saturating_sub(last_ms) as u32).clamp(1, 50);
         last_ms = now;
 
+        // Pestañas en segundo plano: política del host (Pause por defecto).
+        // Si el host habilita Throttle, avanzan sin entrada, portapapeles ni navegación.
+        for (i, bg_tab) in tabs.iter_mut().enumerate() {
+            if i == active_idx {
+                continue;
+            }
+            if bg_tab.instance.is_none() {
+                continue;
+            }
+            if bg_scheduler.should_step(bg_tab.tab, false, now) {
+                let mut ignored_confirm = None;
+                let _ = step_active_tab_frame(&host, bg_tab, dt, now, &mut ignored_confirm);
+            }
+        }
+
         let mut submitted = false;
+        // Decisión nueva en cada vuelta, sin heredarla tras cambiar instancia o pestaña.
+        let mut on_demand = tabs[active_idx].instance.is_none();
         let active_tab_id = tabs[active_idx].tab;
         if bg_scheduler.should_step(active_tab_id, true, now) {
+            if let Some(os_text) = window.clipboard_text() {
+                let _ = host.host_set_clipboard(&os_text);
+            }
             match step_active_tab_frame(&host, &mut tabs[active_idx], dt, now, &mut pending_confirm)
             {
                 TabFrameOutcome::Idle => {}
                 TabFrameOutcome::Stepped { inst, report } => {
+                    if let Some(dirty_text) = host.take_clipboard_dirty() {
+                        let _ = window.set_clipboard_text(&dirty_text);
+                    }
                     submitted = report.gpu_submitted;
+                    on_demand = report.on_demand && !submitted;
                     let audio_frames = ((48_000u64 * dt as u64) / 1_000).clamp(1, 4_800) as usize;
                     let _ = host.audio_drain_all(audio_frames);
                     if pending_confirm.is_none()
@@ -798,9 +1060,10 @@ pub(super) fn run_desktop_window(
                     }
                 }
                 TabFrameOutcome::TabFailed { cleared_confirm } => {
+                    on_demand = true;
                     if cleared_confirm {
                         window.set_confirm_pending(false);
-                        if !host_dialog && !address_editing {
+                        if !host_dialog && !address_editing && active_pick.is_none() {
                             let _ = host.leave_host_dialog();
                         }
                     }
@@ -812,6 +1075,34 @@ pub(super) fn run_desktop_window(
             }
         } else {
             tabs[active_idx].pending_resize = None;
+        }
+
+        poll_active_native_pick(
+            &host,
+            &mut tabs,
+            &mut active_pick,
+            host_dialog,
+            address_editing,
+            &pending_confirm,
+        );
+        if active_pick.is_none()
+            && let Some(inst) = tabs[active_idx].instance
+            && let Some(request) = host.pending_pick_request(tabs[active_idx].session, inst)
+            && last_opened_pick_id != Some(request.request_id)
+        {
+            let dialog = match request.rights {
+                wasos_protocol::FileRights::Read => window.show_open_file_dialog(),
+                wasos_protocol::FileRights::Write | wasos_protocol::FileRights::Export => {
+                    window.show_save_file_dialog()
+                }
+            };
+            let _ = host.enter_host_dialog();
+            eprintln!(
+                "wasos-picker: solicitud #{} abierta ({:?})",
+                request.request_id.0, request.rights
+            );
+            last_opened_pick_id = Some(request.request_id);
+            active_pick = Some(ActiveNativePick { request, dialog });
         }
 
         let active = &tabs[active_idx];
@@ -956,10 +1247,16 @@ pub(super) fn run_desktop_window(
             }
         }
 
-        window.delay_ms(4);
+        wait_for_input = can_wait_for_input(&host, on_demand && !media_gpu, active_pick.is_some());
+        if !wait_for_input {
+            window.delay_ms(4);
+        }
     }
 
     host.shutdown();
+    if let Ok(stats) = host.fs_stats() {
+        eprintln!("wasos-picker: cierre active_grants={}", stats.active_grants);
+    }
     std::process::ExitCode::SUCCESS
 }
 
@@ -967,6 +1264,52 @@ pub(super) fn run_desktop_window(
 mod tests {
     use super::*;
     use wasos_protocol::Rect;
+
+    #[test]
+    fn desktop_idle_wakeup() {
+        let host = boot().unwrap();
+        let origin = VerifiedOrigin::local("index.wasm").unwrap();
+        let tab = host.open_tab(origin.clone()).unwrap();
+        let session = host.tab_session(tab).unwrap();
+        let surface = host
+            .create_tab_surface(tab, Rect::new(0, 56, 800, 540).unwrap())
+            .unwrap();
+        let loaded = host
+            .load_local_wasm(
+                session,
+                origin,
+                include_bytes!("../../../www/index.wasm"),
+                800,
+                540,
+                None,
+            )
+            .unwrap();
+        let mut instance = Some(loaded.instance);
+        let mut step = |now, events: &[AbiEvent]| {
+            host.step_tab_frame_isolated(session, &mut instance, surface, 16, now, events)
+                .unwrap()
+                .unwrap()
+        };
+        let first = step(0, &[]);
+        assert!(first.presented.is_some());
+        assert!(can_wait_for_input(&host, first.on_demand, false));
+        assert!(!can_wait_for_input(&host, first.on_demand, true));
+        assert!(!can_wait_for_input(&host, false, false));
+        assert!(step(16, &[]).presented.is_none());
+        let next = step(
+            1000,
+            &[AbiEvent {
+                kind: AbiEventKind::Resize,
+                a: 640,
+                b: 480,
+                c: 1000,
+            }],
+        );
+        assert_eq!(next.events_consumed, 1);
+        assert_eq!(next.presented.map(|(w, h, _)| (w, h)), Some((640, 480)));
+        assert!(next.on_demand);
+        host.close_tab(tab).unwrap();
+    }
 
     fn trap_module() -> &'static [u8] {
         // Módulo mínimo: memory(1), wasos_init(i32,i32), wasos_frame(i32) -> unreachable

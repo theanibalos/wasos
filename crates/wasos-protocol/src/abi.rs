@@ -6,6 +6,8 @@ use crate::net::NetUrl;
 use crate::shell::{VerifiedOrigin, is_disallowed_format_or_control};
 
 pub const ABI_MODULE: &str = "wasos_v0";
+/// Export opcional () -> () que solo se inspecciona, nunca se ejecuta.
+pub const ABI_ON_DEMAND: &str = "wasos_on_demand";
 pub const ABI_EVENT_BYTES: usize = 16;
 pub const ABI_RESOURCE_INFO_BYTES: usize = 16;
 pub const ABI_MAX_LOG_BYTES: usize = 256;
@@ -334,6 +336,9 @@ pub struct AbiFrameReport {
     pub logs: Vec<String>,
     pub nav_request: Option<AbiNavRequest>,
     pub gpu_submitted: bool,
+    /// El módulo declara que puede esperar entrada y solo importa superficie, entrada o navegación.
+    /// El host decide si hay trabajo pendiente antes de esperar.
+    pub on_demand: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

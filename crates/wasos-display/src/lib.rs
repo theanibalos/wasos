@@ -12,13 +12,14 @@ pub use layout::{
     SCANCODE_A, SCANCODE_BACKSPACE, SCANCODE_D, SCANCODE_DELETE, SCANCODE_DOWN, SCANCODE_END,
     SCANCODE_ESCAPE, SCANCODE_H, SCANCODE_HOME, SCANCODE_L, SCANCODE_LEFT, SCANCODE_R,
     SCANCODE_RETURN, SCANCODE_RIGHT, SCANCODE_S, SCANCODE_T, SCANCODE_TAB, SCANCODE_UP, SCANCODE_W,
-    TAB_MAX_SLOT_WIDTH, ViewportRect, chrome_tab_slot_width, content_viewport,
+    TAB_MAX_SLOT_WIDTH, TabCloseBatch, ViewportRect, chrome_tab_slot_width, content_viewport,
     format_address_with_cursor, hit_test_chrome, hit_test_tab, hit_test_tab_in_window,
     map_address_scancode, map_confirm_scancode, map_pointer, map_pointer_in_window, map_scancode,
-    map_shortcut_scancode, map_wheel, new_tab_button_x, sanitize_address_text, tab_slot_width,
+    map_shortcut_scancode, map_wheel, new_tab_button_x, normalize_gamepad_axis,
+    sanitize_address_text, sanitize_ime_commit, sanitize_ime_preedit, tab_slot_width,
     tab_slot_width_in_window, validate_present_buffer, validate_sized_buffer,
 };
-pub use sdl::SdlWindow;
+pub use sdl::{NativeDialogOutcome, NativeFileDialogHandle, SdlWindow};
 use wasos_protocol::Provider;
 
 pub const DISPLAY_PROVIDER_ID: u64 = 16;

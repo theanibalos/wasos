@@ -1,0 +1,21 @@
+# Evidencia MPK01 · Auxiliar multimedia opcional
+
+- **Estado:** Cerrado `[x]` (verificado en `./dev --remote`).
+- **Propiedad comprobada:** El mismo módulo `blog.wasm` funciona antes y después de instalar y retirar el paquete auxiliar de media en un directorio temporal (`remove_media()` deja `MediaError::Unavailable` sin afectar al blog). Un auxiliar que responde con versión de protocolo incompatible (`99`) se rechaza con `MediaError::Unsupported`, y una ruta relativa (`helper.py`) se rechaza con `MediaError::InvalidConfig`.
+- **Archivos tocados:**
+  - `crates/wasos-app/tests/media.rs` (`mpk01_write_helper`, `media_optional_package`, `media_incompatible_helper`)
+- **Entorno:** `./dev --remote` (Debian 13 Xeon).
+- **Comandos ejecutados:**
+  - `./dev --remote case wasos-app media_optional_ --test media --all-features`
+  - `./dev --remote case wasos-app media_incompatible_ --test media --all-features`
+- **Resultados por caso:**
+  - `wasm_media_tests::media_optional_package` → `ok` (`0.71s`)
+  - `wasm_media_tests::media_incompatible_helper` → `ok` (`0.01s`)
+- **Ataque simulado y contención:** Auxiliar con versión `99` rechazado en negociación (`MediaError::Unsupported`) y ruta relativa no controlada por el host rechazada (`MediaError::InvalidConfig`).
+- **Inventario y licencias (no se publican instaladores en esta fila):**
+  - El ejecutable principal `wasos-desktop` no enlaza `libav*` (verificado en `MED02`/`MED05A`).
+  - Debian 13 (VM de build): `FFmpeg 7.1.6` (`libavformat.so.61`, `libavcodec.so.61`, `libavutil.so.59`, `libswresample.so.5`), compilación GPL solo para ensayo de laboratorio, **no redistribuible como MIT**.
+  - Equipo local: FFmpeg `n9.1`, build GPL solo para ensayo, soname distinto al de Debian 13.
+  - La distribución futura del auxiliar debe mantenerse separada del núcleo WasOS y cumplir la licencia efectiva de las bibliotecas enlazadas.
+- **Puerta acumulativa:** `./dev --remote gate` (registrado en `target/m30-remote-gate.log`).
+- **Próximo ID habilitado:** `IPC01` (M31 · Autoridad y transporte entre padre e hijo).

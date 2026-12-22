@@ -28,6 +28,17 @@ impl FileIdentity {
             ino: _meta.ino(),
         }
     }
+
+    fn as_pair(&self) -> Option<(u64, u64)> {
+        #[cfg(unix)]
+        {
+            Some((self.dev, self.ino))
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
 }
 
 struct GrantSlot {
@@ -98,6 +109,51 @@ impl FileService {
         self.active_grants
     }
 
+    /// Valida una ruta absoluta devuelta por el diálogo nativo del SO sin seguir
+    /// enlaces simbólicos en el archivo ni en su directorio padre y devuelve
+    /// `(canonical_root, file_name, identity)`.
+    pub fn inspect_native_choice(
+        &self,
+        selected: &Path,
+    ) -> Result<(PathBuf, String, Option<(u64, u64)>), FileError> {
+        let raw = selected.to_str().ok_or(FileError::EscapeDenied)?;
+        if raw.is_empty() || raw.contains('\0') || raw.contains('\\') || !selected.is_absolute() {
+            return Err(FileError::EscapeDenied);
+        }
+        if raw
+            .split('/')
+            .skip(1)
+            .any(|seg| matches!(seg, "" | "." | ".."))
+        {
+            return Err(FileError::EscapeDenied);
+        }
+        for comp in selected.components() {
+            if matches!(comp, Component::ParentDir | Component::CurDir) {
+                return Err(FileError::EscapeDenied);
+            }
+        }
+        let parent = selected.parent().ok_or(FileError::EscapeDenied)?;
+        let file_name = selected
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or(FileError::EscapeDenied)?;
+        if file_name.is_empty()
+            || file_name.contains('/')
+            || file_name.contains('\\')
+            || file_name.contains('\0')
+            || matches!(file_name, "." | "..")
+        {
+            return Err(FileError::EscapeDenied);
+        }
+        let parent_meta = fs::symlink_metadata(parent).map_err(map_io_err)?;
+        if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+            return Err(FileError::EscapeDenied);
+        }
+        let canonical_root = fs::canonicalize(parent).map_err(map_io_err)?;
+        let (_, identity) = verify_components(&canonical_root, Path::new(file_name))?;
+        Ok((canonical_root, file_name.to_owned(), identity.as_pair()))
+    }
+
     pub fn grant_chosen(
         &mut self,
         owner: SessionId,
@@ -105,10 +161,26 @@ impl FileService {
         rel_path: &str,
         rights: FileRights,
     ) -> Result<FileHandle, FileError> {
+        self.grant_chosen_verified(owner, root, rel_path, rights, None)
+    }
+
+    pub fn grant_chosen_verified(
+        &mut self,
+        owner: SessionId,
+        root: &Path,
+        rel_path: &str,
+        rights: FileRights,
+        expected_identity: Option<(u64, u64)>,
+    ) -> Result<FileHandle, FileError> {
         if self.active_grants >= self.limits.max_grants {
             return Err(FileError::SizeExceeded);
         }
         let (canonical_root, rel, canonical, identity) = resolve_safe_file(root, rel_path)?;
+        if let Some(expected) = expected_identity
+            && identity.as_pair() != Some(expected)
+        {
+            return Err(FileError::EscapeDenied);
+        }
         let pinned_read = if rights.can_read() {
             let file = File::open(&canonical).map_err(map_io_err)?;
             let meta = file.metadata().map_err(map_io_err)?;

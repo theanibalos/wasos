@@ -136,6 +136,7 @@ fn abi_types() {
         logs: vec!["ok".to_owned()],
         nav_request: None,
         gpu_submitted: false,
+        on_demand: false,
     };
     assert_eq!(report.events_consumed, 1);
 
@@ -358,6 +359,7 @@ fn nav_request_types() {
         logs: Vec::new(),
         nav_request: Some(same),
         gpu_submitted: false,
+        on_demand: false,
     };
     assert!(report.nav_request.is_some());
 

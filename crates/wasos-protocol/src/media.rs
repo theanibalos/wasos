@@ -104,12 +104,16 @@ impl MediaGeneration {
 #[repr(u32)]
 pub enum MediaContainerFormat {
     Mp4 = 1,
+    Webm = 2,
+    Mp3 = 3,
 }
 
 impl MediaContainerFormat {
     pub const fn from_u32(raw: u32) -> Option<Self> {
         match raw {
             1 => Some(Self::Mp4),
+            2 => Some(Self::Webm),
+            3 => Some(Self::Mp3),
             _ => None,
         }
     }
@@ -147,13 +151,14 @@ pub enum MediaCodec {
     H264,
     Opus,
     Aac,
+    Mp3,
 }
 
 impl MediaCodec {
     pub const fn kind(self) -> MediaTrackKind {
         match self {
             Self::Av1 | Self::Vp9 | Self::H264 => MediaTrackKind::Video,
-            Self::Opus | Self::Aac => MediaTrackKind::Audio,
+            Self::Opus | Self::Aac | Self::Mp3 => MediaTrackKind::Audio,
         }
     }
 

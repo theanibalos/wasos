@@ -172,6 +172,8 @@ impl GpuBufferUsage {
 pub enum GpuVertexLayout {
     Pos3Color3 = 1,
     Pos3Normal3Color3 = 2,
+    Pos3Uv2 = 3,
+    Pos3Normal3Uv2 = 4,
 }
 
 impl GpuVertexLayout {
@@ -179,6 +181,8 @@ impl GpuVertexLayout {
         match raw {
             1 => Some(Self::Pos3Color3),
             2 => Some(Self::Pos3Normal3Color3),
+            3 => Some(Self::Pos3Uv2),
+            4 => Some(Self::Pos3Normal3Uv2),
             _ => None,
         }
     }
@@ -187,7 +191,13 @@ impl GpuVertexLayout {
         match self {
             Self::Pos3Color3 => 24,
             Self::Pos3Normal3Color3 => 36,
+            Self::Pos3Uv2 => 20,
+            Self::Pos3Normal3Uv2 => 32,
         }
+    }
+
+    pub const fn has_uv(self) -> bool {
+        matches!(self, Self::Pos3Uv2 | Self::Pos3Normal3Uv2)
     }
 }
 

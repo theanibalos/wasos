@@ -386,8 +386,10 @@ impl Host {
             .https_download(session, addr, url)
             .map_err(LoadError::Https)?;
         let hash = sha256(&dl.body);
-        self.cache_put_verified(session, origin, hash, dl.body.clone())
-            .map_err(LoadError::Cache)?;
+        match self.cache_put_verified_evicting(session, origin, hash, dl.body.clone()) {
+            Ok(_) | Err(wasos_protocol::CacheError::QuotaExceeded) => {}
+            Err(err) => return Err(LoadError::Cache(err)),
+        }
         Ok((dl.body, hash, LoadSource::Downloaded))
     }
 

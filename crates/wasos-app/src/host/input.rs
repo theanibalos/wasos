@@ -24,6 +24,12 @@ pub(crate) trait InputBackend {
     fn set_clipboard_limits(&mut self, limits: ClipboardLimits) -> Result<(), InputError>;
     fn read_clipboard(&self, caller: SessionId) -> Result<String, InputError>;
     fn write_clipboard(&mut self, caller: SessionId, text: &str) -> Result<(), InputError>;
+    fn set_require_clipboard_gesture(&mut self, required: bool);
+    fn arm_clipboard_gesture(&mut self, session: SessionId);
+    fn clear_clipboard_gesture(&mut self);
+    fn consume_clipboard_gesture(&mut self, caller: SessionId) -> bool;
+    fn read_clipboard_with_gesture(&mut self, caller: SessionId) -> Result<String, InputError>;
+    fn take_clipboard_dirty(&mut self) -> Option<String>;
     fn host_set_clipboard(&mut self, text: &str) -> Result<(), InputError>;
     fn host_clipboard_text(&self) -> Option<&str>;
     fn host_clear_clipboard(&mut self);
@@ -159,6 +165,54 @@ impl Host {
         let mut input = self.input.borrow_mut();
         let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
         backend.set_clipboard_limits(limits)
+    }
+
+    pub fn set_require_clipboard_gesture(&self, required: bool) -> Result<(), InputError> {
+        let mut input = self.input.borrow_mut();
+        let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
+        backend.set_require_clipboard_gesture(required);
+        Ok(())
+    }
+
+    pub fn arm_clipboard_gesture(&self, session: SessionId) -> Result<(), InputError> {
+        let mut input = self.input.borrow_mut();
+        let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
+        backend.arm_clipboard_gesture(session);
+        Ok(())
+    }
+
+    pub fn clear_clipboard_gesture(&self) -> Result<(), InputError> {
+        let mut input = self.input.borrow_mut();
+        let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
+        backend.clear_clipboard_gesture();
+        Ok(())
+    }
+
+    pub fn consume_clipboard_gesture(&self, caller: SessionId) -> Result<bool, InputError> {
+        let mut input = self.input.borrow_mut();
+        let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
+        Ok(backend.consume_clipboard_gesture(caller))
+    }
+
+    pub fn read_clipboard_with_gesture(&self, caller: SessionId) -> Result<String, InputError> {
+        let mut input = self.input.borrow_mut();
+        let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
+        backend.read_clipboard_with_gesture(caller)
+    }
+
+    pub fn write_clipboard_for_session(
+        &self,
+        caller: SessionId,
+        text: &str,
+    ) -> Result<(), InputError> {
+        let mut input = self.input.borrow_mut();
+        let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
+        backend.write_clipboard(caller, text)
+    }
+
+    pub fn take_clipboard_dirty(&self) -> Option<String> {
+        let mut input = self.input.borrow_mut();
+        input.as_mut()?.1.take_clipboard_dirty()
     }
 
     pub fn host_set_clipboard(&self, text: &str) -> Result<(), InputError> {

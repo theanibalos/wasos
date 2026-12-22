@@ -13,6 +13,9 @@ pub struct InputRouter {
     limits: InputLimits,
     clipboard_limits: ClipboardLimits,
     clipboard: Option<String>,
+    clipboard_dirty: bool,
+    clipboard_gesture: Option<SessionId>,
+    require_clipboard_gesture: bool,
     focus: FocusTarget,
     queues: BTreeMap<u64, VecDeque<InputEvent>>,
     total_queued: usize,
@@ -40,6 +43,9 @@ impl InputRouter {
             limits: InputLimits::default(),
             clipboard_limits: ClipboardLimits::default(),
             clipboard: None,
+            clipboard_dirty: false,
+            clipboard_gesture: None,
+            require_clipboard_gesture: false,
             focus: FocusTarget::None,
             queues: BTreeMap::new(),
             total_queued: 0,
@@ -56,6 +62,9 @@ impl InputRouter {
             limits: validated,
             clipboard_limits: ClipboardLimits::default(),
             clipboard: None,
+            clipboard_dirty: false,
+            clipboard_gesture: None,
+            require_clipboard_gesture: false,
             focus: FocusTarget::None,
             queues: BTreeMap::new(),
             total_queued: 0,
@@ -72,10 +81,64 @@ impl InputRouter {
         Ok(())
     }
 
+    pub fn set_require_clipboard_gesture(&mut self, required: bool) {
+        self.require_clipboard_gesture = required;
+        if !required {
+            self.clipboard_gesture = None;
+        }
+    }
+
+    pub fn arm_clipboard_gesture(&mut self, session: SessionId) {
+        if self.focus == FocusTarget::Session(session) {
+            self.clipboard_gesture = Some(session);
+        }
+    }
+
+    pub fn clear_clipboard_gesture(&mut self) {
+        self.clipboard_gesture = None;
+    }
+
+    pub fn consume_clipboard_gesture(&mut self, caller: SessionId) -> bool {
+        if self.focus != FocusTarget::Session(caller) {
+            self.clipboard_gesture = None;
+            return false;
+        }
+        if self.clipboard_gesture == Some(caller) {
+            self.clipboard_gesture = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn read_clipboard_with_gesture(&mut self, caller: SessionId) -> Result<String, InputError> {
+        match self.focus {
+            FocusTarget::HostDialog => return Err(InputError::HostDialogActive),
+            FocusTarget::Session(sid) if sid == caller => {}
+            FocusTarget::None | FocusTarget::Session(_) => return Err(InputError::NotFocused),
+        }
+        if self.require_clipboard_gesture && !self.consume_clipboard_gesture(caller) {
+            return Err(InputError::NotFocused);
+        }
+        Ok(self.clipboard.clone().unwrap_or_default())
+    }
+
+    pub fn take_clipboard_dirty(&mut self) -> Option<String> {
+        if self.clipboard_dirty {
+            self.clipboard_dirty = false;
+            self.clipboard.clone()
+        } else {
+            None
+        }
+    }
+
     pub fn read_clipboard(&self, caller: SessionId) -> Result<String, InputError> {
         match self.focus {
             FocusTarget::HostDialog => Err(InputError::HostDialogActive),
             FocusTarget::Session(sid) if sid == caller => {
+                if self.require_clipboard_gesture && self.clipboard_gesture != Some(caller) {
+                    return Err(InputError::NotFocused);
+                }
                 Ok(self.clipboard.clone().unwrap_or_default())
             }
             FocusTarget::None | FocusTarget::Session(_) => Err(InputError::NotFocused),
@@ -88,8 +151,12 @@ impl InputRouter {
             FocusTarget::Session(sid) if sid == caller => {}
             FocusTarget::None | FocusTarget::Session(_) => return Err(InputError::NotFocused),
         }
+        if self.require_clipboard_gesture && !self.consume_clipboard_gesture(caller) {
+            return Err(InputError::NotFocused);
+        }
         validate_clipboard_text(text, self.clipboard_limits.max_bytes)?;
         self.clipboard = Some(text.to_owned());
+        self.clipboard_dirty = true;
         Ok(())
     }
 
@@ -105,6 +172,8 @@ impl InputRouter {
 
     pub fn host_clear_clipboard(&mut self) {
         self.clipboard = None;
+        self.clipboard_dirty = false;
+        self.clipboard_gesture = None;
     }
 
     pub fn limits(&self) -> InputLimits {
@@ -128,6 +197,7 @@ impl InputRouter {
             FocusTarget::HostDialog => return Err(InputError::HostDialogActive),
             FocusTarget::Session(prev) if prev != session => {
                 self.drop_session_queue(prev);
+                self.clipboard_gesture = None;
             }
             FocusTarget::Session(_) | FocusTarget::None => {}
         }
@@ -139,12 +209,14 @@ impl InputRouter {
         if let FocusTarget::Session(prev) = self.focus {
             self.drop_session_queue(prev);
         }
+        self.clipboard_gesture = None;
         self.focus = FocusTarget::None;
     }
 
     pub fn enter_host_dialog(&mut self) {
         self.queues.clear();
         self.total_queued = 0;
+        self.clipboard_gesture = None;
         self.focus = FocusTarget::HostDialog;
     }
 
@@ -156,6 +228,9 @@ impl InputRouter {
 
     pub fn close_session(&mut self, session: SessionId) {
         self.drop_session_queue(session);
+        if self.clipboard_gesture == Some(session) {
+            self.clipboard_gesture = None;
+        }
         if self.focus == FocusTarget::Session(session) {
             self.focus = FocusTarget::None;
         }
@@ -165,6 +240,8 @@ impl InputRouter {
         self.queues.clear();
         self.total_queued = 0;
         self.clipboard = None;
+        self.clipboard_dirty = false;
+        self.clipboard_gesture = None;
         self.focus = FocusTarget::None;
     }
 

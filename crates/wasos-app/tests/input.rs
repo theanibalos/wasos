@@ -397,3 +397,218 @@ fn background_throttle_and_gamepad_spoof_attack() {
 
     host.shutdown();
 }
+
+#[cfg(all(
+    feature = "input",
+    feature = "shell",
+    feature = "abi",
+    feature = "surface"
+))]
+#[test]
+fn desktop_background_frame_counts() {
+    use wasos_protocol::{BackgroundTabPolicy, BackgroundTabScheduler, Rect, VerifiedOrigin};
+
+    // Módulo mínimo que cuenta cuántas veces se llama a wasos_frame en memoria y lo expone vía log.
+    let wasm = wat::parse_str(
+        r#"(module
+            (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (global $frames (mut i32) (i32.const 0))
+            (func (export "wasos_init") (param i32 i32))
+            (func (export "wasos_frame") (param i32)
+                (global.set $frames (i32.add (global.get $frames) (i32.const 1)))
+                (i32.store8 (i32.const 0) (global.get $frames))
+                (i32.store8 (i32.const 3) (i32.const 255))
+                (drop (call $present (i32.const 0) (i32.const 160) (i32.const 100)))
+            )
+        )"#,
+    )
+    .unwrap();
+
+    let host = wasos_app::boot().unwrap();
+    let tab_a = host
+        .open_tab(VerifiedOrigin::https("active.wasos.local", None).unwrap())
+        .unwrap();
+    let tab_b = host
+        .open_tab(VerifiedOrigin::https("bg.wasos.local", None).unwrap())
+        .unwrap();
+    let s_a = host.tab_session(tab_a).unwrap();
+    let s_b = host.tab_session(tab_b).unwrap();
+    host.activate_tab(tab_a).unwrap();
+    let _surf_a = host
+        .create_tab_surface(tab_a, Rect::new(0, 48, 160, 100).unwrap())
+        .unwrap();
+    host.activate_tab(tab_b).unwrap();
+    let _surf_b = host
+        .create_tab_surface(tab_b, Rect::new(0, 48, 160, 100).unwrap())
+        .unwrap();
+    let inst_a = host.spawn_abi_app(s_a, &wasm, 160, 100).unwrap();
+    let inst_b = host.spawn_abi_app(s_b, &wasm, 160, 100).unwrap();
+    host.activate_tab(tab_a).unwrap();
+
+    // 1) Política por defecto: Pause -> activa avanza, oculta no avanza.
+    let mut pause_sched = BackgroundTabScheduler::new(BackgroundTabPolicy::Pause).unwrap();
+    let mut active_frames = 0u8;
+    let mut bg_frames = 0u8;
+    for now in [100u64, 200, 300] {
+        if pause_sched.should_step(tab_a, true, now) {
+            let r = host.step_abi_app(s_a, inst_a, 16, now, vec![]).unwrap();
+            active_frames = r.presented.unwrap().2[0];
+        }
+        if pause_sched.should_step(tab_b, false, now) {
+            let r = host.step_abi_app(s_b, inst_b, 16, now, vec![]).unwrap();
+            bg_frames = r.presented.unwrap().2[0];
+        }
+    }
+    assert_eq!(active_frames, 3);
+    assert_eq!(bg_frames, 0);
+
+    // 2) Política Throttle(500 ms): borde anterior (599) y retroceso (50) no avanzan; exacto (600) sí.
+    let mut throttle_sched =
+        BackgroundTabScheduler::new(BackgroundTabPolicy::Throttle { interval_ms: 500 }).unwrap();
+    let mut bg_steps = 0u64;
+    for now in [100u64, 599, 50, 600, 1_099, 1_100] {
+        if throttle_sched.should_step(tab_b, false, now) {
+            let r = host.step_abi_app(s_b, inst_b, 16, now, vec![]).unwrap();
+            bg_frames = r.presented.unwrap().2[0];
+            bg_steps += 1;
+        }
+    }
+    assert_eq!(bg_steps, 3);
+    assert_eq!(bg_frames, 3);
+
+    // Al cerrar tab_b se libera la entrada del planificador.
+    assert_eq!(host.close_tab(tab_b), Ok(true));
+    throttle_sched.forget_tab(tab_b);
+    host.shutdown();
+}
+
+#[cfg(all(
+    feature = "input",
+    feature = "shell",
+    feature = "abi",
+    feature = "surface"
+))]
+#[test]
+fn desktop_background_focus_attack() {
+    use wasos_protocol::{
+        BackgroundTabPolicy, BackgroundTabScheduler, InputError, InputEvent, KeyAction,
+        VerifiedOrigin,
+    };
+
+    let host = wasos_app::boot().unwrap();
+    let tab_active = host
+        .open_tab(VerifiedOrigin::https("active.wasos.local", None).unwrap())
+        .unwrap();
+    let tab_bg = host
+        .open_tab(VerifiedOrigin::https("bg.wasos.local", None).unwrap())
+        .unwrap();
+
+    host.activate_tab(tab_active).unwrap();
+    let key = InputEvent::key(65, KeyAction::Down).unwrap();
+    let routed = host.dispatch_input(key.clone()).unwrap();
+    assert_eq!(routed, host.tab_session(tab_active).unwrap());
+
+    // La pestaña en segundo plano no recibe entrada ni puede sondear cola ajena.
+    assert_eq!(host.poll_tab_input(tab_bg), Err(InputError::NotFocused));
+    assert_eq!(host.poll_tab_input(tab_active), Ok(Some(key)));
+
+    // Aunque se use Pause y luego se cierre tab_bg, no retiene foco ni entrada.
+    let mut sched = BackgroundTabScheduler::new(BackgroundTabPolicy::Pause).unwrap();
+    assert!(!sched.should_step(tab_bg, false, 1_000));
+    assert_eq!(host.close_tab(tab_bg), Ok(true));
+    sched.forget_tab(tab_bg);
+    assert_eq!(host.poll_tab_input(tab_bg), Err(InputError::NotFocused));
+    assert_eq!(host.active_tab_id(), Ok(Some(tab_active)));
+
+    host.shutdown();
+}
+
+#[cfg(all(feature = "input", feature = "shell", feature = "display"))]
+#[test]
+fn desktop_gamepad_hotplug() {
+    use wasos_display::normalize_gamepad_axis;
+    use wasos_protocol::{GamepadEvent, InputEvent, MAX_GAMEPAD_AXIS_MILLI, VerifiedOrigin};
+
+    assert_eq!(normalize_gamepad_axis(0), 0);
+    assert_eq!(
+        normalize_gamepad_axis(i16::MAX),
+        MAX_GAMEPAD_AXIS_MILLI as i16
+    );
+    assert_eq!(
+        normalize_gamepad_axis(i16::MIN),
+        -(MAX_GAMEPAD_AXIS_MILLI as i16)
+    );
+
+    let host = wasos_app::boot().unwrap();
+    let tab = host
+        .open_tab(VerifiedOrigin::https("game.wasos.local", None).unwrap())
+        .unwrap();
+    host.activate_tab(tab).unwrap();
+
+    // Botón y extremos de eje acotados al rango IS02.
+    let btn_down = InputEvent::gamepad_button(0, 0, true).unwrap();
+    let axis_min = InputEvent::gamepad_axis(0, 0, normalize_gamepad_axis(i16::MIN)).unwrap();
+    let axis_max = InputEvent::gamepad_axis(0, 0, normalize_gamepad_axis(i16::MAX)).unwrap();
+    let btn_up = InputEvent::gamepad_button(0, 0, false).unwrap();
+
+    host.dispatch_input(btn_down.clone()).unwrap();
+    host.dispatch_input(axis_min.clone()).unwrap();
+    host.dispatch_input(axis_max.clone()).unwrap();
+    host.dispatch_input(btn_up.clone()).unwrap();
+
+    assert_eq!(host.poll_tab_input(tab), Ok(Some(btn_down)));
+    assert_eq!(host.poll_tab_input(tab), Ok(Some(axis_min)));
+    assert_eq!(host.poll_tab_input(tab), Ok(Some(axis_max)));
+    assert_eq!(host.poll_tab_input(tab), Ok(Some(btn_up)));
+
+    // Índices o ejes fuera de rango IS02 son rechazados.
+    assert!(InputEvent::gamepad_button(4, 0, true).is_err());
+    assert!(InputEvent::gamepad_button(0, 32, true).is_err());
+    assert!(InputEvent::gamepad_axis(0, 8, 0).is_err());
+    assert!(InputEvent::gamepad_axis(0, 0, 1_001).is_err());
+    let _ = GamepadEvent::Button {
+        pad: 0,
+        button: 0,
+        pressed: false,
+    };
+
+    host.close_tab(tab).unwrap();
+    host.shutdown();
+}
+
+#[cfg(all(feature = "input", feature = "shell", feature = "display"))]
+#[test]
+fn desktop_gamepad_activation_attack() {
+    use wasos_protocol::{InputError, InputEvent, VerifiedOrigin};
+
+    let host = wasos_app::boot().unwrap();
+    let tab = host
+        .open_tab(VerifiedOrigin::https("game.wasos.local", None).unwrap())
+        .unwrap();
+    host.activate_tab(tab).unwrap();
+
+    // Un mando no puede activar diálogo de host ni colarse cuando hay diálogo abierto.
+    let btn = InputEvent::gamepad_button(0, 0, true).unwrap();
+    host.enter_host_dialog().unwrap();
+    assert_eq!(
+        host.dispatch_input(btn.clone()),
+        Err(InputError::HostDialogActive)
+    );
+    host.leave_host_dialog().unwrap();
+
+    // Si el botón quedó pulsado y se pierde el foco, no se mantiene ni se entrega tras volver.
+    host.dispatch_input(btn).unwrap();
+    host.clear_input_focus().unwrap();
+    host.activate_tab(tab).unwrap();
+    assert_eq!(host.poll_tab_input(tab), Ok(None));
+
+    // Portapapeles exige gesto; el mando no lo arma.
+    host.set_require_clipboard_gesture(true).unwrap();
+    host.host_set_clipboard("secreto").unwrap();
+    let sid = host.tab_session(tab).unwrap();
+    assert!(host.read_clipboard_with_gesture(sid).is_err());
+
+    host.close_tab(tab).unwrap();
+    host.shutdown();
+}

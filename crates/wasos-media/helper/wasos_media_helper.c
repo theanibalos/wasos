@@ -93,6 +93,7 @@
 #define CODEC_AV1 3u
 #define CODEC_AAC 4u
 #define CODEC_OPUS 5u
+#define CODEC_MP3 6u
 
 #define KIND_VIDEO 1u
 #define KIND_AUDIO 2u
@@ -422,8 +423,30 @@ static uint32_t map_codec_id(enum AVCodecID id) {
         case AV_CODEC_ID_AV1: return CODEC_AV1;
         case AV_CODEC_ID_AAC: return CODEC_AAC;
         case AV_CODEC_ID_OPUS: return CODEC_OPUS;
+        case AV_CODEC_ID_MP3: return CODEC_MP3;
         default: return 0;
     }
+}
+
+static const AVInputFormat *find_allowed_input_format(RangeReader *r) {
+    uint8_t magic[4] = {0, 0, 0, 0};
+    uint64_t saved_pos = r->pos;
+    r->pos = 0;
+    int got = reader_read(r, magic, 4);
+    r->pos = saved_pos;
+    if (r->io_failed) {
+        return NULL;
+    }
+    if (got >= 4 && magic[0] == 0x1Au && magic[1] == 0x45u && magic[2] == 0xDFu && magic[3] == 0xA3u) {
+        return av_find_input_format("matroska,webm");
+    }
+    if (got >= 3 && magic[0] == 'I' && magic[1] == 'D' && magic[2] == '3') {
+        return av_find_input_format("mp3");
+    }
+    if (got >= 2 && magic[0] == 0xFFu && (magic[1] & 0xE0u) == 0xE0u) {
+        return av_find_input_format("mp3");
+    }
+    return av_find_input_format("mov,mp4,m4a,3gp,3g2,mj2");
 }
 
 static uint64_t duration_to_ms(int64_t dur) {
@@ -481,11 +504,12 @@ static int handle_open_mp4(uint64_t corr, const uint8_t *payload, uint32_t plen,
     fmt_ctx->probesize = MP4_PROBESIZE_BYTES;
     fmt_ctx->max_analyze_duration = MP4_MAX_ANALYZE_US;
 
-    const AVInputFormat *mp4_fmt = av_find_input_format("mov,mp4,m4a,3gp,3g2,mj2");
+    const AVInputFormat *mp4_fmt = find_allowed_input_format(&reader);
     if (!mp4_fmt) {
         avformat_free_context(fmt_ctx);
         av_free(avio_ctx->buffer);
         avio_context_free(&avio_ctx);
+        if (reader.io_failed) return -1;
         return send_err(corr, HELPER_ERR_UNSUPPORTED);
     }
 
@@ -744,9 +768,11 @@ static int handle_open_video(
     vs->fmt_ctx->probesize = MP4_PROBESIZE_BYTES;
     vs->fmt_ctx->max_analyze_duration = MP4_MAX_ANALYZE_US;
 
-    const AVInputFormat *mp4_fmt = av_find_input_format("mov,mp4,m4a,3gp,3g2,mj2");
+    const AVInputFormat *mp4_fmt = find_allowed_input_format(&vs->reader);
     if (!mp4_fmt) {
+        int failed = vs->reader.io_failed;
         video_session_close(vs);
+        if (failed) return -1;
         return send_err(corr, HELPER_ERR_UNSUPPORTED);
     }
 
@@ -774,7 +800,8 @@ static int handle_open_video(
     for (unsigned i = 0; i < vs->fmt_ctx->nb_streams; i++) {
         const AVStream *st = vs->fmt_ctx->streams[i];
         if (st->codecpar && st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO
-            && st->codecpar->codec_id == AV_CODEC_ID_H264) {
+            && (st->codecpar->codec_id == AV_CODEC_ID_H264
+                || st->codecpar->codec_id == AV_CODEC_ID_VP9)) {
             v_index = (int)i;
             break;
         }
@@ -809,7 +836,7 @@ static int handle_open_video(
         return send_err(corr, HELPER_ERR_QUOTA);
     }
 
-    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+    const AVCodec *codec = avcodec_find_decoder(par->codec_id);
     if (!codec) {
         video_session_close(vs);
         return send_err(corr, HELPER_ERR_UNSUPPORTED);
@@ -1150,9 +1177,11 @@ static int handle_open_audio(
     as->fmt_ctx->probesize = MP4_PROBESIZE_BYTES;
     as->fmt_ctx->max_analyze_duration = MP4_MAX_ANALYZE_US;
 
-    const AVInputFormat *mp4_fmt = av_find_input_format("mov,mp4,m4a,3gp,3g2,mj2");
+    const AVInputFormat *mp4_fmt = find_allowed_input_format(&as->reader);
     if (!mp4_fmt) {
+        int failed = as->reader.io_failed;
         audio_session_close(as);
+        if (failed) return -1;
         return send_err(corr, HELPER_ERR_UNSUPPORTED);
     }
 
@@ -1180,7 +1209,9 @@ static int handle_open_audio(
     for (unsigned i = 0; i < as->fmt_ctx->nb_streams; i++) {
         const AVStream *st = as->fmt_ctx->streams[i];
         if (st->codecpar && st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO
-            && st->codecpar->codec_id == AV_CODEC_ID_AAC) {
+            && (st->codecpar->codec_id == AV_CODEC_ID_AAC
+                || st->codecpar->codec_id == AV_CODEC_ID_OPUS
+                || st->codecpar->codec_id == AV_CODEC_ID_MP3)) {
             a_index = (int)i;
             break;
         }
@@ -1202,7 +1233,7 @@ static int handle_open_audio(
         return send_err(corr, HELPER_ERR_INVALID);
     }
 
-    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_AAC);
+    const AVCodec *codec = avcodec_find_decoder(par->codec_id);
     if (!codec) {
         audio_session_close(as);
         return send_err(corr, HELPER_ERR_UNSUPPORTED);

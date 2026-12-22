@@ -91,6 +91,10 @@ En `A/tests/player.rs` probar el recorrido con la muestra y con revocación a mi
 
 En `A/tests/fs_abi.rs` simular una elección asíncrona que tarda varios frames. Mantener la compatibilidad de ST02, consumir un único gesto al solicitar y correlacionar el resultado con sesión, instancia y generación. Documentar cómo se sondea y cancela. Probar aceptar, cancelar, navegar y recibir una respuesta tardía. El hilo SDL sigue atendiendo eventos y ninguna respuesta origina dos permisos. Sin diálogo físico aún.
 
+### PERF01
+
+El índice y el blog declaran que solo necesitan eventos después del primer frame. Comprobar la firma y los imports del módulo en el validador de ABI (15/20), mantener el resultado por instancia y decidir la espera en el escritorio. El proveedor SDL (16) solo entrega eventos. Probar redimensionado, cierre durante la espera, aislamiento, rechazo de marcas incompatibles y agotamiento de combustible. Medir CPU con el mismo módulo en release. Ver [contrato y mediciones](evidence/PERF01.md).
+
 ### OS02
 
 Conectar el selector del SO a OS01 y usar FSR01 para leer el archivo concedido. En `A/tests/fs_abi.rs` verificar nombre con espacios y Unicode, archivo vecino, cambio de identidad y permisos distintos de los aprobados. En escritorio aceptar y cancelar dos veces con cambio de pestaña. Registrar cero concesiones tras cierre. No comunicar rutas completas al módulo.

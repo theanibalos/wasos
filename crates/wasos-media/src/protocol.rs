@@ -334,6 +334,7 @@ fn decode_codec(raw: u32) -> Result<MediaCodec, MediaError> {
         3 => Ok(MediaCodec::Av1),
         4 => Ok(MediaCodec::Aac),
         5 => Ok(MediaCodec::Opus),
+        6 => Ok(MediaCodec::Mp3),
         _ => Err(MediaError::Unsupported),
     }
 }

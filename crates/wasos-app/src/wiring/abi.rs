@@ -78,6 +78,7 @@ impl crate::AbiBackend for ProcessAbiAdapter {
         _fs: Option<&mut dyn wasos_protocol::FsBridge>,
         _clipboard: Option<&mut dyn wasos_protocol::ClipboardBridge>,
         _media: Option<&mut dyn wasos_protocol::MediaAbiBridge>,
+        _storage: Option<&mut dyn wasos_protocol::StorageAbiBridge>,
     ) -> Result<wasos_protocol::AbiInstanceId, wasos_protocol::AbiError> {
         self.inner.spawn(owner, bytes, width, height)
     }
@@ -97,6 +98,7 @@ impl crate::AbiBackend for ProcessAbiAdapter {
         _fs: Option<&mut dyn wasos_protocol::FsBridge>,
         _clipboard: Option<&mut dyn wasos_protocol::ClipboardBridge>,
         _media: Option<&mut dyn wasos_protocol::MediaAbiBridge>,
+        _storage: Option<&mut dyn wasos_protocol::StorageAbiBridge>,
     ) -> Result<wasos_protocol::AbiFrameReport, wasos_protocol::AbiError> {
         self.inner.step_frame(caller, id, dt_ms, now_ms, events)
     }
@@ -160,9 +162,11 @@ impl crate::AbiBackend for AbiAdapter {
         fs: Option<&mut dyn wasos_protocol::FsBridge>,
         clipboard: Option<&mut dyn wasos_protocol::ClipboardBridge>,
         media: Option<&mut dyn wasos_protocol::MediaAbiBridge>,
+        storage: Option<&mut dyn wasos_protocol::StorageAbiBridge>,
     ) -> Result<wasos_protocol::AbiInstanceId, wasos_protocol::AbiError> {
-        self.inner.spawn_with_media_bridge(
+        self.inner.spawn_with_storage_bridge(
             owner, bytes, width, height, gpu, resources, audio, fetch, ws, fs, clipboard, media,
+            storage,
         )
     }
 
@@ -181,10 +185,11 @@ impl crate::AbiBackend for AbiAdapter {
         fs: Option<&mut dyn wasos_protocol::FsBridge>,
         clipboard: Option<&mut dyn wasos_protocol::ClipboardBridge>,
         media: Option<&mut dyn wasos_protocol::MediaAbiBridge>,
+        storage: Option<&mut dyn wasos_protocol::StorageAbiBridge>,
     ) -> Result<wasos_protocol::AbiFrameReport, wasos_protocol::AbiError> {
-        self.inner.step_frame_with_media_bridge(
+        self.inner.step_frame_with_storage_bridge(
             caller, id, dt_ms, now_ms, events, gpu, resources, audio, fetch, ws, fs, clipboard,
-            media,
+            media, storage,
         )
     }
 

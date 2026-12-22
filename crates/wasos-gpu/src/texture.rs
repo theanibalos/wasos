@@ -12,6 +12,7 @@ pub(super) struct TextureBindings {
     pub planes: Vec<GpuHandle>,
     pub group: wgpu::BindGroup,
     pub layout: wgpu::PipelineLayout,
+    pub with_uniform: bool,
 }
 
 impl GpuDeviceState {
@@ -26,11 +27,12 @@ impl GpuDeviceState {
         Ok(tex)
     }
 
-    // Grupo 0: RGBA o Y/U/V en 0..=2, sampler lineal en 3.
+    // Grupo 0 (legacy TX03) o grupo 1 (UV + uniforme TX04): RGBA o Y/U/V en 0..=2, sampler lineal en 3.
     pub(super) fn bind_planes(
         &self,
         session: SessionId,
         planes: &[GpuHandle],
+        with_uniform: bool,
     ) -> Result<TextureBindings, GpuError> {
         let format = match planes.len() {
             1 => GpuTextureFormat::Rgba8Unorm,
@@ -90,17 +92,26 @@ impl GpuDeviceState {
             layout: &bgl,
             entries: &resources,
         });
-        let layout = self
-            .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("video"),
-                bind_group_layouts: &[Some(&bgl)],
-                immediate_size: 0,
-            });
+        let layout = if with_uniform {
+            self.device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("video-uv"),
+                    bind_group_layouts: &[Some(&self.uniform_bgl), Some(&bgl)],
+                    immediate_size: 0,
+                })
+        } else {
+            self.device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("video"),
+                    bind_group_layouts: &[Some(&bgl)],
+                    immediate_size: 0,
+                })
+        };
         Ok(TextureBindings {
             planes: planes.to_vec(),
             group,
             layout,
+            with_uniform,
         })
     }
 }

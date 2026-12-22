@@ -27,6 +27,13 @@ struct FsAdapter {
 }
 
 impl crate::FsBackend for FsAdapter {
+    fn inspect_native_choice(
+        &self,
+        selected: &std::path::Path,
+    ) -> Result<(std::path::PathBuf, String, Option<(u64, u64)>), wasos_protocol::FileError> {
+        self.inner.inspect_native_choice(selected)
+    }
+
     fn grant_chosen(
         &mut self,
         owner: wasos_protocol::SessionId,
@@ -35,6 +42,18 @@ impl crate::FsBackend for FsAdapter {
         rights: wasos_protocol::FileRights,
     ) -> Result<wasos_protocol::FileHandle, wasos_protocol::FileError> {
         self.inner.grant_chosen(owner, root, rel_path, rights)
+    }
+
+    fn grant_chosen_verified(
+        &mut self,
+        owner: wasos_protocol::SessionId,
+        root: &std::path::Path,
+        rel_path: &str,
+        rights: wasos_protocol::FileRights,
+        expected_identity: Option<(u64, u64)>,
+    ) -> Result<wasos_protocol::FileHandle, wasos_protocol::FileError> {
+        self.inner
+            .grant_chosen_verified(owner, root, rel_path, rights, expected_identity)
     }
 
     fn read(

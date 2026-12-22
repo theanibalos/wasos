@@ -120,6 +120,11 @@ pub enum DisplayEvent {
     HostConfirm,
     HostDeny,
     WindowResized { width: u32, height: u32 },
+    ImePreedit { text: String, cursor_bytes: usize },
+    ImeCommit(String),
+    ImeCancel,
+    GamepadConnected(u8),
+    GamepadDisconnected(u8),
     Input(InputEvent),
 }
 

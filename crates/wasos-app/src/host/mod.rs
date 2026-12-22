@@ -133,6 +133,7 @@ pub struct Host {
     gpu: RefCell<Option<(u64, Box<dyn GpuBackend>)>>,
     audio: RefCell<Option<(u64, Box<dyn AudioBackend>)>>,
     storage: RefCell<Option<(u64, Box<dyn StorageBackend>)>>,
+    ephemeral_storage: RefCell<BTreeMap<u64, BTreeMap<String, Vec<u8>>>>,
     media: RefCell<Option<(u64, Box<dyn MediaBackend>)>>,
     media_playback: RefCell<media::MediaPlaybackState>,
     sessions: RefCell<BTreeMap<u64, Active>>,
@@ -217,6 +218,9 @@ impl Host {
             && let Some((_, backend)) = storage.as_mut()
         {
             backend.clear_runtime();
+        }
+        if let Ok(mut eph) = self.ephemeral_storage.try_borrow_mut() {
+            eph.clear();
         }
         self.clear_media_playbacks();
         if let Ok(mut media) = self.media.try_borrow_mut()
@@ -318,6 +322,9 @@ impl Host {
         }
         if let Some((_, backend)) = self.input.borrow_mut().as_mut() {
             backend.close_session(sid);
+        }
+        if let Ok(mut eph) = self.ephemeral_storage.try_borrow_mut() {
+            eph.remove(&sid.0);
         }
         if let Some((_, backend)) = self.surface.borrow_mut().as_mut() {
             backend.close_session(sid);

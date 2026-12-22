@@ -800,6 +800,10 @@ pub extern "C" fn wasos_init(width: i32, height: i32) {
     }
 }
 
+// Después de cada frame solo necesitamos nueva entrada o un cambio de ventana.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasos_on_demand() {}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn wasos_frame(_dt_ms: i32) {
     let mut ev = [0u32; 4];

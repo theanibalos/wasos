@@ -426,7 +426,9 @@ impl GpuService {
             return Err(GpuError::PermissionDenied);
         }
 
-        let textures = planes.map(|p| state.bind_planes(session, p)).transpose()?;
+        let textures = planes
+            .map(|p| state.bind_planes(session, p, desc.vertex_layout.has_uv()))
+            .transpose()?;
         let attrs_pos_col = [
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x3,
@@ -456,9 +458,40 @@ impl GpuService {
                 shader_location: 2,
             },
         ];
+        let attrs_pos_uv = [
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 0,
+                shader_location: 0,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 12,
+                shader_location: 1,
+            },
+        ];
+        let attrs_pos_norm_uv = [
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 0,
+                shader_location: 0,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 12,
+                shader_location: 1,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 24,
+                shader_location: 2,
+            },
+        ];
         let attributes: &[wgpu::VertexAttribute] = match desc.vertex_layout {
             GpuVertexLayout::Pos3Color3 => &attrs_pos_col,
             GpuVertexLayout::Pos3Normal3Color3 => &attrs_pos_norm_col,
+            GpuVertexLayout::Pos3Uv2 => &attrs_pos_uv,
+            GpuVertexLayout::Pos3Normal3Uv2 => &attrs_pos_norm_uv,
         };
         let vertex_buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: desc.vertex_layout.stride_bytes() as u64,
@@ -743,7 +776,7 @@ impl GpuBridge for GpuService {
         self.ensure_device()?;
         let state = self.state.as_ref().ok_or(GpuError::DeviceUnavailable)?;
 
-        let mut textured = false;
+        let mut textured_without_uniform = false;
         let mut cur_layout: Option<GpuVertexLayout> = None;
         let mut cur_vbuf_size: Option<usize> = None;
         let mut cur_ibuf_size: Option<usize> = None;
@@ -756,7 +789,8 @@ impl GpuBridge for GpuService {
                     if pl.owner != session {
                         return Err(GpuError::PermissionDenied);
                     }
-                    textured = pl.textures.is_some();
+                    textured_without_uniform =
+                        pl.textures.as_ref().is_some_and(|t| !t.with_uniform);
                     cur_layout = Some(pl.layout);
                 }
                 GpuCommand::SetVertexBuffer { buffer, .. } => {
@@ -773,7 +807,7 @@ impl GpuBridge for GpuService {
                     cur_vbuf_size = Some(buf.size);
                 }
                 GpuCommand::SetUniformBuffer { buffer, .. } => {
-                    if textured {
+                    if textured_without_uniform {
                         return Err(GpuError::InvalidArgument);
                     }
                     let buf = state
@@ -1060,7 +1094,8 @@ pub(crate) fn encode_session_pass(
                         if let Some(pl) = state.pipelines.get(&h.0) {
                             pass.set_pipeline(&pl.pipeline);
                             if let Some(t) = &pl.textures {
-                                pass.set_bind_group(0, &t.group, &[]);
+                                let tex_group = u32::from(t.with_uniform);
+                                pass.set_bind_group(tex_group, &t.group, &[]);
                             }
                             bound_pipeline = true;
                         }

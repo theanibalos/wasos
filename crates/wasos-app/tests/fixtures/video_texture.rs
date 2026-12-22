@@ -162,3 +162,199 @@ fn gpu_wasm_texture_oob_attack() {
     );
     assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
 }
+
+#[test]
+fn gpu_uv_transform_video() {
+    const WGSL_UV: &str = r#"
+struct Uniforms { mvp: mat4x4<f32> }
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(3) var smp: sampler;
+struct VsOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
+@vertex fn vs_main(@location(0) p: vec3f, @location(1) uv: vec2f) -> VsOut {
+    var out: VsOut;
+    out.pos = u.mvp * vec4f(p, 1.0);
+    out.uv = uv;
+    return out;
+}
+@fragment fn fs_main(in: VsOut) -> @location(0) vec4f {
+    return textureSample(tex, smp, in.uv);
+}
+"#;
+    let quad: &[[f32; 5]] = &[
+        [-1.0, 1.0, 0.0, 0.0, 0.0],
+        [-1.0, -1.0, 0.0, 0.0, 1.0],
+        [1.0, -1.0, 0.0, 1.0, 1.0],
+        [-1.0, 1.0, 0.0, 0.0, 0.0],
+        [1.0, -1.0, 0.0, 1.0, 1.0],
+        [1.0, 1.0, 0.0, 1.0, 0.0],
+    ];
+    let verts: String = quad
+        .iter()
+        .flatten()
+        .flat_map(|v| v.to_le_bytes())
+        .map(|b| format!("\\{b:02x}"))
+        .collect();
+    let ident: String = [
+        1.0_f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
+    .into_iter()
+    .flat_map(f32::to_le_bytes)
+    .map(|b| format!("\\{b:02x}"))
+    .collect();
+    let rot180: String = [
+        -1.0_f32, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
+    .into_iter()
+    .flat_map(f32::to_le_bytes)
+    .map(|b| format!("\\{b:02x}"))
+    .collect();
+    let wgsl = WGSL_UV.replace('\n', " ");
+    let wasm = wat::parse_str(format!(
+        r#"(module {IMPORTS}
+        (import "wasos_v0" "gpu_create_shader" (func $shader (param i32 i32) (result i32)))
+        (import "wasos_v0" "gpu_create_buffer" (func $buffer (param i32 i32) (result i32)))
+        (import "wasos_v0" "gpu_write_buffer" (func $upload (param i32 i32 i32 i32) (result i32)))
+        (import "wasos_v0" "gpu_submit" (func $submit (param i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        ;; 2x2 RGBA cuadrantes: TL=rojo, TR=verde, BL=azul, BR=blanco
+        (data (i32.const 16) "\ff\00\00\ff\00\ff\00\ff\00\00\ff\ff\ff\ff\ff\ff")
+        ;; Comandos: SetPipeline(0x02), SetVertexBuffer(0x03), SetUniformBuffer(0x04), Draw(0x06)
+        (data (i32.const 32) "\02\00\00\00\00\03\00\00\00\00\00\00\00\00\04\00\00\00\00\00\00\00\00\06\06\00\00\00\00\00\00\00")
+        (data (i32.const 64) "{verts}")
+        (data (i32.const 192) "{ident}")
+        (data (i32.const 256) "{rot180}")
+        (data (i32.const 512) "{wgsl}")
+        (func $ok (param i32) (if (local.get 0) (then unreachable)))
+        (func (export "wasos_init") (param i32 i32)
+            (i32.store (i32.const 0) (call $create (i32.const 2) (i32.const 2) (i32.const 1)))
+            (call $ok (call $write (i32.load (i32.const 0)) (i32.const 8) (i32.const 16) (i32.const 16)))
+            ;; layout = 3 (Pos3Uv2), 1 plano RGBA
+            (i32.store (i32.const 33) (call $pipeline (call $shader (i32.const 512) (i32.const {}))
+                (i32.const 3) (i32.const 0) (i32.const 0) (i32.const 1)))
+            (i32.store (i32.const 42) (call $buffer (i32.const 1) (i32.const 120)))
+            (call $ok (call $upload (i32.load (i32.const 42)) (i32.const 0) (i32.const 64) (i32.const 120)))
+            (i32.store (i32.const 51) (call $buffer (i32.const 2) (i32.const 64))))
+        (func (export "wasos_frame") (param i32)
+            (call $ok (call $upload (i32.load (i32.const 51)) (i32.const 0)
+                (select (i32.const 192) (i32.const 256) (i32.lt_s (local.get 0) (i32.const 20))) (i32.const 64)))
+            (call $ok (call $submit (i32.const 32) (i32.const 32)))))"#,
+        wgsl.len()
+    ))
+    .unwrap();
+
+    let host = wasos_app::boot().unwrap();
+    let s = host.open_session().unwrap();
+    let app = host.spawn_abi_app(s.id(), &wasm, 4, 4).unwrap();
+
+    // Frame 1: identidad (dt=16 < 20)
+    assert!(
+        host.step_abi_app(s.id(), app, 16, 16, vec![])
+            .unwrap()
+            .gpu_submitted
+    );
+    let px1 = host.render_gpu_offscreen(s.id(), 4, 4).unwrap();
+    let at = |buf: &[u8], x: usize, y: usize| {
+        let i = (y * 4 + x) * 4;
+        [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+    };
+    let tl1 = at(&px1, 0, 0);
+    let tr1 = at(&px1, 3, 0);
+    let bl1 = at(&px1, 0, 3);
+    assert!(tl1[0] > 180 && tl1[1] < 80 && tl1[2] < 80, "TL1={tl1:?}");
+    assert!(tr1[1] > 180 && tr1[0] < 80 && tr1[2] < 80, "TR1={tr1:?}");
+    assert!(bl1[2] > 180 && bl1[0] < 80 && bl1[1] < 80, "BL1={bl1:?}");
+
+    // Frame 2: rotación 180° (dt=32 >= 20)
+    assert!(
+        host.step_abi_app(s.id(), app, 32, 48, vec![])
+            .unwrap()
+            .gpu_submitted
+    );
+    let px2 = host.render_gpu_offscreen(s.id(), 4, 4).unwrap();
+    let br2 = at(&px2, 3, 3);
+    let bl2 = at(&px2, 0, 3);
+    let tr2 = at(&px2, 3, 0);
+    assert!(br2[0] > 180 && br2[1] < 80 && br2[2] < 80, "BR2={br2:?}");
+    assert!(bl2[1] > 180 && bl2[0] < 80 && bl2[2] < 80, "BL2={bl2:?}");
+    assert!(tr2[2] > 180 && tr2[0] < 80 && tr2[1] < 80, "TR2={tr2:?}");
+
+    host.destroy_abi_app(s.id(), app).unwrap();
+    assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+}
+
+#[test]
+fn gpu_uv_binding_attack() {
+    const WGSL_MIN: &str = r#"
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(3) var smp: sampler;
+@vertex fn vs_main(@location(0) p: vec3f, @location(1) uv: vec2f) -> @builtin(position) vec4f {
+    return vec4f(p + vec3f(uv, 0.0), 1.0);
+}
+@fragment fn fs_main() -> @location(0) vec4f { return vec4f(1.0); }
+"#;
+    let wgsl = WGSL_MIN.replace('\n', " ");
+    // 1) Stride insuficiente: Pos3Uv2 requiere 20 bytes/vértice (3 vértices = 60 bytes), pero buffer solo tiene 48 bytes.
+    let stride_wasm = wat::parse_str(format!(
+        r#"(module {IMPORTS}
+        (import "wasos_v0" "gpu_create_shader" (func $shader (param i32 i32) (result i32)))
+        (import "wasos_v0" "gpu_create_buffer" (func $buffer (param i32 i32) (result i32)))
+        (import "wasos_v0" "gpu_submit" (func $submit (param i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 32) "\02\00\00\00\00\03\00\00\00\00\00\00\00\00\06\03\00\00\00\00\00\00\00")
+        (data (i32.const 256) "{wgsl}")
+        (func $expect (param i32 i32) (if (i32.ne (local.get 0) (local.get 1)) (then unreachable)))
+        (func (export "wasos_init") (param i32 i32)
+            (i32.store (i32.const 0) (call $create (i32.const 2) (i32.const 2) (i32.const 1)))
+            (i32.store (i32.const 33) (call $pipeline (call $shader (i32.const 256) (i32.const {}))
+                (i32.const 3) (i32.const 0) (i32.const 0) (i32.const 1)))
+            (i32.store (i32.const 42) (call $buffer (i32.const 1) (i32.const 48))))
+        (func (export "wasos_frame") (param i32)
+            ;; Rechazado antes de enviar comandos (InvalidArgument -> -1).
+            (call $expect (call $submit (i32.const 32) (i32.const 23)) (i32.const -1))))"#,
+        wgsl.len()
+    ))
+    .unwrap();
+
+    // 2) Plano ajeno: atacante en otra sesión intenta enlazar el handle 1 de la víctima.
+    let cross_wasm = wat::parse_str(format!(
+        r#"(module {IMPORTS}
+        (import "wasos_v0" "gpu_create_shader" (func $shader (param i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 0) "\01\00\00\00")
+        (data (i32.const 256) "{wgsl}")
+        (func $expect (param i32 i32) (if (i32.ne (local.get 0) (local.get 1)) (then unreachable)))
+        (func (export "wasos_init") (param i32 i32))
+        (func (export "wasos_frame") (param i32)
+            (call $expect (call $pipeline (call $shader (i32.const 256) (i32.const {}))
+                (i32.const 3) (i32.const 0) (i32.const 0) (i32.const 1)) (i32.const -5))))"#,
+        wgsl.len()
+    ))
+    .unwrap();
+
+    let host = wasos_app::boot().unwrap();
+    let owner = host.open_session().unwrap();
+    let attacker = host.open_session().unwrap();
+
+    let v_app = host.spawn_abi_app(owner.id(), &stride_wasm, 4, 4).unwrap();
+    assert!(
+        !host
+            .step_abi_app(owner.id(), v_app, 16, 16, vec![])
+            .unwrap()
+            .gpu_submitted
+    );
+
+    let a_app = host
+        .spawn_abi_app(attacker.id(), &cross_wasm, 4, 4)
+        .unwrap();
+    assert!(
+        !host
+            .step_abi_app(attacker.id(), a_app, 16, 16, vec![])
+            .unwrap()
+            .gpu_submitted
+    );
+
+    host.destroy_abi_app(attacker.id(), a_app).unwrap();
+    host.destroy_abi_app(owner.id(), v_app).unwrap();
+    assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+}

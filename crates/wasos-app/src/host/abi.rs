@@ -3,11 +3,12 @@ use super::fs::HostFsBridge;
 use super::input::HostClipboardBridge;
 use super::media::HostMediaAbiBridge;
 use super::net::{HostFetchBridge, HostWsBridge};
+use super::storage::HostStorageAbiBridge;
 use super::{Host, InstanceNavBinding};
 use wasos_protocol::{
     AbiError, AbiEvent, AbiFrameReport, AbiInstanceId, AudioBridge, BlockError, ClipboardBridge,
     DuplicateProvider, FetchBridge, FsBridge, GpuBridge, MediaAbiBridge, NavGeneration, Provider,
-    ResourceBridge, SessionId, SurfaceError, SurfaceId, VerifiedOrigin, WsBridge,
+    ResourceBridge, SessionId, StorageAbiBridge, SurfaceError, SurfaceId, VerifiedOrigin, WsBridge,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +33,7 @@ pub(crate) trait AbiBackend {
         fs: Option<&mut dyn FsBridge>,
         clipboard: Option<&mut dyn ClipboardBridge>,
         media: Option<&mut dyn MediaAbiBridge>,
+        storage: Option<&mut dyn StorageAbiBridge>,
     ) -> Result<AbiInstanceId, AbiError>;
     #[allow(clippy::too_many_arguments)]
     fn step_frame(
@@ -49,6 +51,7 @@ pub(crate) trait AbiBackend {
         fs: Option<&mut dyn FsBridge>,
         clipboard: Option<&mut dyn ClipboardBridge>,
         media: Option<&mut dyn MediaAbiBridge>,
+        storage: Option<&mut dyn StorageAbiBridge>,
     ) -> Result<AbiFrameReport, AbiError>;
     #[allow(clippy::too_many_arguments)]
     fn destroy(
@@ -173,7 +176,7 @@ impl Host {
         let mut audio = self.audio.borrow_mut();
         let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
         // Durante init provisional se deniegan todos los puentes ligados a origen/sesión
-        // (recursos verificados, fetch, ws, fs y portapapeles) hasta confirmar navegación.
+        // (recursos verificados, fetch, ws, fs, portapapeles y almacenamiento) hasta confirmar navegación.
         backend.spawn(
             owner,
             bytes,
@@ -182,6 +185,7 @@ impl Host {
             gpu_bridge,
             None,
             audio_bridge,
+            None,
             None,
             None,
             None,
@@ -280,6 +284,7 @@ impl Host {
                 fs_bridge,
                 clipboard_bridge,
                 media_bridge,
+                None,
             )
         };
         self.drain_media_abi_dirty();
@@ -349,10 +354,24 @@ impl Host {
                 .map(|c| c as &mut dyn ClipboardBridge);
             let mut media_pb = self.media_playback.borrow_mut();
             let mut media_holder = has_media.then(|| HostMediaAbiBridge {
-                binding: nav_binding,
+                binding: nav_binding.clone(),
                 playback: &mut media_pb,
             });
             let media_bridge = media_holder.as_mut().map(|m| m as &mut dyn MediaAbiBridge);
+            let mut storage = self.storage.borrow_mut();
+            let mut ephemeral = self.ephemeral_storage.borrow_mut();
+            let mut storage_holder = if has_nav {
+                storage.as_mut().map(|(_, b)| HostStorageAbiBridge {
+                    binding: nav_binding,
+                    storage: b.as_mut(),
+                    ephemeral: &mut ephemeral,
+                })
+            } else {
+                None
+            };
+            let storage_bridge = storage_holder
+                .as_mut()
+                .map(|s| s as &mut dyn StorageAbiBridge);
             backend.step_frame(
                 caller,
                 id,
@@ -367,6 +386,7 @@ impl Host {
                 fs_bridge,
                 clipboard_bridge,
                 media_bridge,
+                storage_bridge,
             )
         };
         self.drain_media_abi_dirty();
@@ -559,10 +579,24 @@ impl Host {
                 .map(|c| c as &mut dyn ClipboardBridge);
             let mut media_pb = self.media_playback.borrow_mut();
             let mut media_holder = has_media.then(|| HostMediaAbiBridge {
-                binding: nav_binding,
+                binding: nav_binding.clone(),
                 playback: &mut media_pb,
             });
             let media_bridge = media_holder.as_mut().map(|m| m as &mut dyn MediaAbiBridge);
+            let mut storage = self.storage.borrow_mut();
+            let mut ephemeral = self.ephemeral_storage.borrow_mut();
+            let mut storage_holder = if has_nav {
+                storage.as_mut().map(|(_, b)| HostStorageAbiBridge {
+                    binding: nav_binding,
+                    storage: b.as_mut(),
+                    ephemeral: &mut ephemeral,
+                })
+            } else {
+                None
+            };
+            let storage_bridge = storage_holder
+                .as_mut()
+                .map(|s| s as &mut dyn StorageAbiBridge);
             backend.step_frame(
                 session,
                 instance,
@@ -577,6 +611,7 @@ impl Host {
                 fs_bridge,
                 clipboard_bridge,
                 media_bridge,
+                storage_bridge,
             )?
         };
         self.drain_media_abi_dirty();

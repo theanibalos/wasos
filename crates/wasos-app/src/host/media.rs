@@ -93,6 +93,7 @@ pub struct MediaPlaybackSnapshot {
     pub position_ms: u64,
     pub clock_ms: u64,
     pub paused: bool,
+    pub volume_pct: u8,
     pub audio_stream: Option<AudioStreamId>,
     pub plane_handles: Option<[GpuHandle; 3]>,
     pub width: u32,
@@ -132,6 +133,22 @@ struct MediaFixturePump {
     video_eof: bool,
     audio_eof: bool,
     ended_notified: bool,
+    skip_video_until_ms: Option<u64>,
+    skip_audio_until_ms: Option<u64>,
+}
+
+fn scale_pcm_f32le(bytes: &[u8], volume_pct: u8) -> Vec<u8> {
+    if volume_pct >= 100 {
+        return bytes.to_vec();
+    }
+    let gain = (volume_pct as f32) / 100.0;
+    let mut out = bytes.to_vec();
+    for chunk in out.chunks_exact_mut(4) {
+        let s = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let scaled = if volume_pct == 0 { 0.0 } else { s * gain };
+        chunk.copy_from_slice(&scaled.to_le_bytes());
+    }
+    out
 }
 
 fn read_fixture_range(
@@ -162,6 +179,7 @@ struct MediaPlaybackSlot {
     position_ms: u64,
     clock_ms: u64,
     paused: bool,
+    volume_pct: u8,
     width: u32,
     height: u32,
     audio_format: Option<AudioFormat>,
@@ -193,6 +211,7 @@ impl MediaPlaybackSlot {
             position_ms: self.position_ms,
             clock_ms: self.clock_ms,
             paused: self.paused,
+            volume_pct: self.volume_pct,
             audio_stream: self.audio_stream,
             plane_handles: self.plane_handles,
             width: self.width,
@@ -227,6 +246,7 @@ pub(super) struct MediaPlaybackState {
     open_handles: BTreeMap<u64, (SessionId, u64)>,
     dirty_closes: Vec<MediaPlaybackSlot>,
     dirty_seeks: Vec<u64>,
+    dirty_pauses: Vec<(u64, bool)>,
 }
 
 impl Default for MediaPlaybackState {
@@ -240,6 +260,7 @@ impl Default for MediaPlaybackState {
             open_handles: BTreeMap::new(),
             dirty_closes: Vec::new(),
             dirty_seeks: Vec::new(),
+            dirty_pauses: Vec::new(),
         }
     }
 }
@@ -334,6 +355,10 @@ impl MediaAbiBridge for HostMediaAbiBridge<'_> {
             .ok_or(MediaError::DecoderNotFound)?;
         if slot.owner != session {
             return Err(MediaError::WrongOwner);
+        }
+        if slot.paused != paused {
+            slot.position_ms = slot.clock_ms;
+            self.playback.dirty_pauses.push((pb_id, paused));
         }
         slot.paused = paused;
         slot.state = if paused {
@@ -895,6 +920,7 @@ impl Host {
                 position_ms: 0,
                 clock_ms: 0,
                 paused: false,
+                volume_pct: 100,
                 width,
                 height,
                 audio_format,
@@ -926,6 +952,86 @@ impl Host {
         handle: u64,
         paused: bool,
     ) -> Result<(), MediaError> {
+        let changed = {
+            let mut pb = self.media_playback.borrow_mut();
+            let slot = pb
+                .slots
+                .get_mut(&handle)
+                .ok_or(MediaError::DecoderNotFound)?;
+            if slot.owner != session {
+                return Err(MediaError::WrongOwner);
+            }
+            let changed = slot.paused != paused;
+            if changed {
+                slot.position_ms = slot.clock_ms;
+            }
+            slot.paused = paused;
+            slot.state = if paused {
+                MediaStreamState::Paused
+            } else {
+                MediaStreamState::Playing
+            };
+            changed
+        };
+        if changed {
+            self.apply_playback_pause_audio(handle, paused);
+        }
+        Ok(())
+    }
+
+    fn apply_playback_pause_audio(&self, pb_id: u64, paused: bool) {
+        let (owner, fmt, old_stream, position_ms, has_fixture) = {
+            let pb = self.media_playback.borrow();
+            let Some(slot) = pb.slots.get(&pb_id) else {
+                return;
+            };
+            (
+                slot.owner,
+                slot.audio_format,
+                slot.audio_stream,
+                slot.position_ms,
+                slot.fixture.is_some(),
+            )
+        };
+        let Some(fmt) = fmt else {
+            return;
+        };
+        let new_stream = if paused {
+            if let Some(old) = old_stream
+                && let Ok(mut audio) = self.audio.try_borrow_mut()
+                && let Some((_, backend)) = audio.as_mut()
+            {
+                let _ = backend.as_bridge_mut().close_stream(owner, old);
+            }
+            None
+        } else {
+            let mut audio = self.audio.borrow_mut();
+            if let Some((_, backend)) = audio.as_mut() {
+                let bridge = backend.as_bridge_mut();
+                if let Some(old) = old_stream {
+                    let _ = bridge.close_stream(owner, old);
+                }
+                bridge
+                    .open_stream(owner, fmt, MEDIA_PLAYBACK_AUDIO_RING_BYTES)
+                    .ok()
+            } else {
+                None
+            }
+        };
+        if let Some(slot) = self.media_playback.borrow_mut().slots.get_mut(&pb_id) {
+            slot.audio_stream = new_stream;
+        }
+        if !paused && has_fixture {
+            let _ = self.reopen_fixture_for_seek(owner, pb_id, position_ms);
+        }
+    }
+
+    pub fn media_playback_set_volume(
+        &self,
+        session: SessionId,
+        handle: u64,
+        volume_pct: u8,
+    ) -> Result<(), MediaError> {
         let mut pb = self.media_playback.borrow_mut();
         let slot = pb
             .slots
@@ -934,12 +1040,7 @@ impl Host {
         if slot.owner != session {
             return Err(MediaError::WrongOwner);
         }
-        slot.paused = paused;
-        slot.state = if paused {
-            MediaStreamState::Paused
-        } else {
-            MediaStreamState::Playing
-        };
+        slot.volume_pct = volume_pct.min(100);
         Ok(())
     }
 
@@ -977,29 +1078,106 @@ impl Host {
             None
         };
 
-        let mut pb = self.media_playback.borrow_mut();
-        let slot = pb
-            .slots
-            .get_mut(&handle)
-            .ok_or(MediaError::DecoderNotFound)?;
-        if slot.owner != session {
-            return Err(MediaError::WrongOwner);
-        }
-        slot.generation = slot.generation.next();
-        slot.position_ms = position_ms;
-        slot.clock_ms = position_ms;
-        slot.audio_stream = new_stream;
-        slot.last_presented_pts_ms = None;
-        slot.pending_video.clear();
-        slot.pending_video_bytes = 0;
-        slot.pending_audio.clear();
-        slot.pending_audio_bytes = 0;
-        slot.state = if slot.paused {
-            MediaStreamState::Paused
-        } else {
-            MediaStreamState::Playing
+        let (new_gen, has_fixture) = {
+            let mut pb = self.media_playback.borrow_mut();
+            let slot = pb
+                .slots
+                .get_mut(&handle)
+                .ok_or(MediaError::DecoderNotFound)?;
+            if slot.owner != session {
+                return Err(MediaError::WrongOwner);
+            }
+            slot.generation = slot.generation.next();
+            slot.position_ms = position_ms;
+            slot.clock_ms = position_ms;
+            slot.audio_stream = new_stream;
+            slot.last_presented_pts_ms = None;
+            slot.pending_video.clear();
+            slot.pending_video_bytes = 0;
+            slot.pending_audio.clear();
+            slot.pending_audio_bytes = 0;
+            slot.state = if slot.paused {
+                MediaStreamState::Paused
+            } else {
+                MediaStreamState::Playing
+            };
+            (slot.generation, slot.fixture.is_some())
         };
-        Ok(slot.generation)
+        if has_fixture {
+            self.reopen_fixture_for_seek(session, handle, position_ms)?;
+        }
+        Ok(new_gen)
+    }
+
+    fn reopen_fixture_for_seek(
+        &self,
+        session: SessionId,
+        pb_id: u64,
+        position_ms: u64,
+    ) -> Result<(), MediaError> {
+        let (old_helper, file, file_len, has_video, has_audio, audio_format) = {
+            let pb = self.media_playback.borrow();
+            let slot = pb.slots.get(&pb_id).ok_or(MediaError::DecoderNotFound)?;
+            let Some(fx) = slot.fixture.as_ref() else {
+                return Ok(());
+            };
+            (
+                fx.helper_handle,
+                Rc::clone(&fx.file),
+                fx.file_len,
+                fx.has_video,
+                fx.has_audio,
+                slot.audio_format,
+            )
+        };
+        let _ = self.media_close_helper_session(session, old_helper);
+
+        let new_helper = self.media_open_helper_session(session)?;
+        if has_video
+            && let Err(err) =
+                self.media_open_h264_video(session, new_helper, file_len, &mut |o, l| {
+                    read_fixture_range(&file, file_len, o, l)
+                })
+        {
+            let _ = self.media_close_helper_session(session, new_helper);
+            return Err(err);
+        }
+        if has_audio {
+            let fmt = audio_format.ok_or(MediaError::InvalidConfig)?;
+            if let Err(err) = self.media_open_aac_audio(
+                session,
+                new_helper,
+                file_len,
+                fmt,
+                MEDIA_PLAYBACK_MAX_PENDING_AUDIO_BYTES,
+                &mut |o, l| read_fixture_range(&file, file_len, o, l),
+            ) {
+                let _ = self.media_close_helper_session(session, new_helper);
+                return Err(err);
+            }
+        }
+
+        if let Some(slot) = self.media_playback.borrow_mut().slots.get_mut(&pb_id)
+            && let Some(fx) = slot.fixture.as_mut()
+        {
+            fx.helper_handle = new_helper;
+            fx.video_eof = !has_video;
+            fx.audio_eof = !has_audio;
+            fx.ended_notified = false;
+            fx.skip_video_until_ms = if has_video && position_ms > 0 {
+                Some(position_ms)
+            } else {
+                None
+            };
+            fx.skip_audio_until_ms = if has_audio && position_ms > 0 {
+                Some(position_ms)
+            } else {
+                None
+            };
+        } else {
+            let _ = self.media_close_helper_session(session, new_helper);
+        }
+        Ok(())
     }
 
     pub fn media_playback_submit_video(
@@ -1130,16 +1308,17 @@ impl Host {
         let mut copied_audio = 0u64;
         let mut audio_clock = position_ms;
         if let Some(stream) = audio_stream {
-            let (bpf, mut chunks) = {
+            let (bpf, volume_pct, mut chunks) = {
                 let mut pb = self.media_playback.borrow_mut();
                 let slot = pb
                     .slots
                     .get_mut(&handle)
                     .ok_or(MediaError::DecoderNotFound)?;
                 let bpf = slot.audio_format.map_or(1, |f| f.bytes_per_frame());
+                let volume_pct = slot.volume_pct;
                 let taken = std::mem::take(&mut slot.pending_audio);
                 slot.pending_audio_bytes = 0;
-                (bpf, taken)
+                (bpf, volume_pct, taken)
             };
             let mut kept = VecDeque::new();
             let mut kept_bytes = 0usize;
@@ -1151,7 +1330,12 @@ impl Host {
                         kept.push_back(pcm);
                         continue;
                     }
-                    match bridge.write_pcm(session, stream, &pcm) {
+                    let out = if volume_pct < 100 {
+                        scale_pcm_f32le(&pcm, volume_pct)
+                    } else {
+                        pcm.clone()
+                    };
+                    match bridge.write_pcm(session, stream, &out) {
                         Ok(written_frames) => {
                             let written_bytes = written_frames.saturating_mul(bpf).min(pcm.len());
                             copied_audio = copied_audio.saturating_add(written_bytes as u64);
@@ -1187,6 +1371,12 @@ impl Host {
                 slot.pending_audio_bytes = kept_bytes;
                 slot.audio_bytes_copied = slot.audio_bytes_copied.saturating_add(copied_audio);
                 slot.clock_ms = audio_clock;
+                if slot.plane_handles.is_none()
+                    && slot.state == MediaStreamState::Ready
+                    && (copied_audio > 0 || audio_clock > position_ms)
+                {
+                    slot.state = MediaStreamState::Playing;
+                }
             }
         }
 
@@ -1364,14 +1554,19 @@ impl Host {
                 }
             };
 
-        let has_video = probe
-            .tracks
-            .iter()
-            .any(|t| matches!(t.config, MediaTrackConfig::Video(v) if v.codec == MediaCodec::H264));
-        let has_audio = probe
-            .tracks
-            .iter()
-            .any(|t| matches!(t.config, MediaTrackConfig::Audio(a) if a.codec == MediaCodec::Aac));
+        let has_video = probe.tracks.iter().any(|t| {
+            matches!(
+                t.config,
+                MediaTrackConfig::Video(v) if matches!(v.codec, MediaCodec::H264 | MediaCodec::Vp9)
+            )
+        });
+        let has_audio = probe.tracks.iter().any(|t| {
+            matches!(
+                t.config,
+                MediaTrackConfig::Audio(a)
+                    if matches!(a.codec, MediaCodec::Aac | MediaCodec::Opus | MediaCodec::Mp3)
+            )
+        });
         if !has_video && !has_audio {
             let _ = self.media_close_helper_session(session, helper_handle);
             return Err(MediaError::Unsupported);
@@ -1454,6 +1649,8 @@ impl Host {
                     video_eof: !has_video,
                     audio_eof: !has_audio,
                     ended_notified: false,
+                    skip_video_until_ms: None,
+                    skip_audio_until_ms: None,
                 });
             }
         }
@@ -1496,6 +1693,8 @@ impl Host {
             has_audio,
             mut video_eof,
             mut audio_eof,
+            mut skip_video_until_ms,
+            mut skip_audio_until_ms,
             mut pending_v,
             mut pending_vb,
             mut pending_ab,
@@ -1518,6 +1717,8 @@ impl Host {
                 fx.has_audio,
                 fx.video_eof,
                 fx.audio_eof,
+                fx.skip_video_until_ms,
+                fx.skip_audio_until_ms,
                 slot.pending_video.len(),
                 slot.pending_video_bytes,
                 slot.pending_audio_bytes,
@@ -1540,6 +1741,12 @@ impl Host {
                             lease.id,
                             lease.generation,
                         );
+                        if let Some(target_ms) = skip_audio_until_ms {
+                            if chunk.meta.pts_ms < target_ms {
+                                continue;
+                            }
+                            skip_audio_until_ms = None;
+                        }
                         chunk.meta.lease.generation = generation;
                         pending_ab = pending_ab.saturating_add(chunk.data.len());
                         if self
@@ -1573,6 +1780,12 @@ impl Host {
                             lease.id,
                             lease.generation,
                         );
+                        if let Some(target_ms) = skip_video_until_ms {
+                            if frame.meta.pts_ms < target_ms {
+                                continue;
+                            }
+                            skip_video_until_ms = None;
+                        }
                         frame.meta.lease.generation = generation;
                         pending_v += 1;
                         pending_vb = pending_vb.saturating_add(frame.data.len());
@@ -1596,6 +1809,8 @@ impl Host {
         {
             fx.video_eof = video_eof;
             fx.audio_eof = audio_eof;
+            fx.skip_video_until_ms = skip_video_until_ms;
+            fx.skip_audio_until_ms = skip_audio_until_ms;
         }
     }
 
@@ -1682,23 +1897,33 @@ impl Host {
     }
 
     pub(super) fn drain_media_abi_dirty(&self) {
-        let (closes, seeks) = {
+        let (closes, seeks, pauses) = {
             let mut pb = self.media_playback.borrow_mut();
             (
                 std::mem::take(&mut pb.dirty_closes),
                 std::mem::take(&mut pb.dirty_seeks),
+                std::mem::take(&mut pb.dirty_pauses),
             )
         };
         for slot in closes {
             self.release_playback_resources(slot);
         }
+        for (pb_id, paused) in pauses {
+            self.apply_playback_pause_audio(pb_id, paused);
+        }
         for pb_id in seeks {
-            let (owner, fmt, old_stream) = {
+            let (owner, fmt, old_stream, position_ms, has_fixture) = {
                 let pb = self.media_playback.borrow();
                 let Some(slot) = pb.slots.get(&pb_id) else {
                     continue;
                 };
-                (slot.owner, slot.audio_format, slot.audio_stream)
+                (
+                    slot.owner,
+                    slot.audio_format,
+                    slot.audio_stream,
+                    slot.position_ms,
+                    slot.fixture.is_some(),
+                )
             };
             if let Some(fmt) = fmt {
                 let new_stream = {
@@ -1718,6 +1943,9 @@ impl Host {
                 if let Some(slot) = self.media_playback.borrow_mut().slots.get_mut(&pb_id) {
                     slot.audio_stream = new_stream;
                 }
+            }
+            if has_fixture {
+                let _ = self.reopen_fixture_for_seek(owner, pb_id, position_ms);
             }
         }
     }
@@ -1808,6 +2036,7 @@ impl Host {
                 pb.sources.clear();
                 pb.open_handles.clear();
                 pb.dirty_seeks.clear();
+                pb.dirty_pauses.clear();
                 let mut all: Vec<MediaPlaybackSlot> = std::mem::take(&mut pb.dirty_closes);
                 all.extend(std::mem::take(&mut pb.slots).into_values());
                 all

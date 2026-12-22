@@ -80,7 +80,7 @@ struct AppCard {
     kind: CardKind,
 }
 
-const CARDS: [AppCard; 12] = [
+const CARDS: [AppCard; 14] = [
     AppCard {
         title: "Blog WasOS",
         desc: "Lectura responsive #![no_std] con scroll y enlaces",
@@ -165,6 +165,20 @@ const CARDS: [AppCard; 12] = [
         tag: "MEDIA",
         kind: CardKind::SameOrigin,
     },
+    AppCard {
+        title: "Editor Texto",
+        desc: "Abrir texto, copiar y guardar tema (M28)",
+        target: "/texto.wasm",
+        tag: "ARCHIVO",
+        kind: CardKind::SameOrigin,
+    },
+    AppCard {
+        title: "Aurora GPU",
+        desc: "Plasma y estrellas WGSL · Clic: paleta y onda",
+        target: "/aurora.wasm",
+        tag: "GPU",
+        kind: CardKind::SameOrigin,
+    },
 ];
 
 fn clamp(v: i32, lo: i32, hi: i32) -> i32 {
@@ -182,18 +196,16 @@ fn fill_rect(fb: &mut [u32], fb_w: i32, fb_h: i32, x: i32, y: i32, w: i32, h: i3
     let y0 = clamp(y, 0, fb_h);
     let x1 = clamp(x + w, 0, fb_w);
     let y1 = clamp(y + h, 0, fb_h);
-    let mut py = y0;
-    while py < y1 {
-        let row = (py as usize) * (fb_w as usize);
-        let mut px = x0;
-        while px < x1 {
-            // SAFETY: `px < fb_w <= MAX_W` y `py < fb_h <= MAX_H`.
-            unsafe {
-                *fb.get_unchecked_mut(row + (px as usize)) = col;
-            }
-            px += 1;
-        }
-        py += 1;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let stride = fb_w as usize;
+    let start = y0 as usize * stride + x0 as usize;
+    let width = (x1 - x0) as usize;
+    // Construir una fila y repetirla con memory.copy sin tocar los márgenes.
+    fb[start..start + width].fill(col);
+    for y in y0 + 1..y1 {
+        fb.copy_within(start..start + width, y as usize * stride + x0 as usize);
     }
 }
 
@@ -488,6 +500,10 @@ pub extern "C" fn wasos_init(width: i32, height: i32) {
         st.dirty = true;
     }
 }
+
+// Después de cada frame solo necesitamos nueva entrada o un cambio de ventana.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasos_on_demand() {}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wasos_frame(_dt_ms: i32) {

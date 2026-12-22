@@ -325,6 +325,7 @@ fn decode_frame_report(
     payload: &[u8],
     limits: &AbiLimits,
     max_events: usize,
+    on_demand: bool,
 ) -> io::Result<AbiFrameReport> {
     let mut c = Cursor::new(payload);
     let events_consumed = c.read_u32()? as usize;
@@ -394,6 +395,7 @@ fn decode_frame_report(
         logs,
         nav_request,
         gpu_submitted,
+        on_demand,
     })
 }
 
@@ -559,6 +561,7 @@ impl Drop for ChildProcess {
 }
 
 struct ManagedProcessInstance {
+    on_demand: bool,
     owner: SessionId,
     process: ChildProcess,
 }
@@ -658,7 +661,8 @@ impl ProcessAbiManager {
         if self.instances.len() >= self.limits.max_instances {
             return Err(AbiError::InstanceLimitExceeded);
         }
-        let _ = ValidatedAbiModule::parse(bytes)?;
+        // El padre obtiene la marca del binario validado, nunca de la respuesta IPC.
+        let on_demand = ValidatedAbiModule::parse(bytes)?.on_demand;
         let _ = self.limits.validate_surface_bytes(width, height)?;
         let next_id = self
             .next_id
@@ -680,8 +684,14 @@ impl ProcessAbiManager {
             REP_SPAWN_OK if rep_payload.is_empty() => {
                 let id = AbiInstanceId(self.next_id);
                 self.next_id = next_id;
-                self.instances
-                    .insert(id.0, ManagedProcessInstance { owner, process });
+                self.instances.insert(
+                    id.0,
+                    ManagedProcessInstance {
+                        owner,
+                        process,
+                        on_demand,
+                    },
+                );
                 Ok(id)
             }
             REP_ERR if rep_payload.len() == 1 => {
@@ -725,15 +735,17 @@ impl ProcessAbiManager {
             }
         };
         match rep_tag {
-            REP_FRAME_OK => match decode_frame_report(&rep_payload, &self.limits, max_events) {
-                Ok(report) => Ok(report),
-                Err(_) => {
-                    if let Some(mut dead) = self.instances.remove(&id.0) {
-                        dead.process.kill_and_wait();
+            REP_FRAME_OK => {
+                match decode_frame_report(&rep_payload, &self.limits, max_events, entry.on_demand) {
+                    Ok(report) => Ok(report),
+                    Err(_) => {
+                        if let Some(mut dead) = self.instances.remove(&id.0) {
+                            dead.process.kill_and_wait();
+                        }
+                        Err(AbiError::ExecutionFailed)
                     }
-                    Err(AbiError::ExecutionFailed)
                 }
-            },
+            }
             REP_ERR if rep_payload.len() == 1 => decode_error(rep_payload[0])
                 .map_err(|_| {
                     if let Some(mut dead) = self.instances.remove(&id.0) {
@@ -825,7 +837,7 @@ mod tests {
         );
         let (rep_tag, rep_payload) = read_frame(&mut cursor).unwrap().unwrap();
         assert_eq!(rep_tag, REP_FRAME_OK);
-        let report = decode_frame_report(&rep_payload, &limits, 0).unwrap();
+        let report = decode_frame_report(&rep_payload, &limits, 0, false).unwrap();
         assert_eq!(report.events_consumed, 0);
         assert_eq!(
             read_frame(&mut cursor).unwrap(),

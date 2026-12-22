@@ -2452,4 +2452,100 @@ mod wasm_media_tests {
         );
         host.shutdown();
     }
+
+    #[cfg(unix)]
+    fn mpk01_write_helper(
+        tag: &str,
+        reply_version: u16,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wasos-mpk01-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("helper.py");
+        let py = if std::path::Path::new("/usr/bin/python3").is_file() {
+            "/usr/bin/python3"
+        } else {
+            "/bin/python3"
+        };
+        let body = format!(
+            r#"#!{py}
+import struct, sys
+while True:
+    hdr = sys.stdin.buffer.read(20)
+    if len(hdr) < 20:
+        break
+    magic, ver, tag, _res, corr, plen = struct.unpack("<4sHBBQI", hdr)
+    if plen:
+        sys.stdin.buffer.read(plen)
+    if tag == 1:
+        payload = struct.pack("<HI", {reply_version}, 65536)
+        out = struct.pack("<4sHBBQI", b"WM01", {reply_version}, 2, 0, corr, len(payload)) + payload
+        sys.stdout.buffer.write(out)
+        sys.stdout.buffer.flush()
+    elif tag == 5:
+        out = struct.pack("<4sHBBQI", b"WM01", 1, 6, 0, corr, 0)
+        sys.stdout.buffer.write(out)
+        sys.stdout.buffer.flush()
+        break
+"#
+        );
+        std::fs::write(&path, body).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        (dir, path)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn media_optional_package() {
+        let host = wasos_app::boot().unwrap();
+        let blog_wasm = include_bytes!("../../../www/blog.wasm");
+
+        // 1. Con auxiliar instalado en directorio temporal.
+        let (dir, helper) = mpk01_write_helper("opt", 1);
+        host.configure_media_helper(&helper, std::time::Duration::from_secs(2), 64 * 1024)
+            .unwrap();
+        assert!(host.media_stats().unwrap().helper_configured);
+        let s1 = host.open_session().unwrap();
+        let inst1 = host.spawn_abi_app(s1.id(), blog_wasm, 320, 200).unwrap();
+        host.step_abi_app(s1.id(), inst1, 16, 0, vec![]).unwrap();
+        host.destroy_abi_app(s1.id(), inst1).unwrap();
+        drop(s1);
+
+        // 2. Retirar el paquete auxiliar: el mismo Wasm sigue funcionando.
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(host.remove_media());
+        assert_eq!(host.media_stats(), Err(MediaError::Unavailable));
+        let s2 = host.open_session().unwrap();
+        let inst2 = host.spawn_abi_app(s2.id(), blog_wasm, 320, 200).unwrap();
+        host.step_abi_app(s2.id(), inst2, 16, 16, vec![]).unwrap();
+        host.destroy_abi_app(s2.id(), inst2).unwrap();
+        drop(s2);
+
+        host.shutdown();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn media_incompatible_helper() {
+        let host = wasos_app::boot().unwrap();
+        // 1. Auxiliar con versión incompatible debe rechazarse con error legible.
+        let (dir, bad) = mpk01_write_helper("badver", 99);
+        host.configure_media_helper(&bad, std::time::Duration::from_secs(2), 64 * 1024)
+            .unwrap();
+        let s = host.open_session().unwrap();
+        let err = host.media_open_helper_session(s.id()).unwrap_err();
+        assert_eq!(err, MediaError::Unsupported);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 2. Ruta relativa elegida fuera del host se rechaza.
+        assert_eq!(
+            host.configure_media_helper("helper.py", std::time::Duration::from_secs(2), 64 * 1024),
+            Err(MediaError::InvalidConfig)
+        );
+        drop(s);
+        host.shutdown();
+    }
 }

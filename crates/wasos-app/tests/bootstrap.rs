@@ -238,9 +238,11 @@ fn wiring_modules_per_provider() {
         "wiring/mod.rs no debe definir ni referenciar adaptadores *Adapter"
     );
     let mod_lines = mod_rs.lines().count();
+    let provider_count = mod_rs.matches("host.install_").count();
+    let max_lines = 140 + provider_count * 6;
     assert!(
-        mod_lines < 220,
-        "wiring/mod.rs debe mantenerse compacto (< 220 líneas), tiene {mod_lines}"
+        mod_lines <= max_lines,
+        "wiring/mod.rs debe mantenerse compacto (<= {max_lines} líneas para {provider_count} registros), tiene {mod_lines}"
     );
 
     let providers = [

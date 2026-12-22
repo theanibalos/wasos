@@ -3,16 +3,79 @@ use crate::layout::{
     CHROME_TABS_START_X, ChromeHit, chrome_tab_slot_width, content_viewport,
     format_address_with_cursor, hit_test_chrome, map_address_scancode, map_confirm_scancode,
     map_pointer_in_window, map_shortcut_scancode, map_wheel, new_tab_button_x,
-    sanitize_address_text, validate_sized_buffer,
+    sanitize_address_text, sanitize_ime_commit, sanitize_ime_preedit, validate_sized_buffer,
 };
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::path::PathBuf;
 use std::ptr;
+use std::sync::{Arc, Mutex};
 use wasos_protocol::{
     ChromeBarState, ChromeTabBarItem, DisplayConfig, DisplayError, DisplayEvent, InputEvent,
     NativeWindowHandle, PointerAction,
 };
 
+/// Resultado del diálogo nativo de archivos de SDL3.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NativeDialogOutcome {
+    Selected(PathBuf),
+    Cancelled,
+    Error,
+}
+
+/// Controlador no bloqueante para un diálogo nativo abierto en SDL3.
+/// Comparte un `Arc<Mutex<_>>` con la devolución de llamada para seguir siendo
+/// seguro incluso si la ventana se destruye antes de que termine el diálogo del SO.
+pub struct NativeFileDialogHandle {
+    result: Arc<Mutex<Option<NativeDialogOutcome>>>,
+}
+
+impl NativeFileDialogHandle {
+    pub fn try_poll(&self) -> Option<NativeDialogOutcome> {
+        let mut slot = self.result.lock().unwrap_or_else(|e| e.into_inner());
+        slot.take()
+    }
+}
+
+type SdlDialogFileCallback = Option<unsafe extern "C" fn(*mut c_void, *const *const c_char, c_int)>;
+
+unsafe extern "C" fn native_file_dialog_callback(
+    userdata: *mut c_void,
+    filelist: *const *const c_char,
+    _filter: c_int,
+) {
+    if userdata.is_null() {
+        return;
+    }
+    // SAFETY: `userdata` fue creado con `Arc::into_raw` al lanzar el diálogo y SDL3
+    // garantiza invocar este callback exactamente una vez por diálogo.
+    let shared = unsafe { Arc::from_raw(userdata.cast::<Mutex<Option<NativeDialogOutcome>>>()) };
+    let outcome = if filelist.is_null() {
+        NativeDialogOutcome::Error
+    } else {
+        // SAFETY: SDL3 garantiza un arreglo terminado en NULL cuando `filelist` no es NULL.
+        let first = unsafe { *filelist };
+        if first.is_null() {
+            NativeDialogOutcome::Cancelled
+        } else {
+            // SAFETY: Al no ser NULL `filelist[0]`, existe al menos la posición `filelist[1]`.
+            let second = unsafe { *filelist.add(1) };
+            if !second.is_null() {
+                NativeDialogOutcome::Error
+            } else {
+                // SAFETY: `first` es una cadena C válida durante la invocación del callback.
+                match unsafe { CStr::from_ptr(first) }.to_str() {
+                    Ok(s) if !s.is_empty() => NativeDialogOutcome::Selected(PathBuf::from(s)),
+                    _ => NativeDialogOutcome::Error,
+                }
+            }
+        }
+    };
+    let mut slot = shared.lock().unwrap_or_else(|e| e.into_inner());
+    *slot = Some(outcome);
+}
+
 const SDL_INIT_VIDEO: u32 = 0x0000_0020;
+const SDL_INIT_GAMEPAD: u32 = 0x0000_2000;
 const SDL_WINDOW_RESIZABLE: u64 = 0x0000_0000_0000_0020;
 const SDL_WINDOW_VULKAN: u64 = 0x0000_0000_1000_0000;
 const SDL_PIXELFORMAT_RGBA32: u32 = 0x1676_2004; // SDL_PIXELFORMAT_ABGR8888 en little-endian
@@ -22,11 +85,17 @@ const SDL_SCALEMODE_NEAREST: c_int = 0;
 const SDL_EVENT_QUIT: u32 = 0x100;
 const SDL_EVENT_KEY_DOWN: u32 = 0x300;
 const SDL_EVENT_KEY_UP: u32 = 0x301;
+const SDL_EVENT_TEXT_EDITING: u32 = 0x302;
 const SDL_EVENT_TEXT_INPUT: u32 = 0x303;
 const SDL_EVENT_MOUSE_MOTION: u32 = 0x400;
 const SDL_EVENT_MOUSE_BUTTON_DOWN: u32 = 0x401;
 const SDL_EVENT_MOUSE_BUTTON_UP: u32 = 0x402;
 const SDL_EVENT_MOUSE_WHEEL: u32 = 0x403;
+const SDL_EVENT_GAMEPAD_AXIS_MOTION: u32 = 0x650;
+const SDL_EVENT_GAMEPAD_BUTTON_DOWN: u32 = 0x651;
+const SDL_EVENT_GAMEPAD_BUTTON_UP: u32 = 0x652;
+const SDL_EVENT_GAMEPAD_ADDED: u32 = 0x653;
+const SDL_EVENT_GAMEPAD_REMOVED: u32 = 0x654;
 const SDL_BUTTON_LEFT: u8 = 1;
 const SDL_KMOD_CTRL: u16 = 0x00C0;
 
@@ -108,6 +177,18 @@ struct SdlMouseWheelEvent {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+struct SdlTextEditingEvent {
+    kind: u32,
+    reserved: u32,
+    timestamp: u64,
+    window_id: u32,
+    text: *const c_char,
+    start: c_int,
+    length: c_int,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 struct SdlTextInputEvent {
     kind: u32,
     reserved: u32,
@@ -117,20 +198,69 @@ struct SdlTextInputEvent {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+struct SdlGamepadDeviceEvent {
+    kind: u32,
+    reserved: u32,
+    timestamp: u64,
+    which: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SdlGamepadButtonEvent {
+    kind: u32,
+    reserved: u32,
+    timestamp: u64,
+    which: u32,
+    button: u8,
+    down: bool,
+    padding1: u8,
+    padding2: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SdlGamepadAxisEvent {
+    kind: u32,
+    reserved: u32,
+    timestamp: u64,
+    which: u32,
+    axis: u8,
+    padding1: u8,
+    padding2: u8,
+    padding3: u8,
+    value: i16,
+    padding4: u16,
+}
+
+#[repr(C)]
+struct SdlGamepadRaw {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
 union SdlEvent {
     kind: u32,
     key: SdlKeyboardEvent,
+    editing: SdlTextEditingEvent,
     text: SdlTextInputEvent,
     motion: SdlMouseMotionEvent,
     button: SdlMouseButtonEvent,
     wheel: SdlMouseWheelEvent,
+    gamepad_device: SdlGamepadDeviceEvent,
+    gamepad_button: SdlGamepadButtonEvent,
+    gamepad_axis: SdlGamepadAxisEvent,
     padding: [u8; 128],
 }
 
 #[link(name = "SDL3")]
 unsafe extern "C" {
     fn SDL_Init(flags: u32) -> bool;
+    fn SDL_InitSubSystem(flags: u32) -> bool;
     fn SDL_Quit();
+    fn SDL_OpenGamepad(instance_id: u32) -> *mut SdlGamepadRaw;
+    fn SDL_CloseGamepad(gamepad: *mut SdlGamepadRaw);
     fn SDL_CreateWindow(title: *const c_char, w: c_int, h: c_int, flags: u64) -> *mut SdlWindowRaw;
     fn SDL_CreateWindowAndRenderer(
         title: *const c_char,
@@ -150,6 +280,7 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn SDL_GetNumberProperty(props: u32, name: *const c_char, default_value: i64) -> i64;
     fn SDL_SetWindowMinimumSize(window: *mut SdlWindowRaw, min_w: c_int, min_h: c_int) -> bool;
+    fn SDL_SetWindowFullscreen(window: *mut SdlWindowRaw, fullscreen: bool) -> bool;
     fn SDL_SetRenderVSync(renderer: *mut SdlRendererRaw, vsync: c_int) -> bool;
     fn SDL_CreateTexture(
         renderer: *mut SdlRendererRaw,
@@ -182,11 +313,32 @@ unsafe extern "C" {
     ) -> bool;
     fn SDL_RenderPresent(renderer: *mut SdlRendererRaw) -> bool;
     fn SDL_PollEvent(event: *mut SdlEvent) -> bool;
+    fn SDL_WaitEventTimeout(event: *mut SdlEvent, timeout_ms: i32) -> bool;
     fn SDL_StartTextInput(window: *mut SdlWindowRaw) -> bool;
-    fn SDL_StopTextInput(window: *mut SdlWindowRaw) -> bool;
+    fn SDL_HasClipboardText() -> bool;
+    fn SDL_GetClipboardText() -> *mut c_char;
+    fn SDL_SetClipboardText(text: *const c_char) -> bool;
+    fn SDL_free(mem: *mut c_void);
     fn SDL_DestroyTexture(texture: *mut SdlTextureRaw);
     fn SDL_DestroyRenderer(renderer: *mut SdlRendererRaw);
     fn SDL_DestroyWindow(window: *mut SdlWindowRaw);
+    fn SDL_ShowOpenFileDialog(
+        callback: SdlDialogFileCallback,
+        userdata: *mut c_void,
+        window: *mut SdlWindowRaw,
+        filters: *const c_void,
+        nfilters: c_int,
+        default_location: *const c_char,
+        allow_many: bool,
+    );
+    fn SDL_ShowSaveFileDialog(
+        callback: SdlDialogFileCallback,
+        userdata: *mut c_void,
+        window: *mut SdlWindowRaw,
+        filters: *const c_void,
+        nfilters: c_int,
+        default_location: *const c_char,
+    );
     fn SDL_GetTicks() -> u64;
     fn SDL_Delay(ms: u32);
 }
@@ -207,9 +359,58 @@ pub struct SdlWindow {
     last_win_size: (u32, u32),
     address_editing: bool,
     confirm_pending: bool,
+    fullscreen: bool,
+    gamepads: [Option<(u32, *mut SdlGamepadRaw)>; 4],
 }
 
 impl SdlWindow {
+    pub fn is_fullscreen(&self) -> bool {
+        self.fullscreen
+    }
+
+    pub fn set_fullscreen(&mut self, enabled: bool) -> bool {
+        // SAFETY: `self.window` es un puntero válido mientras `SdlWindow` está viva.
+        let ok = unsafe { SDL_SetWindowFullscreen(self.window, enabled) };
+        if ok {
+            self.fullscreen = enabled;
+        }
+        ok
+    }
+
+    pub fn toggle_fullscreen(&mut self) -> bool {
+        self.set_fullscreen(!self.fullscreen)
+    }
+
+    /// Lee el portapapeles del SO (OS03). No borra ni modifica el portapapeles al cerrar la ventana.
+    pub fn clipboard_text(&self) -> Option<String> {
+        // SAFETY: SDL3 devuelve un puntero asignado por SDL que liberamos siempre con `SDL_free`.
+        unsafe {
+            if !SDL_HasClipboardText() {
+                return None;
+            }
+            let ptr = SDL_GetClipboardText();
+            if ptr.is_null() {
+                return None;
+            }
+            let raw = CStr::from_ptr(ptr).to_str().ok().map(str::to_owned);
+            SDL_free(ptr.cast::<c_void>());
+            raw.filter(|s| s.len() <= wasos_protocol::MAX_CLIPBOARD_BYTES)
+        }
+    }
+
+    /// Escribe texto UTF-8 en el portapapeles del SO (OS03) sin volcar su contenido a logs.
+    pub fn set_clipboard_text(&self, text: &str) -> bool {
+        if wasos_protocol::validate_clipboard_text(text, wasos_protocol::MAX_CLIPBOARD_BYTES)
+            .is_err()
+        {
+            return false;
+        }
+        let Ok(cstr) = CString::new(text) else {
+            return false;
+        };
+        // SAFETY: `cstr` es UTF-8 válido sin NUL interior.
+        unsafe { SDL_SetClipboardText(cstr.as_ptr()) }
+    }
     pub const fn sdl_event_size() -> usize {
         std::mem::size_of::<SdlEvent>()
     }
@@ -227,6 +428,7 @@ impl SdlWindow {
         if !ok {
             return Err(DisplayError::InitFailed);
         }
+        let _ = unsafe { SDL_InitSubSystem(SDL_INIT_GAMEPAD) };
 
         let mut window = ptr::null_mut();
         let mut renderer = ptr::null_mut();
@@ -284,6 +486,7 @@ impl SdlWindow {
         // SAFETY: Escalado nearest-neighbor sobre `texture` válida.
         unsafe {
             let _ = SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
+            let _ = SDL_StartTextInput(window);
         }
 
         Ok(Self {
@@ -296,6 +499,8 @@ impl SdlWindow {
             last_win_size: (cfg.window_width(), cfg.window_height()),
             address_editing: false,
             confirm_pending: false,
+            fullscreen: false,
+            gamepads: [None; 4],
         })
     }
 
@@ -326,6 +531,7 @@ impl SdlWindow {
         // SAFETY: `window` es válido y propiedad exclusiva de este `SdlWindow`.
         unsafe {
             let _ = SDL_SetWindowMinimumSize(window, 320, (cfg.chrome_height + 200) as c_int);
+            let _ = SDL_StartTextInput(window);
         }
 
         Ok(Self {
@@ -338,6 +544,8 @@ impl SdlWindow {
             last_win_size: (cfg.window_width(), cfg.window_height()),
             address_editing: false,
             confirm_pending: false,
+            fullscreen: false,
+            gamepads: [None; 4],
         })
     }
 
@@ -407,18 +615,7 @@ impl SdlWindow {
     }
 
     pub fn set_address_editing(&mut self, editing: bool) {
-        if self.address_editing == editing {
-            return;
-        }
         self.address_editing = editing;
-        // SAFETY: `self.window` está viva durante `&mut self`.
-        unsafe {
-            if editing {
-                let _ = SDL_StartTextInput(self.window);
-            } else {
-                let _ = SDL_StopTextInput(self.window);
-            }
-        }
     }
 
     fn current_window_size(&self) -> (u32, u32) {
@@ -432,7 +629,22 @@ impl SdlWindow {
         }
     }
 
+    /// None indica que SDL no entregó eventos. Un lote vacío puede exigir repintar
+    /// la ventana (por ejemplo, al exponerla) aunque no genere entrada para el guest.
+    pub fn wait_events(&mut self, tab_count: usize, timeout_ms: u16) -> Option<Vec<DisplayEvent>> {
+        let mut first = SdlEvent { padding: [0; 128] };
+        // SAFETY: almacenamiento de SDL_Event válido en el hilo de vídeo.
+        if !unsafe { SDL_WaitEventTimeout(&mut first, i32::from(timeout_ms)) } {
+            return None;
+        }
+        Some(self.collect_events(tab_count, Some(first)))
+    }
+
     pub fn poll_events(&mut self, tab_count: usize) -> Vec<DisplayEvent> {
+        self.collect_events(tab_count, None)
+    }
+
+    fn collect_events(&mut self, tab_count: usize, first: Option<SdlEvent>) -> Vec<DisplayEvent> {
         let (win_w, win_h) = self.current_window_size();
         let active_cfg = DisplayConfig {
             width: self.tex_w,
@@ -448,15 +660,36 @@ impl SdlWindow {
                 height: win_h.saturating_sub(self.cfg.chrome_height).max(1),
             });
         }
-        let mut ev = SdlEvent { padding: [0; 128] };
+        let mut ready = first.is_some();
+        let mut ev = first.unwrap_or(SdlEvent { padding: [0; 128] });
         // SAFETY: `ev` tiene el tamaño y alineación exactos del `SDL_Event` de SDL3 (128 bytes).
-        while unsafe { SDL_PollEvent(&mut ev) } {
+        while ready || unsafe { SDL_PollEvent(&mut ev) } {
+            ready = false;
             // SAFETY: Todos los miembros comparten el prefijo `kind: u32`.
             let kind = unsafe { ev.kind };
             match kind {
                 SDL_EVENT_QUIT => out.push(DisplayEvent::Quit),
+                SDL_EVENT_TEXT_EDITING => {
+                    if self.confirm_pending || self.address_editing {
+                        continue;
+                    }
+                    // SAFETY: Variante activa comprobada por `SDL_EVENT_TEXT_EDITING`.
+                    let edit = unsafe { ev.editing };
+                    if edit.text.is_null() {
+                        out.push(DisplayEvent::ImeCancel);
+                        continue;
+                    }
+                    // SAFETY: Cadena válida propiedad de SDL durante `SDL_PollEvent`.
+                    let raw = unsafe { CStr::from_ptr(edit.text) }.to_string_lossy();
+                    match sanitize_ime_preedit(&raw, edit.start) {
+                        Some((text, cursor_bytes)) => {
+                            out.push(DisplayEvent::ImePreedit { text, cursor_bytes });
+                        }
+                        None => out.push(DisplayEvent::ImeCancel),
+                    }
+                }
                 SDL_EVENT_TEXT_INPUT => {
-                    if self.confirm_pending || !self.address_editing {
+                    if self.confirm_pending {
                         continue;
                     }
                     // SAFETY: Variante activa comprobada por `SDL_EVENT_TEXT_INPUT`; `text` apunta a UTF-8 NUL-terminated temporal.
@@ -464,8 +697,12 @@ impl SdlWindow {
                     if !ptr.is_null() {
                         // SAFETY: Cadena válida propiedad de SDL durante el bucle de `SDL_PollEvent`.
                         let raw = unsafe { CStr::from_ptr(ptr) }.to_string_lossy();
-                        if let Some(clean) = sanitize_address_text(&raw) {
-                            out.push(DisplayEvent::AddressText(clean));
+                        if self.address_editing {
+                            if let Some(clean) = sanitize_address_text(&raw) {
+                                out.push(DisplayEvent::AddressText(clean));
+                            }
+                        } else if let Some(clean) = sanitize_ime_commit(&raw) {
+                            out.push(DisplayEvent::ImeCommit(clean));
                         }
                     }
                 }
@@ -480,7 +717,11 @@ impl SdlWindow {
                         if let Some(mapped) = map_address_scancode(k.scancode, k.down) {
                             out.push(mapped);
                         }
-                    } else if !k.repeat
+                    } else if (!k.repeat
+                        || matches!(
+                            k.scancode,
+                            crate::SCANCODE_BACKSPACE | crate::SCANCODE_RETURN
+                        ))
                         && let Some(mapped) = map_shortcut_scancode(
                             k.scancode,
                             k.down,
@@ -555,6 +796,64 @@ impl SdlWindow {
                     if map_pointer_in_window(active_cfg, win_w, win_h, w.mouse_x, w.mouse_y)
                         .is_some()
                         && let Some(input_ev) = map_wheel(w.y, w.direction)
+                    {
+                        out.push(DisplayEvent::Input(input_ev));
+                    }
+                }
+                SDL_EVENT_GAMEPAD_ADDED => {
+                    // SAFETY: Variante activa comprobada por `SDL_EVENT_GAMEPAD_ADDED`.
+                    let dev = unsafe { ev.gamepad_device };
+                    if let Some(slot) = self.gamepads.iter().position(|g| g.is_none()) {
+                        let ptr = unsafe { SDL_OpenGamepad(dev.which) };
+                        if !ptr.is_null() {
+                            self.gamepads[slot] = Some((dev.which, ptr));
+                            out.push(DisplayEvent::GamepadConnected(slot as u8));
+                        }
+                    }
+                }
+                SDL_EVENT_GAMEPAD_REMOVED => {
+                    // SAFETY: Variante activa comprobada por `SDL_EVENT_GAMEPAD_REMOVED`.
+                    let dev = unsafe { ev.gamepad_device };
+                    if let Some(slot) = self
+                        .gamepads
+                        .iter()
+                        .position(|g| g.is_some_and(|(id, _)| id == dev.which))
+                        && let Some((_, ptr)) = self.gamepads[slot].take()
+                    {
+                        unsafe { SDL_CloseGamepad(ptr) };
+                        out.push(DisplayEvent::GamepadDisconnected(slot as u8));
+                    }
+                }
+                SDL_EVENT_GAMEPAD_BUTTON_DOWN | SDL_EVENT_GAMEPAD_BUTTON_UP => {
+                    if self.address_editing || self.confirm_pending {
+                        continue;
+                    }
+                    // SAFETY: Variante activa comprobada por `SDL_EVENT_GAMEPAD_BUTTON_*`.
+                    let gb = unsafe { ev.gamepad_button };
+                    if let Some(slot) = self
+                        .gamepads
+                        .iter()
+                        .position(|g| g.is_some_and(|(id, _)| id == gb.which))
+                        && let Ok(input_ev) = wasos_protocol::InputEvent::gamepad_button(
+                            slot as u8, gb.button, gb.down,
+                        )
+                    {
+                        out.push(DisplayEvent::Input(input_ev));
+                    }
+                }
+                SDL_EVENT_GAMEPAD_AXIS_MOTION => {
+                    if self.address_editing || self.confirm_pending {
+                        continue;
+                    }
+                    // SAFETY: Variante activa comprobada por `SDL_EVENT_GAMEPAD_AXIS_MOTION`.
+                    let ga = unsafe { ev.gamepad_axis };
+                    let value = crate::layout::normalize_gamepad_axis(ga.value);
+                    if let Some(slot) = self
+                        .gamepads
+                        .iter()
+                        .position(|g| g.is_some_and(|(id, _)| id == ga.which))
+                        && let Ok(input_ev) =
+                            wasos_protocol::InputEvent::gamepad_axis(slot as u8, ga.axis, value)
                     {
                         out.push(DisplayEvent::Input(input_ev));
                     }
@@ -916,6 +1215,47 @@ impl SdlWindow {
         }
     }
 
+    pub fn show_open_file_dialog(&self) -> NativeFileDialogHandle {
+        let result = Arc::new(Mutex::new(None));
+        let raw = Arc::into_raw(Arc::clone(&result))
+            .cast_mut()
+            .cast::<c_void>();
+        // SAFETY: `raw` transfiere la propiedad del clon de `Arc` al callback único de SDL3;
+        // `self.window` es válido durante la llamada.
+        unsafe {
+            SDL_ShowOpenFileDialog(
+                Some(native_file_dialog_callback),
+                raw,
+                self.window,
+                ptr::null(),
+                0,
+                ptr::null(),
+                false,
+            );
+        }
+        NativeFileDialogHandle { result }
+    }
+
+    pub fn show_save_file_dialog(&self) -> NativeFileDialogHandle {
+        let result = Arc::new(Mutex::new(None));
+        let raw = Arc::into_raw(Arc::clone(&result))
+            .cast_mut()
+            .cast::<c_void>();
+        // SAFETY: `raw` transfiere la propiedad del clon de `Arc` al callback único de SDL3;
+        // `self.window` es válido durante la llamada.
+        unsafe {
+            SDL_ShowSaveFileDialog(
+                Some(native_file_dialog_callback),
+                raw,
+                self.window,
+                ptr::null(),
+                0,
+                ptr::null(),
+            );
+        }
+        NativeFileDialogHandle { result }
+    }
+
     pub fn ticks_ms(&self) -> u64 {
         // SAFETY: Consulta monotónica sin efectos secundarios en SDL3.
         unsafe { SDL_GetTicks() }
@@ -931,6 +1271,11 @@ impl Drop for SdlWindow {
     fn drop(&mut self) {
         // SAFETY: Destruye los punteros no nulos en orden inverso a su creación exactamente una vez.
         unsafe {
+            for slot in &mut self.gamepads {
+                if let Some((_, ptr)) = slot.take() {
+                    SDL_CloseGamepad(ptr);
+                }
+            }
             if !self.texture.is_null() {
                 SDL_DestroyTexture(self.texture);
             }
@@ -940,5 +1285,39 @@ impl Drop for SdlWindow {
             SDL_DestroyWindow(self.window);
             SDL_Quit();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_preserves_quit() {
+        // Aislar el subsistema global de SDL y no abrir una ventana física en CI.
+        if std::env::var_os("WASOS_PERF01_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "sdl::tests::idle_preserves_quit"])
+                .env("WASOS_PERF01_CHILD", "1")
+                .env("SDL_VIDEO_DRIVER", "dummy")
+                .env("SDL_RENDER_DRIVER", "software")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        unsafe extern "C" {
+            fn SDL_PushEvent(event: *mut SdlEvent) -> bool;
+        }
+        let cfg = DisplayConfig::new(320, 200, 56, 1).unwrap();
+        let mut window = SdlWindow::open("PERF01", cfg).unwrap();
+        window.poll_events(1);
+        assert_eq!(window.wait_events(1, 10), None);
+        let mut quit = SdlEvent { padding: [0; 128] };
+        quit.kind = SDL_EVENT_QUIT;
+        // SAFETY: SDL copia el evento de cierre inicializado durante esta llamada.
+        assert!(unsafe { SDL_PushEvent(&mut quit) });
+        assert_eq!(window.wait_events(1, 250), Some(vec![DisplayEvent::Quit]));
+        assert!(window.poll_events(1).is_empty());
     }
 }

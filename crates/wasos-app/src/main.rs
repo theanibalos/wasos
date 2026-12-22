@@ -13,6 +13,7 @@ fn main() -> ExitCode {
         if arg == "--desktop" {
             let mut path: Option<PathBuf> = None;
             let mut fixture: Option<PathBuf> = None;
+            let mut storage_dir: Option<PathBuf> = None;
             let mut valid = true;
             while let Some(next) = args.next() {
                 if next == "--media-fixture" {
@@ -25,6 +26,16 @@ fn main() -> ExitCode {
                         break;
                     }
                     fixture = Some(PathBuf::from(mp4));
+                } else if next == "--storage-dir" {
+                    let Some(dir) = args.next() else {
+                        valid = false;
+                        break;
+                    };
+                    if storage_dir.is_some() {
+                        valid = false;
+                        break;
+                    }
+                    storage_dir = Some(PathBuf::from(dir));
                 } else if path.is_none() {
                     path = Some(PathBuf::from(next));
                 } else {
@@ -33,7 +44,11 @@ fn main() -> ExitCode {
                 }
             }
             if valid {
-                return wasos_app::run_desktop_with_fixture(path.as_deref(), fixture.as_deref());
+                return wasos_app::run_desktop_with_options(
+                    path.as_deref(),
+                    fixture.as_deref(),
+                    storage_dir.as_deref(),
+                );
             }
         }
         if arg == "--serve"

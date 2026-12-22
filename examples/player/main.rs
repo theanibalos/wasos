@@ -41,6 +41,7 @@ unsafe extern "C" {
     fn media_open(source_handle: i64) -> i64;
     fn media_info(handle: i64, out_ptr: i32, out_cap: i32) -> i32;
     fn media_set_paused(handle: i64, paused: i32) -> i32;
+    fn media_seek(handle: i64, position_ms: i64) -> i32;
     fn media_poll_frame(handle: i64, out_meta_ptr: i32, out_meta_cap: i32) -> i32;
     fn media_release_frame(handle: i64, lease_id: i64, generation: i64) -> i32;
     fn media_close(handle: i64) -> i32;
@@ -74,6 +75,7 @@ const MEDIA_ABI_INFO_BYTES: i32 = 48;
 const MEDIA_ABI_FRAME_META_BYTES: i32 = 32;
 const MEDIA_ABI_OK: i32 = 0;
 const MEDIA_ABI_EOF: i32 = 2;
+const MEDIA_INFO_FLAG_HAS_VIDEO: u32 = 1;
 
 const SW_W: usize = 16;
 const SW_H: usize = 16;
@@ -123,6 +125,7 @@ struct State {
     pipeline: i32,
     vbuf: i32,
     media_handle: i64,
+    media_pos_ms: u64,
     media_eof: bool,
     error_shown: bool,
 }
@@ -155,6 +158,7 @@ static STATE: Cell<State> = Cell(UnsafeCell::new(State {
     pipeline: 0,
     vbuf: 0,
     media_handle: 0,
+    media_pos_ms: 0,
     media_eof: false,
     error_shown: false,
 }));
@@ -162,6 +166,11 @@ static STATE: Cell<State> = Cell(UnsafeCell::new(State {
 #[inline(always)]
 fn read_u16_le(bytes: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([bytes[off], bytes[off + 1]])
+}
+
+#[inline(always)]
+fn read_u32_le(bytes: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
 }
 
 #[inline(always)]
@@ -366,6 +375,10 @@ pub extern "C" fn wasos_init(_width: i32, _height: i32) {
             let _ = audio_close(st.stream_id);
             st.stream_id = 0;
         }
+        if st.media_handle > 0 {
+            let _ = media_close(st.media_handle);
+            st.media_handle = 0;
+        }
         st.phase = PHASE_INIT;
         st.paused = false;
         st.has_gpu = false;
@@ -377,6 +390,8 @@ pub extern "C" fn wasos_init(_width: i32, _height: i32) {
         st.audio_fed_frame = 0;
         st.audio_written_bytes = 0;
         st.elapsed_ms = 0;
+        st.media_pos_ms = 0;
+        st.media_eof = false;
         st.error_shown = false;
     }
 }
@@ -403,8 +418,37 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
                     st.inflight_req = 0;
                 }
             } else if is_toggle && st.phase == PHASE_MP4 && st.media_handle > 0 {
-                st.paused = !st.paused;
-                let _ = media_set_paused(st.media_handle, if st.paused { 1 } else { 0 });
+                if st.media_eof {
+                    if media_seek(st.media_handle, 0) >= 0 {
+                        st.media_pos_ms = 0;
+                        st.media_eof = false;
+                        st.paused = false;
+                        let _ = media_set_paused(st.media_handle, 0);
+                    }
+                } else {
+                    st.paused = !st.paused;
+                    let _ = media_set_paused(st.media_handle, if st.paused { 1 } else { 0 });
+                }
+            } else if kind == 1 && st.phase == PHASE_MP4 && st.media_handle > 0 {
+                // wasos-display: 1 = Left/A, 2 = Right/D
+                let seek_delta: Option<i64> = if a == 2 || a == 0x4000_004f {
+                    Some(5_000)
+                } else if a == 1 || a == 0x4000_0050 {
+                    Some(-5_000)
+                } else {
+                    None
+                };
+                if let Some(delta) = seek_delta {
+                    let target = (st.media_pos_ms as i64 + delta).max(0);
+                    if media_seek(st.media_handle, target) >= 0 {
+                        st.media_pos_ms = target as u64;
+                        st.media_eof = false;
+                        if st.paused {
+                            st.paused = false;
+                            let _ = media_set_paused(st.media_handle, 0);
+                        }
+                    }
+                }
             }
         }
 
@@ -424,6 +468,9 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
                 enter_error(st);
                 return;
             }
+            st.media_pos_ms = read_u64_le(&m_info, 24);
+            let flags = read_u32_le(&m_info, 4);
+            let has_video = (flags & MEDIA_INFO_FLAG_HAS_VIDEO) != 0;
             let mut meta = [0u8; 32];
             let rc = media_poll_frame(
                 st.media_handle,
@@ -440,6 +487,17 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
                 let _ = media_close(st.media_handle);
                 st.media_handle = 0;
                 enter_error(st);
+                return;
+            }
+            if !has_video {
+                let color = if st.media_eof {
+                    [48, 56, 72, 255]
+                } else if st.paused {
+                    [168, 120, 32, 255]
+                } else {
+                    [28, 120, 108, 255]
+                };
+                present_solid(color);
             }
             return;
         }
@@ -547,6 +605,9 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
 
         // PHASE_PLAY
         if st.paused {
+            if st.has_gpu && st.shown_frame != NONE {
+                let _ = submit_gpu(st);
+            }
             return;
         }
 

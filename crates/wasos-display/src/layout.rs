@@ -1,12 +1,18 @@
 use wasos_protocol::{DisplayConfig, DisplayError, DisplayEvent, InputEvent, KeyAction};
 
 pub const SCANCODE_A: u32 = 4;
+pub const SCANCODE_C: u32 = 6;
 pub const SCANCODE_D: u32 = 7;
+pub const SCANCODE_E: u32 = 8;
 pub const SCANCODE_H: u32 = 11;
 pub const SCANCODE_L: u32 = 15;
+pub const SCANCODE_M: u32 = 16;
+pub const SCANCODE_O: u32 = 18;
+pub const SCANCODE_P: u32 = 19;
 pub const SCANCODE_R: u32 = 21;
 pub const SCANCODE_S: u32 = 22;
 pub const SCANCODE_T: u32 = 23;
+pub const SCANCODE_V: u32 = 25;
 pub const SCANCODE_W: u32 = 26;
 pub const SCANCODE_1: u32 = 30;
 pub const SCANCODE_2: u32 = 31;
@@ -15,6 +21,8 @@ pub const SCANCODE_RETURN: u32 = 40;
 pub const SCANCODE_ESCAPE: u32 = 41;
 pub const SCANCODE_BACKSPACE: u32 = 42;
 pub const SCANCODE_TAB: u32 = 43;
+pub const SCANCODE_SPACE: u32 = 44;
+pub const SCANCODE_F11: u32 = 68;
 pub const SCANCODE_HOME: u32 = 74;
 pub const SCANCODE_DELETE: u32 = 76;
 pub const SCANCODE_END: u32 = 77;
@@ -294,6 +302,11 @@ pub fn map_shortcut_scancode(scancode: u32, down: bool, ctrl_held: bool) -> Opti
             SCANCODE_T => Some(DisplayEvent::NewTab),
             SCANCODE_W => Some(DisplayEvent::CloseActiveTab),
             SCANCODE_L => Some(DisplayEvent::FocusAddressBar),
+            SCANCODE_R => Some(DisplayEvent::NavReload),
+            SCANCODE_H => Some(DisplayEvent::ToggleHostDialog),
+            SCANCODE_1 => Some(DisplayEvent::SwitchTab(0)),
+            SCANCODE_2 => Some(DisplayEvent::SwitchTab(1)),
+            SCANCODE_3 => Some(DisplayEvent::SwitchTab(2)),
             _ => None,
         };
     }
@@ -304,16 +317,21 @@ pub fn map_scancode(scancode: u32, down: bool) -> Option<DisplayEvent> {
     let action = if down { KeyAction::Down } else { KeyAction::Up };
     let key_code = match scancode {
         SCANCODE_ESCAPE => return down.then_some(DisplayEvent::Quit),
-        SCANCODE_1 => return down.then_some(DisplayEvent::SwitchTab(0)),
-        SCANCODE_2 => return down.then_some(DisplayEvent::SwitchTab(1)),
-        SCANCODE_3 => return down.then_some(DisplayEvent::SwitchTab(2)),
-        SCANCODE_H => return down.then_some(DisplayEvent::ToggleHostDialog),
-        SCANCODE_L => return down.then_some(DisplayEvent::FocusAddressBar),
-        SCANCODE_R => return down.then_some(DisplayEvent::NavReload),
         SCANCODE_LEFT | SCANCODE_A => 1,
         SCANCODE_RIGHT | SCANCODE_D => 2,
         SCANCODE_UP | SCANCODE_W => 3,
         SCANCODE_DOWN | SCANCODE_S => 4,
+        SCANCODE_SPACE => 32,
+        SCANCODE_BACKSPACE => 8,
+        SCANCODE_RETURN => 13,
+        SCANCODE_C => b'c' as u32,
+        SCANCODE_E => b'e' as u32,
+        SCANCODE_O => b'o' as u32,
+        SCANCODE_P => b'p' as u32,
+        SCANCODE_M => b'm' as u32,
+        SCANCODE_T => b't' as u32,
+        SCANCODE_V => b'v' as u32,
+        SCANCODE_F11 => 0x4000_0044,
         _ => return None,
     };
     InputEvent::key(key_code, action)
@@ -343,5 +361,121 @@ pub fn validate_sized_buffer(width: u32, height: u32, byte_len: usize) -> Result
         Ok(())
     } else {
         Err(DisplayError::RenderFailed)
+    }
+}
+
+/// Limpia una composición IME temporal (OS04) y ajusta el cursor a un límite UTF-8 válido.
+pub fn sanitize_ime_preedit(raw: &str, cursor_chars: i32) -> Option<(String, usize)> {
+    let mut out = String::new();
+    let mut char_count = 0usize;
+    let target_chars = cursor_chars.max(0) as usize;
+    let mut cursor_bytes = 0usize;
+    for ch in raw.chars() {
+        if ch.is_control() || ch == '\0' {
+            continue;
+        }
+        if char_count >= wasos_protocol::MAX_INPUT_TEXT
+            || out.len() + ch.len_utf8() > wasos_protocol::MAX_IME_BYTES
+        {
+            break;
+        }
+        out.push(ch);
+        char_count += 1;
+        if char_count <= target_chars {
+            cursor_bytes = out.len();
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        debug_assert!(out.is_char_boundary(cursor_bytes));
+        Some((out, cursor_bytes))
+    }
+}
+
+/// Limpia un texto confirmado por IME (OS04) respetando `MAX_INPUT_TEXT` y `MAX_IME_BYTES`.
+pub fn sanitize_ime_commit(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut char_count = 0usize;
+    for ch in raw.chars() {
+        if ch.is_control() || ch == '\0' {
+            continue;
+        }
+        if char_count >= wasos_protocol::MAX_INPUT_TEXT
+            || out.len() + ch.len_utf8() > wasos_protocol::MAX_IME_BYTES
+        {
+            break;
+        }
+        out.push(ch);
+        char_count += 1;
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Normaliza un eje SDL3 (`-32768..=32767`) al rango acotado `IS02` (`-1000..=1000`).
+pub fn normalize_gamepad_axis(raw: i16) -> i16 {
+    let scaled = (raw as i32) * wasos_protocol::MAX_GAMEPAD_AXIS_MILLI / 32_767;
+    scaled.clamp(
+        -wasos_protocol::MAX_GAMEPAD_AXIS_MILLI,
+        wasos_protocol::MAX_GAMEPAD_AXIS_MILLI,
+    ) as i16
+}
+
+/// Cola de cierres de un mismo lote resueltos por identidad en lugar de índice (TB02).
+///
+/// Resuelve cada índice sobre la lista actual al recibir el evento y deduplica por `id`,
+/// preservando el orden de llegada para que un segundo cierre o un duplicado no alcance
+/// a la pestaña que ocupa la posición liberada.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabCloseBatch<Id: Copy + PartialEq> {
+    targets: Vec<Id>,
+}
+
+impl<Id: Copy + PartialEq> Default for TabCloseBatch<Id> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<Id: Copy + PartialEq> TabCloseBatch<Id> {
+    pub fn new() -> Self {
+        Self {
+            targets: Vec::new(),
+        }
+    }
+
+    pub fn push_index(&mut self, open_ids: &[Id], idx: usize) -> bool {
+        let Some(&id) = open_ids.get(idx) else {
+            return false;
+        };
+        if self.targets.contains(&id) {
+            return false;
+        }
+        self.targets.push(id);
+        true
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.targets.is_empty()
+    }
+
+    /// Aplica los cierres pendientes por identidad y actualiza `active_idx`.
+    /// Devuelve los identificadores cerrados en el orden de llegada.
+    pub fn apply(&mut self, open_ids: &mut Vec<Id>, active_idx: &mut usize) -> Vec<Id> {
+        let mut closed = Vec::new();
+        for target in self.targets.drain(..) {
+            if let Some(pos) = open_ids.iter().position(|&id| id == target) {
+                open_ids.remove(pos);
+                closed.push(target);
+                if open_ids.is_empty() {
+                    *active_idx = 0;
+                } else if pos < *active_idx {
+                    *active_idx -= 1;
+                } else {
+                    *active_idx = (*active_idx).min(open_ids.len() - 1);
+                }
+            }
+        }
+        closed
     }
 }

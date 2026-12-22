@@ -18,5 +18,5 @@ pub(crate) use host::{
 
 pub use wiring::{
     boot, boot_with_worker, run_abi_child, run_child, run_desktop, run_desktop_with_fixture,
-    run_serve,
+    run_desktop_with_options, run_serve,
 };

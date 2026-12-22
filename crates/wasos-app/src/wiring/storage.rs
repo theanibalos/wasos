@@ -29,6 +29,20 @@ impl Host {
         self.install_storage_backend(Box::new(StorageAdapter { inner: svc }), provider)
             .map_err(|_| StorageError::Unavailable)
     }
+
+    /// Reemplaza el modo en memoria por almacenamiento persistente privado bajo política
+    /// explícita del host (`KV02`). Valida el directorio antes de sustituir el proveedor.
+    pub fn enable_persistent_storage(
+        &self,
+        root: impl AsRef<Path>,
+        limits: StorageLimits,
+    ) -> Result<(), StorageError> {
+        let svc = wasos_storage::StorageService::open_dir(root, limits)?;
+        let provider = wasos_storage::StorageService::with_limits(limits)?;
+        let _ = self.remove_storage();
+        self.install_storage_backend(Box::new(StorageAdapter { inner: svc }), provider)
+            .map_err(|_| StorageError::Unavailable)
+    }
 }
 
 struct StorageAdapter {

@@ -61,3 +61,20 @@ Si falla el acceso, revisa `./dev --remote status`. Tras reiniciar Proxmox compr
 ### Paralelismo en Debian
 
 En la VM de 24 vCPU, `./dev --remote build` permite 24 trabajos de Cargo. Las órdenes remotas `test`, `gate` y `case` usan tres trabajos por Cargo y ocho hilos de pruebas. Cada prueba de retirada compila su propia copia y hereda el límite de tres trabajos. Así, ocho retiradas simultáneas pueden solicitar hasta 24 trabajos de compilación en conjunto. Es un presupuesto de concurrencia, no una cuota de CPU del sistema. Las mediciones están en [BUILD02](evidence/BUILD02.md).
+
+## Crear y publicar una app mínima (PUB01)
+
+Una aplicación WasOS no necesita SDK ni manifiesto opcional (`.wasman`). Como referencia, [examples/build.sh](../examples/build.sh) compila cada `examples/*/main.rs` a un único binario `.wasm`:
+
+```sh
+rustc --edition=2024 --target wasm32-unknown-unknown --crate-type cdylib \
+    -C opt-level=s -C panic=abort -C strip=symbols main.rs -o app.wasm
+```
+
+Contrato mínimo `wasos_v0` (ver [AI_CONTEXT.md](../AI_CONTEXT.md)):
+
+- **Memoria y exports requeridos**: `memory`, `wasos_init(width: i32, height: i32)` y `wasos_frame(dt_ms: i32)`.
+- **Export opcional**: `wasos_on_demand()` si la app solo necesita redibujar tras eventos (ver [PERF01](evidence/PERF01.md)).
+- **Imports admitidos**: únicamente funciones del módulo `wasos_v0` listadas en `AI_CONTEXT.md` (por ejemplo `surface_present`, `input_poll`, `time_now_ms`, `log`, `nav_request`, `gpu_*`, `resource_*`, `audio_*`, `fs_*`, `storage_*`, `media_*`). Cualquier import fuera de la lista blanca o de otro módulo se rechaza antes de ejecutar `wasos_init`.
+- **Apertura sin manifiesto**: copia `app.wasm` a un servidor HTTPS (o HTTP en loopback para laboratorio) y ábrelo en WasOS. Un `404` al consultar `app.wasm.wasman` se trata como ausencia normal de manifiesto.
+- **Publicación de laboratorio**: todas las demos actuales de `examples/` (`audio`, `blog`, `canvas`, `cursor`, `cyberrun`, `paddle`, `player`, `progressive`, `raymarch`, `scene3d`, `texto`) están enlazadas en `examples/index/main.rs` (`index.wasm`).

@@ -2,56 +2,40 @@ use crate::Host;
 use wasos_kernel::Kernel;
 use wasos_protocol::{DuplicateProvider, Executor, Provider};
 
-#[cfg(any(feature = "worker-local", feature = "worker-process"))]
-mod worker;
-
-#[cfg(feature = "shell")]
-mod shell;
-
-#[cfg(feature = "data-plane")]
-mod data;
-
-#[cfg(feature = "surface")]
-mod surface;
-
-#[cfg(feature = "input")]
-mod input;
-
-#[cfg(feature = "fs")]
-mod fs;
-
-#[cfg(feature = "net")]
-mod net;
-
-#[cfg(feature = "https")]
-mod https;
-
-#[cfg(feature = "nav")]
-mod nav;
-
-#[cfg(feature = "cache")]
-mod cache;
-
-#[cfg(feature = "blocks")]
-mod blocks;
-
 #[cfg(feature = "abi")]
 mod abi;
-
-#[cfg(feature = "display")]
-mod display;
-
-#[cfg(feature = "gpu")]
-mod gpu;
-
 #[cfg(feature = "audio")]
 mod audio;
-
-#[cfg(feature = "storage")]
-mod storage;
-
+#[cfg(feature = "blocks")]
+mod blocks;
+#[cfg(feature = "cache")]
+mod cache;
+#[cfg(feature = "data-plane")]
+mod data;
+#[cfg(feature = "display")]
+mod display;
+#[cfg(feature = "fs")]
+mod fs;
+#[cfg(feature = "gpu")]
+mod gpu;
+#[cfg(feature = "https")]
+mod https;
+#[cfg(feature = "input")]
+mod input;
 #[cfg(feature = "media")]
 mod media;
+#[cfg(feature = "nav")]
+mod nav;
+#[cfg(feature = "net")]
+mod net;
+#[cfg(feature = "shell")]
+mod shell;
+#[cfg(feature = "storage")]
+mod storage;
+#[cfg(feature = "surface")]
+mod surface;
+#[cfg(any(feature = "worker-local", feature = "worker-process"))]
+mod worker;
 
 #[cfg(all(
     feature = "display",
@@ -120,6 +104,18 @@ pub fn boot_with_worker<W: Executor + Provider + Clone + 'static>(
 }
 
 impl Host {
+    pub fn configure_persistent_storage(&self, dir: &std::path::Path) -> Result<(), String> {
+        #[cfg(feature = "storage")]
+        return self
+            .enable_persistent_storage(dir, wasos_protocol::StorageLimits::default())
+            .map_err(|e| format!("error activando almacenamiento ({}): {e:?}", dir.display()));
+        #[cfg(not(feature = "storage"))]
+        {
+            let _ = dir;
+            Err("wasos-app: --storage-dir requiere la feature storage".to_owned())
+        }
+    }
+
     pub fn install_worker<W: Executor + Provider + Clone + 'static>(
         &self,
         create: impl Fn() -> W + 'static,
@@ -170,12 +166,20 @@ pub fn run_abi_child() -> std::process::ExitCode {
 }
 
 pub fn run_desktop(path: Option<&std::path::Path>) -> std::process::ExitCode {
-    run_desktop_with_fixture(path, None)
+    run_desktop_with_options(path, None, None)
 }
 
 pub fn run_desktop_with_fixture(
     path: Option<&std::path::Path>,
     fixture_path: Option<&std::path::Path>,
+) -> std::process::ExitCode {
+    run_desktop_with_options(path, fixture_path, None)
+}
+
+pub fn run_desktop_with_options(
+    path: Option<&std::path::Path>,
+    fixture_path: Option<&std::path::Path>,
+    storage_dir: Option<&std::path::Path>,
 ) -> std::process::ExitCode {
     #[cfg(all(
         feature = "display",
@@ -187,11 +191,11 @@ pub fn run_desktop_with_fixture(
         feature = "nav",
         feature = "cache"
     ))]
-    return desktop::run_desktop_window(path, fixture_path);
+    return desktop::run_desktop_window(path, fixture_path, storage_dir);
 
     #[allow(unreachable_code)]
     {
-        let _ = (path, fixture_path);
+        let _ = (path, fixture_path, storage_dir);
         eprintln!(
             "wasos-app: compila con --all-features (o shell,surface,input,abi,https,nav,cache,display) para usar --desktop"
         );

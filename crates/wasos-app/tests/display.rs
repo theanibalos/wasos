@@ -935,3 +935,202 @@ fn desktop_frame_recovery() {
 fn desktop_frame_trap_isolated() {
     ui00_suite::desktop_frame_trap_isolated();
 }
+
+#[cfg(all(feature = "display", feature = "shell"))]
+#[test]
+fn desktop_close_batch() {
+    use wasos_display::TabCloseBatch;
+    use wasos_protocol::VerifiedOrigin;
+
+    let host = wasos_app::boot().unwrap();
+    let tab_a = host
+        .open_tab(VerifiedOrigin::local("a.wasm").unwrap())
+        .unwrap();
+    let tab_b = host
+        .open_tab(VerifiedOrigin::local("b.wasm").unwrap())
+        .unwrap();
+    let tab_c = host
+        .open_tab(VerifiedOrigin::local("c.wasm").unwrap())
+        .unwrap();
+    host.activate_tab(tab_c).unwrap();
+
+    let mut open_ids = vec![tab_a, tab_b, tab_c];
+    let mut active_idx = 2usize;
+    let mut batch = TabCloseBatch::new();
+
+    // Dos cierres en el mismo lote usando índices previos al cierre.
+    assert!(batch.push_index(&open_ids, 0));
+    assert!(batch.push_index(&open_ids, 1));
+
+    let closed = batch.apply(&mut open_ids, &mut active_idx);
+    assert_eq!(closed, vec![tab_a, tab_b]);
+    for id in closed {
+        assert_eq!(host.close_tab(id), Ok(true));
+    }
+    assert_eq!(open_ids, vec![tab_c]);
+    assert_eq!(active_idx, 0);
+    host.activate_tab(open_ids[active_idx]).unwrap();
+    assert_eq!(host.active_tab_id(), Ok(Some(tab_c)));
+}
+
+#[cfg(all(feature = "display", feature = "shell"))]
+#[test]
+fn desktop_close_duplicate_attack() {
+    use wasos_display::TabCloseBatch;
+    use wasos_protocol::VerifiedOrigin;
+
+    let host = wasos_app::boot().unwrap();
+    let tab_a = host
+        .open_tab(VerifiedOrigin::local("a.wasm").unwrap())
+        .unwrap();
+    let tab_b = host
+        .open_tab(VerifiedOrigin::local("b.wasm").unwrap())
+        .unwrap();
+    let tab_c = host
+        .open_tab(VerifiedOrigin::local("c.wasm").unwrap())
+        .unwrap();
+    host.activate_tab(tab_b).unwrap();
+
+    let mut open_ids = vec![tab_a, tab_b, tab_c];
+    let mut active_idx = 1usize;
+    let mut batch = TabCloseBatch::new();
+
+    // Repetir el cierre de la misma posición no debe cerrar la pestaña que ocupa su lugar.
+    assert!(batch.push_index(&open_ids, 0));
+    assert!(!batch.push_index(&open_ids, 0));
+    assert!(!batch.push_index(&open_ids, 99));
+
+    let closed = batch.apply(&mut open_ids, &mut active_idx);
+    assert_eq!(closed, vec![tab_a]);
+    for id in closed {
+        assert_eq!(host.close_tab(id), Ok(true));
+    }
+    assert_eq!(open_ids, vec![tab_b, tab_c]);
+    assert_eq!(active_idx, 0);
+    host.activate_tab(open_ids[active_idx]).unwrap();
+    assert_eq!(host.active_tab_id(), Ok(Some(tab_b)));
+}
+
+#[cfg(all(
+    feature = "display",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "abi"
+))]
+#[test]
+fn desktop_game_resume() {
+    use std::path::Path;
+    use wasos_protocol::{AbiEvent, AbiEventKind, InputEvent, KeyAction, Rect, VerifiedOrigin};
+
+    let paddle_bytes =
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../www/paddle.wasm")).unwrap();
+    let scene_bytes =
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../www/scene3d.wasm"))
+            .unwrap();
+
+    let host = wasos_app::boot().unwrap();
+    let tab_paddle = host
+        .open_tab(VerifiedOrigin::https("paddle.wasos.local", None).unwrap())
+        .unwrap();
+    let tab_scene = host
+        .open_tab(VerifiedOrigin::https("scene3d.wasos.local", None).unwrap())
+        .unwrap();
+    let s_paddle = host.tab_session(tab_paddle).unwrap();
+    let s_scene = host.tab_session(tab_scene).unwrap();
+    host.activate_tab(tab_paddle).unwrap();
+    let _surf_paddle = host
+        .create_tab_surface(tab_paddle, Rect::new(0, 48, 160, 100).unwrap())
+        .unwrap();
+    host.activate_tab(tab_scene).unwrap();
+    let _surf_scene = host
+        .create_tab_surface(tab_scene, Rect::new(0, 48, 160, 100).unwrap())
+        .unwrap();
+    let inst_paddle = host
+        .spawn_abi_app(s_paddle, &paddle_bytes, 160, 100)
+        .unwrap();
+    let inst_scene = host.spawn_abi_app(s_scene, &scene_bytes, 160, 100).unwrap();
+
+    host.activate_tab(tab_paddle).unwrap();
+    let r1 = host
+        .step_abi_app(s_paddle, inst_paddle, 16, 100, vec![])
+        .unwrap();
+    let frame1 = r1.presented.unwrap().2;
+
+    // Tecla derecha mueve la paleta y avanza el estado.
+    let key_right = AbiEvent {
+        kind: AbiEventKind::KeyDown,
+        a: 2,
+        b: 0,
+        c: 0,
+    };
+    let r2 = host
+        .step_abi_app(s_paddle, inst_paddle, 16, 116, vec![key_right])
+        .unwrap();
+    let frame2 = r2.presented.unwrap().2;
+    assert_ne!(frame1, frame2);
+
+    // Cambiar a la pestaña scene3d y ejecutar un frame ahí.
+    host.activate_tab(tab_scene).unwrap();
+    host.dispatch_input(InputEvent::key(2, KeyAction::Down).unwrap())
+        .unwrap();
+    let _ = host
+        .step_abi_app(s_scene, inst_scene, 16, 132, vec![])
+        .unwrap();
+
+    // Volver a paddle y confirmar que progresa sin reiniciar ni quedarse congelado.
+    host.activate_tab(tab_paddle).unwrap();
+    let r3 = host
+        .step_abi_app(s_paddle, inst_paddle, 16, 148, vec![])
+        .unwrap();
+    let frame3 = r3.presented.unwrap().2;
+    assert_ne!(frame2, frame3);
+
+    assert_eq!(host.close_tab(tab_paddle), Ok(true));
+    assert_eq!(host.close_tab(tab_scene), Ok(true));
+    host.shutdown();
+}
+
+#[cfg(all(
+    feature = "display",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "abi"
+))]
+#[test]
+fn desktop_game_focus_loss() {
+    use wasos_protocol::{InputError, InputEvent, KeyAction, VerifiedOrigin};
+
+    let host = wasos_app::boot().unwrap();
+    let tab_paddle = host
+        .open_tab(VerifiedOrigin::https("paddle.wasos.local", None).unwrap())
+        .unwrap();
+    let tab_scene = host
+        .open_tab(VerifiedOrigin::https("scene3d.wasos.local", None).unwrap())
+        .unwrap();
+
+    // Con foco en paddle, una tecla pulsada llega a paddle.
+    host.activate_tab(tab_paddle).unwrap();
+    host.dispatch_input(InputEvent::key(1, KeyAction::Down).unwrap())
+        .unwrap();
+
+    // Al perder foco con tecla pulsada, la cola anterior se limpia y no queda atascada.
+    host.activate_tab(tab_scene).unwrap();
+    assert_eq!(host.poll_tab_input(tab_paddle), Err(InputError::NotFocused));
+
+    // Teclas mientras paddle está oculta solo van a scene3d.
+    let routed = host
+        .dispatch_input(InputEvent::key(2, KeyAction::Down).unwrap())
+        .unwrap();
+    assert_eq!(routed, host.tab_session(tab_scene).unwrap());
+    assert_eq!(host.poll_tab_input(tab_paddle), Err(InputError::NotFocused));
+
+    // Al volver a paddle no quedan teclas residuales pendientes.
+    host.activate_tab(tab_paddle).unwrap();
+    assert_eq!(host.poll_tab_input(tab_paddle), Ok(None));
+
+    assert_eq!(host.close_tab(tab_paddle), Ok(true));
+    assert_eq!(host.close_tab(tab_scene), Ok(true));
+    host.shutdown();
+}

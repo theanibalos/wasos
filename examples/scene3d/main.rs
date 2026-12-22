@@ -74,8 +74,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 struct Cell<T>(UnsafeCell<T>);
 unsafe impl<T> Sync for Cell<T> {}
 
-// Geometría estática máxima: 20 cubos * 36 vértices * 9 floats = 6480 floats.
-const MAX_FLOATS: usize = 6480;
+// Geometría estática máxima: 26 cubos * 36 vértices * 9 floats = 8424 floats.
+const MAX_FLOATS: usize = 8640;
 static VERTS: Cell<[f32; MAX_FLOATS]> = Cell(UnsafeCell::new([0.0; MAX_FLOATS]));
 
 struct SceneState {
@@ -327,6 +327,17 @@ pub extern "C" fn wasos_init(w: i32, h: i32) {
     push_box(verts, &mut idx, 1.38, 0.92, -0.35, 0.24, 0.34, 0.24, sat2);
     let sat3 = [[0.78, 0.48, 0.98]; 6];
     push_box(verts, &mut idx, 0.15, 1.38, -1.25, 0.28, 0.22, 0.28, sat3);
+
+    // Personaje 3D original en movimiento (torso/abdomen frontal, cabeza y extremidades)
+    let body_col = [[0.20, 0.56, 0.78]; 6];
+    push_box(verts, &mut idx, 1.15, 0.18, 0.95, 0.26, 0.34, 0.18, body_col);
+    let head_col = [[0.96, 0.80, 0.66]; 6];
+    push_box(verts, &mut idx, 1.15, 0.72, 0.95, 0.18, 0.18, 0.18, head_col);
+    let limb_col = [[0.14, 0.26, 0.42]; 6];
+    push_box(verts, &mut idx, 0.82, 0.22, 0.95, 0.08, 0.26, 0.08, limb_col);
+    push_box(verts, &mut idx, 1.48, 0.22, 0.95, 0.08, 0.26, 0.08, limb_col);
+    push_box(verts, &mut idx, 1.01, -0.28, 0.95, 0.09, 0.18, 0.09, limb_col);
+    push_box(verts, &mut idx, 1.29, -0.28, 0.95, 0.09, 0.18, 0.09, limb_col);
 
     // Base ajedrezada 4x4
     let mut gx = 0;

@@ -94,6 +94,33 @@ impl crate::InputBackend for InputAdapter {
         self.inner.write_clipboard(caller, text)
     }
 
+    fn set_require_clipboard_gesture(&mut self, required: bool) {
+        self.inner.set_require_clipboard_gesture(required);
+    }
+
+    fn arm_clipboard_gesture(&mut self, session: wasos_protocol::SessionId) {
+        self.inner.arm_clipboard_gesture(session);
+    }
+
+    fn clear_clipboard_gesture(&mut self) {
+        self.inner.clear_clipboard_gesture();
+    }
+
+    fn consume_clipboard_gesture(&mut self, caller: wasos_protocol::SessionId) -> bool {
+        self.inner.consume_clipboard_gesture(caller)
+    }
+
+    fn read_clipboard_with_gesture(
+        &mut self,
+        caller: wasos_protocol::SessionId,
+    ) -> Result<String, wasos_protocol::InputError> {
+        self.inner.read_clipboard_with_gesture(caller)
+    }
+
+    fn take_clipboard_dirty(&mut self) -> Option<String> {
+        self.inner.take_clipboard_dirty()
+    }
+
     fn host_set_clipboard(&mut self, text: &str) -> Result<(), wasos_protocol::InputError> {
         self.inner.host_set_clipboard(text)
     }

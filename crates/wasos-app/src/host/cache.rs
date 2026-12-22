@@ -37,6 +37,13 @@ pub(crate) trait CacheBackend {
         expected_hash: ContentHash,
         data: Vec<u8>,
     ) -> Result<ContentHash, CacheError>;
+    fn put_verified_evicting(
+        &mut self,
+        session: SessionId,
+        origin: &VerifiedOrigin,
+        expected_hash: ContentHash,
+        data: Vec<u8>,
+    ) -> Result<ContentHash, CacheError>;
     fn get(&self, caller_origin: &VerifiedOrigin, hash: ContentHash)
     -> Result<Vec<u8>, CacheError>;
     fn grant_cross_origin(
@@ -123,6 +130,21 @@ impl Host {
             return Err(CacheError::NotFound);
         }
         backend.put_verified(session, origin, expected_hash, data)
+    }
+
+    pub fn cache_put_verified_evicting(
+        &self,
+        session: SessionId,
+        origin: &VerifiedOrigin,
+        expected_hash: ContentHash,
+        data: Vec<u8>,
+    ) -> Result<ContentHash, CacheError> {
+        let mut cache = self.cache.borrow_mut();
+        let (_, backend) = cache.as_mut().ok_or(CacheError::Unavailable)?;
+        if !self.sessions.borrow().contains_key(&session.0) {
+            return Err(CacheError::NotFound);
+        }
+        backend.put_verified_evicting(session, origin, expected_hash, data)
     }
 
     pub fn cache_get(

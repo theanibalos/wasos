@@ -1,6 +1,6 @@
 //! Caché en memoria direccionada por contenido SHA-256 con publicación atómica y aislamiento por origen.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use wasos_protocol::{
     CacheError, CacheLimits, ContentHash, Provider, SessionId, StagingId, VerifiedOrigin, sha256,
 };
@@ -21,6 +21,7 @@ pub struct ContentCache {
     next_stage: u64,
     total_bytes: usize,
     entries: BTreeMap<(String, ContentHash), Vec<u8>>,
+    order: VecDeque<(String, ContentHash)>,
     staging: BTreeMap<StagingId, StagedWrite>,
     cross_origin_grants: BTreeMap<(String, ContentHash), String>,
 }
@@ -48,6 +49,7 @@ impl ContentCache {
             next_stage: 1,
             total_bytes: 0,
             entries: BTreeMap::new(),
+            order: VecDeque::new(),
             staging: BTreeMap::new(),
             cross_origin_grants: BTreeMap::new(),
         }
@@ -64,6 +66,7 @@ impl ContentCache {
             next_stage: 1,
             total_bytes: 0,
             entries: BTreeMap::new(),
+            order: VecDeque::new(),
             staging: BTreeMap::new(),
             cross_origin_grants: BTreeMap::new(),
         })
@@ -173,6 +176,7 @@ impl ContentCache {
                 return Err(CacheError::QuotaExceeded);
             }
             self.total_bytes += staged.buf.len();
+            self.order.push_back(key.clone());
             self.entries.insert(key, staged.buf);
         }
         Ok(staged.expected_hash)
@@ -188,6 +192,61 @@ impl ContentCache {
         let id = self.begin_stage(session, origin, data.len(), expected_hash)?;
         self.write_stage(session, id, &data)?;
         self.commit_stage(session, id)
+    }
+
+    /// Inserta contenido ya verificado expulsando las entradas más antiguas si
+    /// la caché está saturada. Mantiene el rechazo estricto por integridad y
+    /// tamaño máximo por archivo sin expulsar entradas ante datos corruptos.
+    pub fn put_verified_evicting(
+        &mut self,
+        _session: SessionId,
+        origin: &VerifiedOrigin,
+        expected_hash: ContentHash,
+        data: Vec<u8>,
+    ) -> Result<ContentHash, CacheError> {
+        if data.len() > self.limits.max_entry_bytes {
+            return Err(CacheError::QuotaExceeded);
+        }
+        if sha256(&data) != expected_hash {
+            return Err(CacheError::IntegrityMismatch);
+        }
+
+        let key = (origin.as_str().to_owned(), expected_hash);
+        if let Some(existing) = self.entries.get(&key) {
+            if existing == &data {
+                if let Some(pos) = self.order.iter().position(|k| k == &key) {
+                    self.order.remove(pos);
+                }
+                self.order.push_back(key);
+                return Ok(expected_hash);
+            }
+            return Err(CacheError::IntegrityMismatch);
+        }
+
+        while self.entries.len() >= self.limits.max_entries
+            || self.total_bytes.saturating_add(data.len()) > self.limits.max_total_bytes
+        {
+            if !self.evict_oldest() {
+                return Err(CacheError::QuotaExceeded);
+            }
+        }
+
+        self.total_bytes += data.len();
+        self.order.push_back(key.clone());
+        self.entries.insert(key, data);
+        Ok(expected_hash)
+    }
+
+    fn evict_oldest(&mut self) -> bool {
+        while let Some(oldest) = self.order.pop_front() {
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.len());
+                self.cross_origin_grants
+                    .retain(|(_, h), src| !(h == &oldest.1 && src.as_str() == oldest.0.as_str()));
+                return true;
+            }
+        }
+        false
     }
 
     pub fn get(
@@ -252,6 +311,7 @@ impl ContentCache {
 
     pub fn clear_all(&mut self) {
         self.entries.clear();
+        self.order.clear();
         self.staging.clear();
         self.cross_origin_grants.clear();
         self.total_bytes = 0;

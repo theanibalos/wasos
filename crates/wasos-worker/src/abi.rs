@@ -19,7 +19,9 @@ use wasos_protocol::{
     MEDIA_ABI_ERR_OOB, MEDIA_ABI_ERR_UNAVAILABLE, MEDIA_ABI_FRAME_META_BYTES, MEDIA_ABI_INFO_BYTES,
     MEDIA_ABI_OK, MEDIA_ABI_PENDING, MediaAbiBridge, MediaFrameLeaseId, MediaGeneration,
     MediaPollStatus, NavMode, Provider, ReadPoll, ReadRequestId, ResourceBridge, ResourceId,
-    SessionId, WS_MAX_MESSAGE_BYTES, WS_MAX_URL_BYTES, WsBridge, WsChannelId, WsError, WsMessage,
+    STORAGE_ABI_BUFFER_TOO_SMALL, STORAGE_ABI_INVALID_PTR, STORAGE_ABI_NOT_FOUND,
+    STORAGE_ABI_UNAVAILABLE, STORAGE_KEY_MAX_BYTES, SessionId, StorageAbiBridge,
+    WS_MAX_MESSAGE_BYTES, WS_MAX_URL_BYTES, WsBridge, WsChannelId, WsError, WsMessage,
     WsMessageKind, WsPoll, validate_clipboard_text,
 };
 
@@ -29,7 +31,10 @@ static ABI_COMPILER: Mutex<()> = Mutex::new(());
 
 /// Módulo Wasm core validado conforme al contrato `wasos_v0`.
 #[derive(Debug, Clone)]
-pub struct ValidatedAbiModule(Vec<u8>);
+pub struct ValidatedAbiModule {
+    bytes: Vec<u8>,
+    pub(crate) on_demand: bool,
+}
 
 impl ValidatedAbiModule {
     pub fn parse(bytes: &[u8]) -> Result<Self, AbiError> {
@@ -41,6 +46,7 @@ impl ValidatedAbiModule {
             .map_err(|_| AbiError::InvalidModule)?;
         let types = types.as_ref();
 
+        let mut event_only = true;
         for (module, name, entity) in types.core_imports().ok_or(AbiError::InvalidModule)? {
             if module != ABI_MODULE {
                 return Err(AbiError::ForbiddenImport);
@@ -49,6 +55,7 @@ impl ValidatedAbiModule {
                 return Err(AbiError::ForbiddenImport);
             };
             let sig = types[func_id].unwrap_func();
+            event_only &= matches!(name, "surface_present" | "input_poll" | "nav_request");
             let valid_sig = match name {
                 "surface_present" => {
                     sig.params() == [ValType::I32, ValType::I32, ValType::I32]
@@ -192,6 +199,17 @@ impl ValidatedAbiModule {
                         && sig.results() == [ValType::I32]
                 }
                 "media_close" => sig.params() == [ValType::I64] && sig.results() == [ValType::I32],
+                "storage_get" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "storage_set" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "storage_delete" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
                 _ => false,
             };
             if !valid_sig {
@@ -199,11 +217,16 @@ impl ValidatedAbiModule {
             }
         }
 
+        let mut on_demand = false;
         let mut has_memory = false;
         let mut has_init = false;
         let mut has_frame = false;
         for (name, entity) in types.core_exports().ok_or(AbiError::InvalidModule)? {
             match (name, entity) {
+                (wasos_protocol::ABI_ON_DEMAND, EntityType::Func(func_id)) => {
+                    let sig = types[func_id].unwrap_func();
+                    on_demand = event_only && sig.params().is_empty() && sig.results().is_empty();
+                }
                 ("memory", EntityType::Memory(_)) => has_memory = true,
                 ("wasos_init", EntityType::Func(func_id)) => {
                     let sig = types[func_id].unwrap_func();
@@ -225,11 +248,14 @@ impl ValidatedAbiModule {
             return Err(AbiError::MissingExport);
         }
 
-        Ok(Self(bytes.to_vec()))
+        Ok(Self {
+            bytes: bytes.to_vec(),
+            on_demand,
+        })
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        &self.bytes
     }
 }
 
@@ -264,6 +290,7 @@ struct AbiHostState {
     clipboard_bridge: Option<*mut dyn ClipboardBridge>,
     media_bridge: Option<*mut dyn MediaAbiBridge>,
     owned_media_handles: Vec<i64>,
+    storage_bridge: Option<*mut dyn StorageAbiBridge>,
 }
 
 struct HostBridgeScope<'a> {
@@ -281,6 +308,7 @@ impl Drop for HostBridgeScope<'_> {
         st.fs_bridge = None;
         st.clipboard_bridge = None;
         st.media_bridge = None;
+        st.storage_bridge = None;
     }
 }
 
@@ -427,6 +455,7 @@ pub(crate) struct AbiInstance {
     store: Store<AbiHostState>,
     limits: AbiLimits,
     frame_fn: TypedFunc<i32, ()>,
+    on_demand: bool,
 }
 
 impl AbiInstance {
@@ -480,6 +509,30 @@ impl AbiInstance {
         fs: Option<&mut dyn FsBridge>,
         clipboard: Option<&mut dyn ClipboardBridge>,
         media: Option<&mut dyn MediaAbiBridge>,
+    ) -> Result<Self, AbiError> {
+        Self::instantiate_with_storage(
+            owner, engine, validated, limits, width, height, gpu, resources, audio, fetch, ws, fs,
+            clipboard, media, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn instantiate_with_storage(
+        owner: SessionId,
+        engine: &Engine,
+        validated: &ValidatedAbiModule,
+        limits: AbiLimits,
+        width: u32,
+        height: u32,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
+        storage: Option<&mut dyn StorageAbiBridge>,
     ) -> Result<Self, AbiError> {
         let _ = limits.validate_surface_bytes(width, height)?;
 
@@ -2318,6 +2371,177 @@ impl AbiInstance {
             )
             .map_err(|_| AbiError::ExecutionFailed)?;
 
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "storage_get",
+                |mut caller: Caller<'_, AbiHostState>,
+                 key_ptr: i32,
+                 key_len: i32,
+                 out_ptr: i32,
+                 out_cap: i32|
+                 -> i32 {
+                    let (Ok(kptr), Ok(klen), Ok(optr), Ok(ocap)) = (
+                        usize::try_from(key_ptr),
+                        usize::try_from(key_len),
+                        usize::try_from(out_ptr),
+                        usize::try_from(out_cap),
+                    ) else {
+                        return STORAGE_ABI_INVALID_PTR;
+                    };
+                    if klen == 0 || klen > STORAGE_KEY_MAX_BYTES {
+                        return wasos_protocol::STORAGE_ABI_INVALID_KEY;
+                    }
+                    let Some(kend) = kptr.checked_add(klen) else {
+                        return STORAGE_ABI_INVALID_PTR;
+                    };
+                    if ocap > 0 && optr.checked_add(ocap).is_none() {
+                        return STORAGE_ABI_INVALID_PTR;
+                    }
+                    let Some(memory) = caller.get_export("memory").and_then(|e| e.into_memory())
+                    else {
+                        return STORAGE_ABI_INVALID_PTR;
+                    };
+                    let mem_len = memory.data(&caller).len();
+                    if kend > mem_len || (ocap > 0 && optr + ocap > mem_len) {
+                        return STORAGE_ABI_INVALID_PTR;
+                    }
+                    let key_bytes = match memory.data(&caller).get(kptr..kend) {
+                        Some(b) => b.to_vec(),
+                        None => return STORAGE_ABI_INVALID_PTR,
+                    };
+                    let Ok(key) = core::str::from_utf8(&key_bytes) else {
+                        return wasos_protocol::STORAGE_ABI_INVALID_KEY;
+                    };
+                    let Some(bridge_ptr) = caller.data().storage_bridge else {
+                        return STORAGE_ABI_UNAVAILABLE;
+                    };
+                    let session = caller.data().session;
+                    // SAFETY: `HostBridgeScope` mantiene válido `storage_bridge` durante la llamada al host.
+                    let val = match unsafe { (&*bridge_ptr).get(session, key) } {
+                        Ok(Some(v)) => v,
+                        Ok(None) => return STORAGE_ABI_NOT_FOUND,
+                        Err(err) => return err.to_abi_code(),
+                    };
+                    let Ok(len_i32) = i32::try_from(val.len()) else {
+                        return wasos_protocol::STORAGE_ABI_QUOTA;
+                    };
+                    // `out_cap == 0` permite consultar el tamaño antes de reservar.
+                    if ocap == 0 {
+                        return len_i32;
+                    }
+                    if ocap < val.len() {
+                        return STORAGE_ABI_BUFFER_TOO_SMALL;
+                    }
+                    if !val.is_empty() {
+                        let Some(dst) =
+                            memory.data_mut(&mut caller).get_mut(optr..optr + val.len())
+                        else {
+                            return STORAGE_ABI_INVALID_PTR;
+                        };
+                        dst.copy_from_slice(&val);
+                    }
+                    len_i32
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "storage_set",
+                |mut caller: Caller<'_, AbiHostState>,
+                 key_ptr: i32,
+                 key_len: i32,
+                 val_ptr: i32,
+                 val_len: i32|
+                 -> i32 {
+                    let (Ok(kptr), Ok(klen), Ok(vptr), Ok(vlen)) = (
+                        usize::try_from(key_ptr),
+                        usize::try_from(key_len),
+                        usize::try_from(val_ptr),
+                        usize::try_from(val_len),
+                    ) else {
+                        return STORAGE_ABI_INVALID_PTR;
+                    };
+                    if klen == 0 || klen > STORAGE_KEY_MAX_BYTES {
+                        return wasos_protocol::STORAGE_ABI_INVALID_KEY;
+                    }
+                    let (Some(kend), Some(vend)) = (kptr.checked_add(klen), vptr.checked_add(vlen))
+                    else {
+                        return STORAGE_ABI_INVALID_PTR;
+                    };
+                    let Some(memory) = caller.get_export("memory").and_then(|e| e.into_memory())
+                    else {
+                        return STORAGE_ABI_INVALID_PTR;
+                    };
+                    let data = memory.data(&caller);
+                    if kend > data.len() || (vlen > 0 && vend > data.len()) {
+                        return STORAGE_ABI_INVALID_PTR;
+                    }
+                    let key_bytes = data[kptr..kend].to_vec();
+                    let val_bytes = if vlen > 0 {
+                        data[vptr..vend].to_vec()
+                    } else {
+                        Vec::new()
+                    };
+                    let Ok(key) = core::str::from_utf8(&key_bytes) else {
+                        return wasos_protocol::STORAGE_ABI_INVALID_KEY;
+                    };
+                    let Some(bridge_ptr) = caller.data().storage_bridge else {
+                        return STORAGE_ABI_UNAVAILABLE;
+                    };
+                    let session = caller.data().session;
+                    // SAFETY: `HostBridgeScope` mantiene válido `storage_bridge` durante la llamada al host.
+                    match unsafe { (&mut *bridge_ptr).set(session, key, &val_bytes) } {
+                        Ok(()) => wasos_protocol::STORAGE_ABI_OK,
+                        Err(err) => err.to_abi_code(),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "storage_delete",
+                |mut caller: Caller<'_, AbiHostState>, key_ptr: i32, key_len: i32| -> i32 {
+                    let (Ok(kptr), Ok(klen)) = (usize::try_from(key_ptr), usize::try_from(key_len))
+                    else {
+                        return STORAGE_ABI_INVALID_PTR;
+                    };
+                    if klen == 0 || klen > STORAGE_KEY_MAX_BYTES {
+                        return wasos_protocol::STORAGE_ABI_INVALID_KEY;
+                    }
+                    let Some(kend) = kptr.checked_add(klen) else {
+                        return STORAGE_ABI_INVALID_PTR;
+                    };
+                    let Some(memory) = caller.get_export("memory").and_then(|e| e.into_memory())
+                    else {
+                        return STORAGE_ABI_INVALID_PTR;
+                    };
+                    let data = memory.data(&caller);
+                    if kend > data.len() {
+                        return STORAGE_ABI_INVALID_PTR;
+                    }
+                    let key_bytes = data[kptr..kend].to_vec();
+                    let Ok(key) = core::str::from_utf8(&key_bytes) else {
+                        return wasos_protocol::STORAGE_ABI_INVALID_KEY;
+                    };
+                    let Some(bridge_ptr) = caller.data().storage_bridge else {
+                        return STORAGE_ABI_UNAVAILABLE;
+                    };
+                    let session = caller.data().session;
+                    // SAFETY: `HostBridgeScope` mantiene válido `storage_bridge` durante la llamada al host.
+                    match unsafe { (&mut *bridge_ptr).delete(session, key) } {
+                        Ok(true) => 1,
+                        Ok(false) => 0,
+                        Err(err) => err.to_abi_code(),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
         let store_limits = StoreLimitsBuilder::new()
             .instances(1)
             .memories(1)
@@ -2356,6 +2580,7 @@ impl AbiInstance {
             clipboard_bridge: None,
             media_bridge: None,
             owned_media_handles: Vec::new(),
+            storage_bridge: None,
         };
         let mut store = Store::new(engine, state);
         store.limiter(|st| &mut st.store_limits);
@@ -2424,6 +2649,13 @@ impl AbiInstance {
                 let erased: *mut (dyn MediaAbiBridge + 'static) =
                     unsafe { std::mem::transmute(raw) };
                 store.data_mut().media_bridge = Some(erased);
+            }
+            if let Some(bridge) = storage {
+                let raw: *mut (dyn StorageAbiBridge + '_) = bridge;
+                // SAFETY: `HostBridgeScope` borra `storage_bridge` en `Drop` antes de que finalice el préstamo `storage`.
+                let erased: *mut (dyn StorageAbiBridge + 'static) =
+                    unsafe { std::mem::transmute(raw) };
+                store.data_mut().storage_bridge = Some(erased);
             }
             let scope = HostBridgeScope { store: &mut store };
             let res = init_fn
@@ -2503,6 +2735,7 @@ impl AbiInstance {
             store,
             limits,
             frame_fn,
+            on_demand: validated.on_demand,
         })
     }
 
@@ -2526,6 +2759,7 @@ impl AbiInstance {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn step_frame_with_media(
         &mut self,
         dt_ms: u32,
@@ -2539,6 +2773,27 @@ impl AbiInstance {
         fs: Option<&mut dyn FsBridge>,
         clipboard: Option<&mut dyn ClipboardBridge>,
         media: Option<&mut dyn MediaAbiBridge>,
+    ) -> Result<AbiFrameReport, AbiError> {
+        self.step_frame_with_storage(
+            dt_ms, now_ms, events, gpu, resources, audio, fetch, ws, fs, clipboard, media, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn step_frame_with_storage(
+        &mut self,
+        dt_ms: u32,
+        now_ms: u64,
+        events: Vec<AbiEvent>,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
+        storage: Option<&mut dyn StorageAbiBridge>,
     ) -> Result<AbiFrameReport, AbiError> {
         {
             let st = self.store.data_mut();
@@ -2609,6 +2864,13 @@ impl AbiInstance {
                     unsafe { std::mem::transmute(raw) };
                 self.store.data_mut().media_bridge = Some(erased);
             }
+            if let Some(bridge) = storage {
+                let raw: *mut (dyn StorageAbiBridge + '_) = bridge;
+                // SAFETY: `HostBridgeScope` limpia `storage_bridge` en `Drop` antes de salir de este bloque.
+                let erased: *mut (dyn StorageAbiBridge + 'static) =
+                    unsafe { std::mem::transmute(raw) };
+                self.store.data_mut().storage_bridge = Some(erased);
+            }
             let scope = HostBridgeScope {
                 store: &mut self.store,
             };
@@ -2626,6 +2888,7 @@ impl AbiInstance {
             logs: std::mem::take(&mut st.logs),
             nav_request: st.pending_nav.take(),
             gpu_submitted: st.gpu_submitted,
+            on_demand: self.on_demand,
         })
     }
 
@@ -2919,6 +3182,29 @@ impl AbiManager {
         clipboard: Option<&mut dyn ClipboardBridge>,
         media: Option<&mut dyn MediaAbiBridge>,
     ) -> Result<AbiInstanceId, AbiError> {
+        self.spawn_with_storage_bridge(
+            owner, bytes, width, height, gpu, resources, audio, fetch, ws, fs, clipboard, media,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_storage_bridge(
+        &mut self,
+        owner: SessionId,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
+        storage: Option<&mut dyn StorageAbiBridge>,
+    ) -> Result<AbiInstanceId, AbiError> {
         if self.instances.len() >= self.limits.max_instances {
             return Err(AbiError::InstanceLimitExceeded);
         }
@@ -2934,7 +3220,7 @@ impl AbiManager {
             .next_id
             .checked_add(1)
             .ok_or(AbiError::InstanceLimitExceeded)?;
-        let instance = AbiInstance::instantiate_with_media(
+        let instance = AbiInstance::instantiate_with_storage(
             owner,
             engine,
             &validated,
@@ -2949,6 +3235,7 @@ impl AbiManager {
             fs,
             clipboard,
             media,
+            storage,
         )?;
         let id = AbiInstanceId(self.next_id);
         self.next_id = next_id;
@@ -3107,6 +3394,30 @@ impl AbiManager {
         clipboard: Option<&mut dyn ClipboardBridge>,
         media: Option<&mut dyn MediaAbiBridge>,
     ) -> Result<AbiFrameReport, AbiError> {
+        self.step_frame_with_storage_bridge(
+            caller, id, dt_ms, now_ms, events, gpu, resources, audio, fetch, ws, fs, clipboard,
+            media, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_frame_with_storage_bridge(
+        &mut self,
+        caller: SessionId,
+        id: AbiInstanceId,
+        dt_ms: u32,
+        now_ms: u64,
+        events: Vec<AbiEvent>,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
+        storage: Option<&mut dyn StorageAbiBridge>,
+    ) -> Result<AbiFrameReport, AbiError> {
         let entry = self
             .instances
             .get_mut(&id.0)
@@ -3114,8 +3425,8 @@ impl AbiManager {
         if entry.owner != caller {
             return Err(AbiError::WrongOwner);
         }
-        entry.instance.step_frame_with_media(
-            dt_ms, now_ms, events, gpu, resources, audio, fetch, ws, fs, clipboard, media,
+        entry.instance.step_frame_with_storage(
+            dt_ms, now_ms, events, gpu, resources, audio, fetch, ws, fs, clipboard, media, storage,
         )
     }
 
@@ -3233,6 +3544,90 @@ impl AbiManager {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn idle_marker_attack() {
+        let marker = r#"(func (export "wasos_on_demand") unreachable)"#;
+        let clock = r#"(import "wasos_v0" "time_now_ms" (func (result i64)))"#;
+        let mut manager = AbiManager::default();
+        for (imports, export, body, expected) in [
+            ("", "", "", Ok(false)),
+            ("", marker, "", Ok(true)),
+            (clock, marker, "", Ok(false)),
+            (
+                "",
+                r#"(func (export "wasos_on_demand") (param i32))"#,
+                "",
+                Ok(false),
+            ),
+            ("", marker, "loop br 0 end", Err(AbiError::OutOfFuel)),
+        ] {
+            let bytes = compile(&format!(
+                r#"(module {imports}
+                (memory (export "memory") 1) {export}
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32) {body}))"#
+            ));
+            let id = manager.spawn(SessionId(1), &bytes, 1, 1).unwrap();
+            let result = manager.step_frame(SessionId(1), id, 16, 0, vec![]);
+            assert_eq!(result.map(|report| report.on_demand), expected);
+            manager.destroy(SessionId(1), id).unwrap();
+        }
+    }
+
+    fn check_index_frame(w: u32, h: u32, events: Vec<AbiEvent>) {
+        let module = ValidatedAbiModule::parse(include_bytes!("../../../www/index.wasm")).unwrap();
+        let limits = AbiLimits::default();
+        let engine = AbiInstance::build_engine(&limits).unwrap();
+        let mut instance = AbiInstance::instantiate(
+            SessionId(1),
+            &engine,
+            &module,
+            limits,
+            w,
+            h,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let count = events.len();
+        let result = instance.step_frame(16, 10, events, None, None, None, None, None, None, None);
+        eprintln!(
+            "fuel: {}",
+            limits.max_fuel_per_frame - instance.store.get_fuel().unwrap()
+        );
+        let report = result.unwrap();
+        assert_eq!(report.events_consumed as usize, count);
+        let (width, height, pixels) = report.presented.unwrap();
+        assert_eq!((width, height), (1024, 768));
+        assert_eq!(pixels.len(), 1024 * 768 * 4);
+        assert!(pixels.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(pixels.chunks_exact(4).any(|p| p != &pixels[..4]));
+    }
+
+    #[test]
+    fn index_frame_budget() {
+        check_index_frame(1024, 768, vec![]);
+    }
+
+    #[test]
+    fn index_resize_attack() {
+        check_index_frame(
+            320,
+            200,
+            vec![AbiEvent {
+                kind: AbiEventKind::Resize,
+                a: i32::MAX as u32,
+                b: i32::MAX as u32,
+                c: 0,
+            }],
+        );
+    }
+
     use super::*;
     use wasos_protocol::{ABI_EVENT_BYTES, AbiError, AbiEvent, AbiEventKind, AbiLimits};
 

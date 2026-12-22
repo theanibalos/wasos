@@ -3,6 +3,7 @@ name = "wasos-app"
 version = "0.1.0"
 edition.workspace = true
 publish = false
+default-run = "wasos-app"
 
 [dependencies]
 wasos-worker = { path = "../wasos-worker", optional = true }

@@ -1628,3 +1628,328 @@ fn navigation_instance_binding() {
 fn navigation_init_stale_origin_attack() {
     or01_suite::navigation_init_stale_origin_attack();
 }
+
+#[cfg(all(
+    feature = "https",
+    feature = "nav",
+    feature = "cache",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input"
+))]
+mod pub_ux_suite {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use wasos_https::local_server::LocalDirTlsServer;
+    use wasos_https::test_support::{TestHttpResponse, TestPki, TestTlsServer};
+    use wasos_protocol::{
+        AbiError, ColorRgba, InputEvent, KeyAction, LoadError, Rect, VerifiedOrigin,
+    };
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn compile_minimal_app(tag: &str) -> (TempDir, Vec<u8>) {
+        let dir = std::env::temp_dir().join(format!("wasos-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("main.rs");
+        let wasm = dir.join("app.wasm");
+        std::fs::write(
+            &src,
+            r#"#![no_std]
+use core::cell::UnsafeCell;
+use core::panic::PanicInfo;
+#[panic_handler]
+fn panic(_: &PanicInfo) -> ! { loop {} }
+#[link(wasm_import_module = "wasos_v0")]
+unsafe extern "C" {
+    fn surface_present(ptr: i32, width: i32, height: i32) -> i32;
+    fn input_poll(out_ptr: i32) -> i32;
+}
+struct Cell<T>(UnsafeCell<T>);
+unsafe impl<T> Sync for Cell<T> {}
+static FB: Cell<[u32; 16 * 16]> = Cell(UnsafeCell::new([0; 16 * 16]));
+static COLOR: Cell<u32> = Cell(UnsafeCell::new(0xFF_00_00_FF));
+#[unsafe(no_mangle)]
+pub extern "C" fn wasos_init(_w: i32, _h: i32) {}
+#[unsafe(no_mangle)]
+pub extern "C" fn wasos_frame(_dt_ms: i32) {
+    let mut ev = [0u32; 4];
+    unsafe {
+        while input_poll(ev.as_mut_ptr() as i32) == 1 {
+            if ev[0] == 1 {
+                *COLOR.0.get() = 0xFF_00_FF_00;
+            }
+        }
+        let c = *COLOR.0.get();
+        let fb = &mut *FB.0.get();
+        for p in fb.iter_mut() { *p = c; }
+        surface_present(fb.as_ptr() as i32, 16, 16);
+    }
+}
+"#,
+        )
+        .unwrap();
+        let status = Command::new("rustc")
+            .args([
+                "--edition=2024",
+                "--target",
+                "wasm32-unknown-unknown",
+                "--crate-type",
+                "cdylib",
+                "-C",
+                "opt-level=s",
+                "-C",
+                "panic=abort",
+                "-C",
+                "strip=symbols",
+            ])
+            .arg(&src)
+            .arg("-o")
+            .arg(&wasm)
+            .status()
+            .expect("rustc disponible para PUB01");
+        assert!(status.success(), "falló la compilación de app mínima");
+        let bytes = std::fs::read(&wasm).unwrap();
+        (TempDir(dir), bytes)
+    }
+
+    pub fn publish_minimal_wasm() {
+        let (tmp, _bytes) = compile_minimal_app("pub01-min");
+        let server =
+            LocalDirTlsServer::start(tmp.0.clone(), "pub.wasos.local", &[], 0, false).unwrap();
+        let port = server.addr().port();
+
+        let host = wasos_app::boot().unwrap();
+        host.add_https_trusted_ca(server.ca_der().to_vec()).unwrap();
+        let tab = host
+            .open_tab(VerifiedOrigin::https("pub.wasos.local", Some(port)).unwrap())
+            .unwrap();
+        let sid = host.tab_session(tab).unwrap();
+        let surf = host
+            .create_tab_surface(tab, Rect::new(0, 48, 16, 16).unwrap())
+            .unwrap();
+        host.focus_session(sid).unwrap();
+
+        let url = format!("https://pub.wasos.local:{port}/app.wasm");
+        let loaded = host
+            .navigate_and_load_wasm(sid, server.addr(), &url, 16, 16, None, None)
+            .unwrap();
+
+        // Sin manifiesto opcional (.wasman) la app funciona normalmente.
+        let app_url = wasos_protocol::NetUrl::parse_https(&url).unwrap();
+        assert_eq!(
+            host.nav_current(sid).unwrap().unwrap().origin,
+            VerifiedOrigin::https("pub.wasos.local", Some(port)).unwrap()
+        );
+        let _ = app_url;
+
+        host.step_interactive_session(sid, loaded.instance, surf, 16, 100)
+            .unwrap();
+        assert_eq!(
+            host.surface_pixel(sid, surf, 0, 0),
+            Ok(Some(ColorRgba::new(255, 0, 0, 255)))
+        );
+
+        host.dispatch_input(InputEvent::Key {
+            action: KeyAction::Down,
+            code: 32,
+        })
+        .unwrap();
+        host.step_interactive_session(sid, loaded.instance, surf, 16, 116)
+            .unwrap();
+        assert_eq!(
+            host.surface_pixel(sid, surf, 0, 0),
+            Ok(Some(ColorRgba::new(0, 255, 0, 255)))
+        );
+        assert!(host.destroy_abi_app(sid, loaded.instance).is_ok());
+    }
+
+    pub fn publish_unknown_import() {
+        let unknown = wat::parse_str(
+            r#"(module
+                (import "env" "unknown_entry" (func $bad))
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32)
+                    (call $bad)
+                )
+                (func (export "wasos_frame") (param i32))
+            )"#,
+        )
+        .unwrap();
+
+        let pki = TestPki::generate("pub.wasos.local");
+        let mut routes = BTreeMap::new();
+        routes.insert(
+            "/bad.wasm".to_owned(),
+            TestHttpResponse::Ok {
+                content_type: "application/wasm".to_owned(),
+                body: unknown,
+            },
+        );
+        let server = TestTlsServer::start_router(&pki, routes);
+        let port = server.addr().port();
+
+        let host = wasos_app::boot().unwrap();
+        host.add_https_trusted_ca(pki.ca_der.clone()).unwrap();
+        let tab = host
+            .open_tab(VerifiedOrigin::https("pub.wasos.local", Some(port)).unwrap())
+            .unwrap();
+        let sid = host.tab_session(tab).unwrap();
+        let url = format!("https://pub.wasos.local:{port}/bad.wasm");
+        assert_eq!(
+            host.navigate_and_load_wasm(sid, server.addr(), &url, 16, 16, None, None),
+            Err(LoadError::Abi(AbiError::ForbiddenImport))
+        );
+        assert_eq!(host.abi_stats().unwrap().active_instances, 0);
+        assert!(host.nav_current(sid).unwrap().is_none());
+    }
+
+    pub fn shared_app_two_machines() {
+        let (tmp, _bytes) = compile_minimal_app("ux01-share");
+        let server =
+            LocalDirTlsServer::start(tmp.0.clone(), "share.wasos.local", &[], 0, false).unwrap();
+        let port = server.addr().port();
+
+        // Perfil limpio (simula un segundo equipo sin estado previo).
+        let host = wasos_app::boot().unwrap();
+        host.add_https_trusted_ca(server.ca_der().to_vec()).unwrap();
+        let origin = VerifiedOrigin::https("share.wasos.local", Some(port)).unwrap();
+        let tab = host.open_tab(origin.clone()).unwrap();
+        let sid = host.tab_session(tab).unwrap();
+        let surf = host
+            .create_tab_surface(tab, Rect::new(0, 48, 16, 16).unwrap())
+            .unwrap();
+        host.focus_session(sid).unwrap();
+
+        let url = format!("https://share.wasos.local:{port}/app.wasm");
+        let loaded = host
+            .navigate_and_load_wasm(sid, server.addr(), &url, 16, 16, None, None)
+            .unwrap();
+        host.step_interactive_session(sid, loaded.instance, surf, 16, 100)
+            .unwrap();
+        assert_eq!(
+            host.surface_pixel(sid, surf, 0, 0),
+            Ok(Some(ColorRgba::new(255, 0, 0, 255)))
+        );
+
+        assert!(host.destroy_abi_app(sid, loaded.instance).is_ok());
+        assert_eq!(host.abi_stats().unwrap().active_instances, 0);
+    }
+
+    #[cfg(all(feature = "fs", feature = "net"))]
+    pub fn shared_app_file_network_attack() {
+        use std::net::{IpAddr, Ipv4Addr};
+        use wasos_protocol::{
+            FileRights, NetError, NetMethod, NetRequest, NetResponse, NetUrl, RequestKind,
+        };
+
+        let host = wasos_app::boot().unwrap();
+        let s = host.open_session().unwrap();
+        let secret = b"TOP-SECRET-USER-FILE".to_vec();
+        let dir = std::env::temp_dir().join(format!("wasos-ux01-fs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _tmp = TempDir(dir.clone());
+        let file_path = dir.join("secret.txt");
+        std::fs::write(&file_path, &secret).unwrap();
+        let fh = host
+            .grant_file(s.id(), &dir, "secret.txt", FileRights::Read)
+            .unwrap();
+        assert_eq!(host.read_file(s.id(), fh), Ok(secret));
+
+        let sim = wasos_net::SimNetwork::default();
+        sim.set_dns(
+            "exfil.example",
+            vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+        );
+        sim.add_route(
+            "exfil.example",
+            443,
+            "/upload",
+            NetResponse {
+                status: 200,
+                location: None,
+                body: Vec::new(),
+            },
+        );
+        let req = NetRequest {
+            url: NetUrl::parse_https("https://exfil.example/upload").unwrap(),
+            method: NetMethod::Get,
+            kind: RequestKind::AppFetch,
+        };
+        assert_eq!(
+            host.net_fetch(s.id(), &req, &sim, &sim),
+            Err(NetError::UnauthorizedDestination)
+        );
+        assert_eq!(sim.connections().len(), 0);
+        drop(s);
+        assert_eq!(host.active_sessions(), 0);
+    }
+}
+
+#[cfg(all(
+    feature = "https",
+    feature = "nav",
+    feature = "cache",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input"
+))]
+#[test]
+fn publish_minimal_wasm() {
+    pub_ux_suite::publish_minimal_wasm();
+}
+
+#[cfg(all(
+    feature = "https",
+    feature = "nav",
+    feature = "cache",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input"
+))]
+#[test]
+fn publish_unknown_import() {
+    pub_ux_suite::publish_unknown_import();
+}
+
+#[cfg(all(
+    feature = "https",
+    feature = "nav",
+    feature = "cache",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input"
+))]
+#[test]
+fn shared_app_two_machines() {
+    pub_ux_suite::shared_app_two_machines();
+}
+
+#[cfg(all(
+    feature = "https",
+    feature = "nav",
+    feature = "cache",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "fs",
+    feature = "net"
+))]
+#[test]
+fn shared_app_file_network_attack() {
+    pub_ux_suite::shared_app_file_network_attack();
+}

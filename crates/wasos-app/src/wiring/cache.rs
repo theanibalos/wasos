@@ -66,6 +66,17 @@ impl crate::CacheBackend for CacheAdapter {
             .put_verified(session, origin, expected_hash, data)
     }
 
+    fn put_verified_evicting(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        origin: &wasos_protocol::VerifiedOrigin,
+        expected_hash: wasos_protocol::ContentHash,
+        data: Vec<u8>,
+    ) -> Result<wasos_protocol::ContentHash, wasos_protocol::CacheError> {
+        self.inner
+            .put_verified_evicting(session, origin, expected_hash, data)
+    }
+
     fn get(
         &self,
         caller_origin: &wasos_protocol::VerifiedOrigin,

@@ -1085,4 +1085,611 @@ mod fs_abi_tests {
 
         host.destroy_abi_app(s2.id(), inst2).unwrap();
     }
+
+    #[test]
+    fn desktop_native_pick_read() {
+        let host = wasos_app::boot().unwrap();
+        let base = TempDir::new("native-read");
+        let sub_dir = base.path().join("carpeta con espacios ñ");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        let chosen_name = "Mi Vídeo áéíóú 日本語.txt";
+        let chosen_path = sub_dir.join(chosen_name);
+        let neighbor_path = sub_dir.join("vecino secreto.txt");
+        let save_path = sub_dir.join("salida guardada ñ.txt");
+        let chosen_content = b"SOLO-ARCHIVO-ELEGIDO-1234567890";
+        std::fs::write(&chosen_path, chosen_content).unwrap();
+        std::fs::write(&neighbor_path, b"VECINO-PROHIBIDO").unwrap();
+        std::fs::write(&save_path, b"").unwrap();
+
+        let s1 = host.open_session().unwrap();
+        let s2 = host.open_session().unwrap();
+        let origin = VerifiedOrigin::https("player.example", None).unwrap();
+        let route = AppRoute::parse("/").unwrap();
+        let nav1 = host
+            .host_navigate(s1.id(), origin.clone(), route.clone())
+            .unwrap();
+        host.host_navigate(s2.id(), origin, route).unwrap();
+        host.enable_async_picker(s1.id(), true).unwrap();
+        host.enable_async_picker(s2.id(), true).unwrap();
+
+        let src = r#"(module
+  (import "wasos_v0" "input_poll" (func $input_poll (param i32) (result i32)))
+  (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+  (import "wasos_v0" "fs_pick_open" (func $fs_pick_open (param i32) (result i64)))
+  (import "wasos_v0" "fs_pick_poll" (func $fs_pick_poll (result i64)))
+  (import "wasos_v0" "fs_read" (func $fs_read (param i64 i64 i32 i32) (result i32)))
+  (import "wasos_v0" "fs_write" (func $fs_write (param i64 i32 i32) (result i32)))
+  (import "wasos_v0" "fs_close" (func $fs_close (param i64) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 1024) "ok-unicode")
+  (global $saved_h (mut i64) (i64.const 0))
+  (func $log_i32 (param $v i32)
+    (local $neg i32)
+    (local $n i32)
+    (local $pos i32)
+    (local.set $pos (i32.const 2080))
+    (if (i32.lt_s (local.get $v) (i32.const 0))
+      (then
+        (local.set $neg (i32.const 1))
+        (local.set $n (i32.sub (i32.const 0) (local.get $v)))
+      )
+      (else
+        (local.set $n (local.get $v))
+      )
+    )
+    (if (i32.eqz (local.get $n))
+      (then
+        (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
+        (i32.store8 (local.get $pos) (i32.const 48))
+      )
+      (else
+        (block $done
+          (loop $lp
+            (br_if $done (i32.eqz (local.get $n)))
+            (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
+            (i32.store8 (local.get $pos) (i32.add (i32.const 48) (i32.rem_u (local.get $n) (i32.const 10))))
+            (local.set $n (i32.div_u (local.get $n) (i32.const 10)))
+            (br $lp)
+          )
+        )
+      )
+    )
+    (if (local.get $neg)
+      (then
+        (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
+        (i32.store8 (local.get $pos) (i32.const 45))
+      )
+    )
+    (drop (call $log (local.get $pos) (i32.sub (i32.const 2080) (local.get $pos))))
+  )
+  (func (export "wasos_init") (param i32 i32))
+  (func (export "wasos_frame") (param $dt i32)
+    (local $h i64)
+    (local $n i32)
+    (drop (call $input_poll (i32.const 0)))
+    (if (i32.eq (local.get $dt) (i32.const 1))
+      (then
+        (call $log_i32 (i32.wrap_i64 (call $fs_pick_open (i32.const 0))))
+      )
+    )
+    (if (i32.eq (local.get $dt) (i32.const 2))
+      (then
+        (local.set $h (call $fs_pick_poll))
+        (global.set $saved_h (local.get $h))
+        (call $log_i32 (i32.wrap_i64 (local.get $h)))
+        ;; FSR01 range reads
+        (local.set $n (call $fs_read (local.get $h) (i64.const 0) (i32.const 512) (i32.const 12)))
+        (call $log_i32 (local.get $n))
+        (drop (call $log (i32.const 512) (local.get $n)))
+        (local.set $n (call $fs_read (local.get $h) (i64.const 12) (i32.const 512) (i32.const 32)))
+        (call $log_i32 (local.get $n))
+        (drop (call $log (i32.const 512) (local.get $n)))
+        (call $log_i32 (call $fs_read (local.get $h) (i64.const 31) (i32.const 512) (i32.const 16)))
+        ;; Escritura no aprobada en token de solo lectura -> -5
+        (call $log_i32 (call $fs_write (local.get $h) (i32.const 1024) (i32.const 10)))
+      )
+    )
+    (if (i32.eq (local.get $dt) (i32.const 3))
+      (then
+        ;; Sesión ajena intenta leer el token 1 -> -7
+        (call $log_i32 (call $fs_read (i64.const 1) (i64.const 0) (i32.const 512) (i32.const 8)))
+      )
+    )
+    (if (i32.eq (local.get $dt) (i32.const 4))
+      (then
+        (call $log_i32 (call $fs_close (global.get $saved_h)))
+      )
+    )
+    (if (i32.eq (local.get $dt) (i32.const 5))
+      (then
+        (call $log_i32 (i32.wrap_i64 (call $fs_pick_open (i32.const 1))))
+      )
+    )
+    (if (i32.eq (local.get $dt) (i32.const 6))
+      (then
+        (local.set $h (call $fs_pick_poll))
+        (call $log_i32 (i32.wrap_i64 (local.get $h)))
+        (call $log_i32 (call $fs_write (local.get $h) (i32.const 1024) (i32.const 10)))
+        (call $log_i32 (call $fs_close (local.get $h)))
+      )
+    )
+  )
+)"#;
+        let wasm = wat::parse_str(src).expect("WAT válido");
+        let inst1 = host.spawn_abi_app(s1.id(), &wasm, 16, 16).unwrap();
+        let inst2 = host.spawn_abi_app(s2.id(), &wasm, 16, 16).unwrap();
+
+        let click = AbiEvent {
+            kind: AbiEventKind::MouseDown,
+            a: 4,
+            b: 4,
+            c: 0,
+        };
+
+        let r1 = host
+            .step_abi_app(s1.id(), inst1, 1, 10, vec![click])
+            .unwrap();
+        assert_eq!(r1.logs, vec!["0"]);
+        let req1 = host
+            .pending_pick_request(s1.id(), inst1)
+            .expect("solicitud pendiente");
+
+        host.complete_native_picked_file(
+            req1.request_id,
+            s1.id(),
+            inst1,
+            nav1.generation,
+            &chosen_path,
+            FileRights::Read,
+        )
+        .unwrap();
+
+        let r2 = host.step_abi_app(s1.id(), inst1, 2, 20, vec![]).unwrap();
+        assert_eq!(
+            r2.logs,
+            vec![
+                "1",
+                "12",
+                "SOLO-ARCHIVO",
+                "19",
+                "-ELEGIDO-1234567890",
+                "0",
+                "-5"
+            ]
+        );
+        // Ningún log ni dato revela la ruta completa, la carpeta ni el nombre.
+        let full_path_str = chosen_path.to_string_lossy();
+        for entry in &r2.logs {
+            assert!(!entry.contains(full_path_str.as_ref()));
+            assert!(!entry.contains("carpeta con espacios"));
+            assert!(!entry.contains(chosen_name));
+            assert!(!entry.contains("VECINO-PROHIBIDO"));
+        }
+
+        // s2 no puede leer el token de s1.
+        let r_other = host.step_abi_app(s2.id(), inst2, 3, 25, vec![]).unwrap();
+        assert_eq!(r_other.logs, vec!["-7"]);
+
+        let r4 = host.step_abi_app(s1.id(), inst1, 4, 30, vec![]).unwrap();
+        assert_eq!(r4.logs, vec!["0"]);
+        assert_eq!(host.fs_stats().unwrap().active_grants, 0);
+
+        // Segundo ciclo: escritura explícitamente aprobada sobre archivo con espacios/Unicode.
+        let r5 = host
+            .step_abi_app(s1.id(), inst1, 5, 40, vec![click])
+            .unwrap();
+        assert_eq!(r5.logs, vec!["0"]);
+        let req2 = host
+            .pending_pick_request(s1.id(), inst1)
+            .expect("segunda solicitud pendiente");
+        host.complete_native_picked_file(
+            req2.request_id,
+            s1.id(),
+            inst1,
+            nav1.generation,
+            &save_path,
+            FileRights::Write,
+        )
+        .unwrap();
+        let r6 = host.step_abi_app(s1.id(), inst1, 6, 50, vec![]).unwrap();
+        assert_eq!(r6.logs, vec!["2", "10", "0"]);
+        assert_eq!(std::fs::read(&save_path).unwrap(), b"ok-unicode");
+        assert_eq!(std::fs::read(&chosen_path).unwrap(), chosen_content);
+        assert_eq!(std::fs::read(&neighbor_path).unwrap(), b"VECINO-PROHIBIDO");
+        assert_eq!(host.fs_stats().unwrap().active_grants, 0);
+
+        host.destroy_abi_app(s1.id(), inst1).unwrap();
+        host.destroy_abi_app(s2.id(), inst2).unwrap();
+        assert_eq!(host.fs_stats().unwrap().active_grants, 0);
+    }
+
+    #[test]
+    fn desktop_picker_substitution_attack() {
+        use wasos_protocol::FileError;
+
+        let host = wasos_app::boot().unwrap();
+        let dir = TempDir::new("native-attack");
+        let sub_dir = dir.path().join("sub");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        let chosen = dir.path().join("elegido con espacio.txt");
+        let neighbor = dir.path().join("vecino secreto.txt");
+        let replacement = dir.path().join("reemplazo.txt");
+        let swap_target = dir.path().join("swap_target.txt");
+        let real_in_sub = sub_dir.join("real.txt");
+        std::fs::write(&chosen, b"ORIGINAL-CONTENT").unwrap();
+        std::fs::write(&neighbor, b"NEIGHBOR-SECRET").unwrap();
+        std::fs::write(&replacement, b"SUBSTITUTED-EVIL").unwrap();
+        std::fs::write(&swap_target, b"TARGET-OK").unwrap();
+        std::fs::write(&real_in_sub, b"REAL-SUB").unwrap();
+
+        let s1 = host.open_session().unwrap();
+        let origin = VerifiedOrigin::https("player.example", None).unwrap();
+        let route = AppRoute::parse("/").unwrap();
+        let nav1 = host.host_navigate(s1.id(), origin, route).unwrap();
+        host.enable_async_picker(s1.id(), true).unwrap();
+
+        let src = r#"(module
+  (import "wasos_v0" "input_poll" (func $input_poll (param i32) (result i32)))
+  (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+  (import "wasos_v0" "fs_pick_open" (func $fs_pick_open (param i32) (result i64)))
+  (import "wasos_v0" "fs_pick_poll" (func $fs_pick_poll (result i64)))
+  (import "wasos_v0" "fs_read" (func $fs_read (param i64 i64 i32 i32) (result i32)))
+  (import "wasos_v0" "fs_write" (func $fs_write (param i64 i32 i32) (result i32)))
+  (import "wasos_v0" "fs_close" (func $fs_close (param i64) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 1024) "pwn!")
+  (global $saved_h (mut i64) (i64.const 0))
+  (func $log_i32 (param $v i32)
+    (local $neg i32)
+    (local $n i32)
+    (local $pos i32)
+    (local.set $pos (i32.const 2080))
+    (if (i32.lt_s (local.get $v) (i32.const 0))
+      (then
+        (local.set $neg (i32.const 1))
+        (local.set $n (i32.sub (i32.const 0) (local.get $v)))
+      )
+      (else
+        (local.set $n (local.get $v))
+      )
+    )
+    (if (i32.eqz (local.get $n))
+      (then
+        (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
+        (i32.store8 (local.get $pos) (i32.const 48))
+      )
+      (else
+        (block $done
+          (loop $lp
+            (br_if $done (i32.eqz (local.get $n)))
+            (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
+            (i32.store8 (local.get $pos) (i32.add (i32.const 48) (i32.rem_u (local.get $n) (i32.const 10))))
+            (local.set $n (i32.div_u (local.get $n) (i32.const 10)))
+            (br $lp)
+          )
+        )
+      )
+    )
+    (if (local.get $neg)
+      (then
+        (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
+        (i32.store8 (local.get $pos) (i32.const 45))
+      )
+    )
+    (drop (call $log (local.get $pos) (i32.sub (i32.const 2080) (local.get $pos))))
+  )
+  (func (export "wasos_init") (param i32 i32))
+  (func (export "wasos_frame") (param $dt i32)
+    (local $h i64)
+    (drop (call $input_poll (i32.const 0)))
+    (if (i32.eq (local.get $dt) (i32.const 1))
+      (then (call $log_i32 (i32.wrap_i64 (call $fs_pick_open (i32.const 0)))))
+    )
+    (if (i32.eq (local.get $dt) (i32.const 2))
+      (then
+        (local.set $h (call $fs_pick_poll))
+        (global.set $saved_h (local.get $h))
+        (call $log_i32 (i32.wrap_i64 (local.get $h)))
+      )
+    )
+    (if (i32.eq (local.get $dt) (i32.const 3))
+      (then
+        (call $log_i32 (call $fs_write (global.get $saved_h) (i32.const 1024) (i32.const 4)))
+        (call $log_i32 (call $fs_read (global.get $saved_h) (i64.const 0) (i32.const 512) (i32.const 16)))
+      )
+    )
+    (if (i32.eq (local.get $dt) (i32.const 4))
+      (then
+        (call $log_i32 (call $fs_read (global.get $saved_h) (i64.const 0) (i32.const 512) (i32.const 16)))
+        (call $log_i32 (call $fs_close (global.get $saved_h)))
+      )
+    )
+  )
+)"#;
+        let wasm = wat::parse_str(src).expect("WAT válido");
+        let inst = host.spawn_abi_app(s1.id(), &wasm, 16, 16).unwrap();
+        let click = AbiEvent {
+            kind: AbiEventKind::MouseDown,
+            a: 3,
+            b: 3,
+            c: 0,
+        };
+
+        // 1. Sustitución de inodo ENTRE selección y concesión (poll).
+        let r1 = host
+            .step_abi_app(s1.id(), inst, 1, 10, vec![click])
+            .unwrap();
+        assert_eq!(r1.logs, vec!["0"]);
+        let req1 = host.pending_pick_request(s1.id(), inst).unwrap();
+        host.complete_native_picked_file(
+            req1.request_id,
+            s1.id(),
+            inst,
+            nav1.generation,
+            &chosen,
+            FileRights::Read,
+        )
+        .unwrap();
+        // Atacante sustituye el archivo antes de que el guest haga poll.
+        std::fs::rename(&replacement, &chosen).unwrap();
+        let r2 = host.step_abi_app(s1.id(), inst, 2, 20, vec![]).unwrap();
+        assert_eq!(r2.logs, vec!["-3"]);
+        assert_eq!(host.fs_stats().unwrap().active_grants, 0);
+
+        // 2. Enlaces simbólicos (directo y en padre), rutas vecinas/traversal y permisos erróneos.
+        let r3 = host
+            .step_abi_app(s1.id(), inst, 1, 30, vec![click])
+            .unwrap();
+        assert_eq!(r3.logs, vec!["0"]);
+        let req2 = host.pending_pick_request(s1.id(), inst).unwrap();
+
+        #[cfg(unix)]
+        {
+            let link_file = dir.path().join("enlace_directo.txt");
+            std::os::unix::fs::symlink(&neighbor, &link_file).unwrap();
+            assert_eq!(
+                host.complete_native_picked_file(
+                    req2.request_id,
+                    s1.id(),
+                    inst,
+                    nav1.generation,
+                    &link_file,
+                    FileRights::Read,
+                ),
+                Err(FileError::EscapeDenied)
+            );
+
+            let link_dir = dir.path().join("dir_enlace");
+            std::os::unix::fs::symlink(&sub_dir, &link_dir).unwrap();
+            assert_eq!(
+                host.complete_native_picked_file(
+                    req2.request_id,
+                    s1.id(),
+                    inst,
+                    nav1.generation,
+                    &link_dir.join("real.txt"),
+                    FileRights::Read,
+                ),
+                Err(FileError::EscapeDenied)
+            );
+        }
+
+        // Rutas vecinas / traversal / relativa / directorio
+        let traversal = sub_dir.join("..").join("vecino secreto.txt");
+        let curdir = dir.path().join(".").join("vecino secreto.txt");
+        for bad in [
+            traversal.as_path(),
+            curdir.as_path(),
+            std::path::Path::new("vecino secreto.txt"),
+            dir.path(),
+        ] {
+            assert_eq!(
+                host.complete_native_picked_file(
+                    req2.request_id,
+                    s1.id(),
+                    inst,
+                    nav1.generation,
+                    bad,
+                    FileRights::Read,
+                ),
+                Err(FileError::EscapeDenied)
+            );
+        }
+
+        // Permisos distintos de los aprobados
+        for bad_right in [FileRights::Write, FileRights::Export] {
+            assert_eq!(
+                host.complete_native_picked_file(
+                    req2.request_id,
+                    s1.id(),
+                    inst,
+                    nav1.generation,
+                    &chosen,
+                    bad_right,
+                ),
+                Err(FileError::PermissionDenied)
+            );
+        }
+        assert_eq!(host.fs_stats().unwrap().active_grants, 0);
+
+        // 3. Conceder lectura legítima, negar escritura y negar sustitución posterior (FSR01).
+        std::fs::write(&chosen, b"ORIGINAL-CONTENT").unwrap();
+        host.complete_native_picked_file(
+            req2.request_id,
+            s1.id(),
+            inst,
+            nav1.generation,
+            &chosen,
+            FileRights::Read,
+        )
+        .unwrap();
+        let r4 = host.step_abi_app(s1.id(), inst, 2, 40, vec![]).unwrap();
+        assert_eq!(r4.logs, vec!["1"]);
+        let r5 = host.step_abi_app(s1.id(), inst, 3, 50, vec![]).unwrap();
+        assert_eq!(r5.logs, vec!["-5", "16"]);
+        assert_eq!(std::fs::read(&chosen).unwrap(), b"ORIGINAL-CONTENT");
+
+        // Sustitución posterior a la concesión
+        let new_file = dir.path().join("nuevo.txt");
+        std::fs::write(&new_file, b"SWAPPED-AFTER-OK").unwrap();
+        std::fs::rename(&new_file, &chosen).unwrap();
+        let r6 = host.step_abi_app(s1.id(), inst, 4, 60, vec![]).unwrap();
+        assert_eq!(r6.logs, vec!["-3", "0"]);
+        assert_eq!(host.fs_stats().unwrap().active_grants, 0);
+
+        // 4. Sustitución por enlace simbólico ENTRE selección y concesión (poll).
+        #[cfg(unix)]
+        {
+            let r7 = host
+                .step_abi_app(s1.id(), inst, 1, 70, vec![click])
+                .unwrap();
+            assert_eq!(r7.logs, vec!["0"]);
+            let req3 = host.pending_pick_request(s1.id(), inst).unwrap();
+            host.complete_native_picked_file(
+                req3.request_id,
+                s1.id(),
+                inst,
+                nav1.generation,
+                &swap_target,
+                FileRights::Read,
+            )
+            .unwrap();
+            std::fs::remove_file(&swap_target).unwrap();
+            std::os::unix::fs::symlink(&neighbor, &swap_target).unwrap();
+            let r8 = host.step_abi_app(s1.id(), inst, 2, 80, vec![]).unwrap();
+            assert_eq!(r8.logs, vec!["-3"]);
+        }
+
+        assert_eq!(std::fs::read(&neighbor).unwrap(), b"NEIGHBOR-SECRET");
+        assert_eq!(host.fs_stats().unwrap().active_grants, 0);
+        host.destroy_abi_app(s1.id(), inst).unwrap();
+        assert_eq!(host.fs_stats().unwrap().active_grants, 0);
+    }
+
+    #[cfg(feature = "storage")]
+    #[test]
+    fn local_text_workflow() {
+        let dir = TempDir::new("app01-wf");
+        let store_dir = TempDir::new("app01-store");
+        let doc_path = dir.path().join("nota.txt");
+        std::fs::write(&doc_path, b"Hola mundo desde WasOS").unwrap();
+
+        let limits = wasos_protocol::StorageLimits::new(8, 16, 128, 1024, 4096).unwrap();
+        let texto_wasm = include_bytes!("../../../www/texto.wasm");
+        let origin = VerifiedOrigin::https("texto.example", None).unwrap();
+
+        // 1. Sesión inicial: abre archivo elegido (Read), copia al portapapeles, guarda preferencia de tema.
+        {
+            let host = wasos_app::boot().unwrap();
+            host.enable_persistent_storage(&store_dir.0, limits)
+                .unwrap();
+            let tab = host.open_tab(origin.clone()).unwrap();
+            host.activate_tab(tab).unwrap();
+            let session = host.tab_session(tab).unwrap();
+            let surface = host
+                .create_tab_surface(tab, wasos_protocol::Rect::new(0, 56, 640, 400).unwrap())
+                .unwrap();
+            let loaded = host
+                .load_local_wasm(session, origin.clone(), texto_wasm, 640, 400, None)
+                .unwrap();
+            host.queue_picked_file(session, &dir.0, "nota.txt", FileRights::Read)
+                .unwrap();
+
+            let key = |ch: u8| AbiEvent {
+                kind: AbiEventKind::KeyDown,
+                a: ch as u32,
+                b: 0,
+                c: 0,
+            };
+            let r1 = host
+                .step_abi_app(session, loaded.instance, 16, 10, vec![key(b'o')])
+                .unwrap();
+            assert!(r1.logs.iter().any(|l| l == "pref:default"), "{:?}", r1.logs);
+            assert!(r1.logs.iter().any(|l| l == "opened"), "{:?}", r1.logs);
+
+            let r2 = host
+                .step_abi_app(session, loaded.instance, 16, 20, vec![key(b'c'), key(b't')])
+                .unwrap();
+            assert!(r2.logs.iter().any(|l| l == "copied"), "{:?}", r2.logs);
+            assert!(r2.logs.iter().any(|l| l == "theme_saved"), "{:?}", r2.logs);
+            assert_eq!(
+                host.host_clipboard_text().unwrap().as_deref(),
+                Some("Hola mundo desde WasOS")
+            );
+            assert_eq!(
+                host.storage_get(&origin, "theme").unwrap(),
+                Some(b"light".to_vec())
+            );
+            let _ = surface;
+            host.shutdown();
+        }
+
+        // 2. Reiniciar host: recupera la preferencia autorizada ("light").
+        let host = wasos_app::boot().unwrap();
+        host.enable_persistent_storage(&store_dir.0, limits)
+            .unwrap();
+        let tab = host.open_tab(origin.clone()).unwrap();
+        let session = host.tab_session(tab).unwrap();
+        let loaded = host
+            .load_local_wasm(session, origin.clone(), texto_wasm, 640, 400, None)
+            .unwrap();
+        let r = host
+            .step_abi_app(session, loaded.instance, 16, 30, vec![])
+            .unwrap();
+        assert!(r.logs.iter().any(|l| l == "pref:light"), "{:?}", r.logs);
+        assert_eq!(std::fs::read(&doc_path).unwrap(), b"Hola mundo desde WasOS");
+        host.shutdown();
+    }
+
+    #[cfg(feature = "storage")]
+    #[test]
+    fn local_text_denied_write() {
+        let dir = TempDir::new("app01-deny");
+        let store_dir = TempDir::new("app01-deny-store");
+        let doc_path = dir.path().join("readonly.txt");
+        let original = b"Original intacto";
+        std::fs::write(&doc_path, original).unwrap();
+
+        let limits = wasos_protocol::StorageLimits::new(8, 16, 128, 1024, 4096).unwrap();
+        let texto_wasm = include_bytes!("../../../www/texto.wasm");
+        let local_origin = VerifiedOrigin::local("texto.wasm").unwrap();
+
+        let host = wasos_app::boot().unwrap();
+        host.enable_persistent_storage(&store_dir.0, limits)
+            .unwrap();
+        let tab = host.open_tab(local_origin.clone()).unwrap();
+        host.activate_tab(tab).unwrap();
+        let session = host.tab_session(tab).unwrap();
+        let loaded = host
+            .load_local_wasm(session, local_origin, texto_wasm, 640, 400, None)
+            .unwrap();
+        host.queue_picked_file(session, &dir.0, "readonly.txt", FileRights::Read)
+            .unwrap();
+
+        let key = |ch: u8| AbiEvent {
+            kind: AbiEventKind::KeyDown,
+            a: ch as u32,
+            b: 0,
+            c: 0,
+        };
+        let r = host
+            .step_abi_app(
+                session,
+                loaded.instance,
+                16,
+                10,
+                vec![key(b'o'), key(b'e'), key(b's'), key(b't')],
+            )
+            .unwrap();
+        assert!(r.logs.iter().any(|l| l == "opened"), "{:?}", r.logs);
+        assert!(r.logs.iter().any(|l| l == "edited"), "{:?}", r.logs);
+        assert!(r.logs.iter().any(|l| l == "write_denied"), "{:?}", r.logs);
+
+        // El archivo original en disco permanece intacto.
+        assert_eq!(std::fs::read(&doc_path).unwrap(), original);
+        // Al ser origen local:, no se persiste ninguna preferencia ni contenido en disco.
+        assert_eq!(host.storage_stats().unwrap().active_origins, 0);
+        assert_eq!(std::fs::read_dir(&store_dir.0).unwrap().count(), 0);
+        host.shutdown();
+    }
 }

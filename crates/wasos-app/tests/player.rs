@@ -1023,4 +1023,638 @@ mod mp4_fixture_tests {
         let _ = fs::remove_dir_all(&dir);
         assert!(live_children().is_empty());
     }
+
+    #[test]
+    fn local_mp4_playback() {
+        let _guard = CHILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = FIX_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("wasos-med06-play-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mp4 = generate_med00_mp4(&dir);
+        let helper = helper_binary();
+        let wasm = player_wasm_bytes();
+
+        let host = wasos_app::boot().unwrap();
+        let origin = VerifiedOrigin::local("player.wasm").unwrap();
+        let tab = host.open_tab(origin.clone()).unwrap();
+        let session = host.tab_session(tab).unwrap();
+        let app = host
+            .load_local_wasm(session, origin, &wasm, 320, 180, None)
+            .unwrap();
+        let nav_gen = host.nav_current(session).unwrap().unwrap().generation;
+
+        let (pb_id, _src) = host
+            .media_open_mp4_fixture(session, nav_gen, &mp4, &helper)
+            .unwrap();
+
+        // 1. Arranque y reproducción inicial (resolución 1280x720).
+        for i in 1..=12u64 {
+            let _ = host
+                .step_abi_app(session, app.instance, 33, i * 33, Vec::new())
+                .unwrap();
+            host.audio_drain_all(1_600).unwrap();
+        }
+        let info = host.media_playback_info(session, pb_id).unwrap();
+        assert_eq!((info.width, info.height), (1280, 720));
+        assert!(info.frames_presented >= 2);
+        assert!(info.clock_ms > 0);
+        assert_eq!(info.volume_pct, 100);
+
+        // 2. Pausa y reanudación.
+        host.media_playback_set_paused(session, pb_id, true)
+            .unwrap();
+        let paused_info = host.media_playback_info(session, pb_id).unwrap();
+        assert!(paused_info.paused);
+        let _ = host
+            .step_abi_app(session, app.instance, 33, 500, Vec::new())
+            .unwrap();
+        let still_paused = host.media_playback_info(session, pb_id).unwrap();
+        assert_eq!(still_paused.frames_presented, paused_info.frames_presented);
+        host.media_playback_set_paused(session, pb_id, false)
+            .unwrap();
+
+        // 3. Volumen (50% y 0% silencio) sin mutar estado de sesión ajena.
+        host.media_playback_set_volume(session, pb_id, 50).unwrap();
+        assert_eq!(
+            host.media_playback_info(session, pb_id).unwrap().volume_pct,
+            50
+        );
+        host.media_playback_set_volume(session, pb_id, 0).unwrap();
+        assert_eq!(
+            host.media_playback_info(session, pb_id).unwrap().volume_pct,
+            0
+        );
+        host.media_playback_set_volume(session, pb_id, 100).unwrap();
+
+        // 4. Búsqueda hacia adelante (1500 ms) y hacia atrás (0 ms).
+        let gen_before = host.media_playback_info(session, pb_id).unwrap().generation;
+        let gen_fwd = host.media_playback_seek(session, pb_id, 1_500).unwrap();
+        assert!(gen_fwd.0 > gen_before.0);
+        let after_fwd = host.media_playback_info(session, pb_id).unwrap();
+        assert_eq!(after_fwd.position_ms, 1_500);
+        assert_eq!(after_fwd.last_presented_pts_ms, None);
+
+        for i in 1..=8u64 {
+            let _ = host
+                .step_abi_app(session, app.instance, 33, 600 + i * 33, Vec::new())
+                .unwrap();
+            host.audio_drain_all(1_600).unwrap();
+        }
+        let fwd_playing = host.media_playback_info(session, pb_id).unwrap();
+        assert!(fwd_playing.clock_ms >= 1_500);
+        if let Some(pts) = fwd_playing.last_presented_pts_ms {
+            assert!(pts >= 1_500, "frame previo tras seek adelante: pts={pts}");
+        }
+
+        let gen_back = host.media_playback_seek(session, pb_id, 0).unwrap();
+        assert!(gen_back.0 > gen_fwd.0);
+        let after_back = host.media_playback_info(session, pb_id).unwrap();
+        assert_eq!(after_back.position_ms, 0);
+        assert_eq!(after_back.last_presented_pts_ms, None);
+        for i in 1..=6u64 {
+            let _ = host
+                .step_abi_app(session, app.instance, 33, 950 + i * 33, Vec::new())
+                .unwrap();
+            host.audio_drain_all(1_600).unwrap();
+        }
+        let final_info = host.media_playback_info(session, pb_id).unwrap();
+        assert!(final_info.frames_presented > 0);
+        assert!(final_info.video_bytes_copied > 0);
+        assert!(final_info.audio_bytes_copied > 0);
+        let drift_ms = final_info
+            .last_presented_pts_ms
+            .map(|pts| final_info.clock_ms.abs_diff(pts))
+            .unwrap_or(0);
+        eprintln!(
+            "MED06 metrics: {}x{} frames={} dropped={} drift_ms={} video_bytes={} audio_bytes={} clock_ms={}",
+            final_info.width,
+            final_info.height,
+            final_info.frames_presented,
+            final_info.frames_dropped_late,
+            drift_ms,
+            final_info.video_bytes_copied,
+            final_info.audio_bytes_copied,
+            final_info.clock_ms
+        );
+
+        // 5. Cierre limpio y liberación total.
+        host.close_tab(tab).unwrap();
+        let pstats = host.media_playback_stats();
+        assert_eq!(pstats.active_playbacks, 0);
+        assert_eq!(pstats.active_plane_textures, 0);
+        assert_eq!(pstats.active_audio_streams, 0);
+        assert_eq!(host.audio_stats().unwrap().active_streams, 0);
+        assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+        assert_eq!(host.media_stats().unwrap().active_helpers, 0);
+
+        host.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(live_children().is_empty());
+    }
+
+    #[test]
+    fn local_mp4_seek_close_attack() {
+        let _guard = CHILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = FIX_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("wasos-med06-atk-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mp4 = generate_med00_mp4(&dir);
+        let helper = helper_binary();
+        let wasm = player_wasm_bytes();
+
+        let host = wasos_app::boot().unwrap();
+        let origin = VerifiedOrigin::local("player.wasm").unwrap();
+        let tab = host.open_tab(origin.clone()).unwrap();
+        let session = host.tab_session(tab).unwrap();
+        let app = host
+            .load_local_wasm(session, origin, &wasm, 320, 180, None)
+            .unwrap();
+        let nav_gen = host.nav_current(session).unwrap().unwrap().generation;
+
+        let (pb_id, _src) = host
+            .media_open_mp4_fixture(session, nav_gen, &mp4, &helper)
+            .unwrap();
+
+        for i in 1..=6u64 {
+            let _ = host
+                .step_abi_app(session, app.instance, 33, i * 33, Vec::new())
+                .unwrap();
+            host.audio_drain_all(1_600).unwrap();
+        }
+        let gen1 = host.media_playback_info(session, pb_id).unwrap().generation;
+
+        // Seek adelante -> generación cambia; frame atrasado de gen1 debe rechazarse.
+        let gen2 = host.media_playback_seek(session, pb_id, 1_000).unwrap();
+        assert!(gen2.0 > gen1.0);
+        let stale_audio = wasos_app::DecodedAudioFrame {
+            meta: wasos_protocol::MediaAudioFrame {
+                lease: wasos_protocol::MediaBufferLease::new(
+                    wasos_protocol::MediaFrameLeaseId(99),
+                    session,
+                    wasos_protocol::MediaDecoderId(1),
+                    gen1,
+                    wasos_protocol::MediaTrackId(2),
+                    32,
+                )
+                .unwrap(),
+                format: wasos_protocol::AudioFormat::new(
+                    48_000,
+                    2,
+                    wasos_protocol::AudioSampleFormat::PcmF32,
+                )
+                .unwrap(),
+                frame_count: 4,
+                offset_bytes: 0,
+                byte_len: 32,
+                pts: 100,
+                pts_ms: 100,
+                duration_ticks: 21,
+            },
+            data: vec![0u8; 32],
+        };
+        assert_eq!(
+            host.media_playback_submit_audio(session, pb_id, gen1, nav_gen, stale_audio),
+            Err(wasos_protocol::MediaError::StaleGeneration)
+        );
+        assert!(
+            host.media_playback_info(session, pb_id)
+                .unwrap()
+                .stale_outputs_rejected
+                >= 1
+        );
+
+        // Seek adicional justo antes de cerrar la pestaña.
+        let gen3 = host.media_playback_seek(session, pb_id, 2_000).unwrap();
+        assert!(gen3.0 > gen2.0);
+        host.close_tab(tab).unwrap();
+
+        let pstats = host.media_playback_stats();
+        assert_eq!(pstats.active_playbacks, 0);
+        assert_eq!(pstats.active_plane_textures, 0);
+        assert_eq!(pstats.active_audio_streams, 0);
+        assert_eq!(pstats.pending_video_frames, 0);
+        assert_eq!(pstats.pending_audio_bytes, 0);
+        assert_eq!(host.audio_stats().unwrap().active_streams, 0);
+        assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+        assert_eq!(host.media_stats().unwrap().active_helpers, 0);
+
+        host.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(live_children().is_empty());
+    }
+
+    fn generate_mus01_m4a(dir: &Path) -> PathBuf {
+        let out = dir.join("muestra_mus01.m4a");
+        let st = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000",
+                "-t",
+                "2",
+                "-c:a",
+                "aac",
+                "-ac",
+                "2",
+            ])
+            .arg(&out)
+            .status()
+            .expect("ejecutar ffmpeg para muestra MUS01");
+        assert!(st.success(), "ffmpeg falló al generar muestra MUS01");
+        out
+    }
+
+    #[test]
+    fn local_audio_only_playback() {
+        let _guard = CHILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = FIX_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("wasos-mus01-play-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let m4a = generate_mus01_m4a(&dir);
+        let helper = helper_binary();
+        let wasm = player_wasm_bytes();
+
+        for without_gpu in [false, true] {
+            let host = wasos_app::boot().unwrap();
+            if without_gpu {
+                host.remove_gpu();
+                assert!(!host.has_gpu_backend());
+            }
+            let origin = VerifiedOrigin::local("player.wasm").unwrap();
+            let tab = host.open_tab(origin.clone()).unwrap();
+            let session = host.tab_session(tab).unwrap();
+            let app = host
+                .load_local_wasm(session, origin, &wasm, 320, 180, None)
+                .unwrap();
+            let nav_gen = host.nav_current(session).unwrap().unwrap().generation;
+
+            let (pb_id, _src) = host
+                .media_open_mp4_fixture(session, nav_gen, &m4a, &helper)
+                .unwrap();
+
+            let initial = host.media_playback_info(session, pb_id).unwrap();
+            assert_eq!((initial.width, initial.height), (0, 0));
+            assert_eq!(host.media_playback_stats().active_plane_textures, 0);
+            if !without_gpu {
+                assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+            }
+
+            // 1. Reproducción inicial: audio avanza sin texturas.
+            let mut saw_playing = false;
+            for i in 1..=10u64 {
+                let _ = host
+                    .step_abi_app(session, app.instance, 33, i * 33, Vec::new())
+                    .unwrap();
+                host.audio_drain_all(1_600).unwrap();
+                let cur = host.media_playback_info(session, pb_id).unwrap();
+                if cur.state == MediaStreamState::Playing {
+                    saw_playing = true;
+                }
+            }
+            let playing = host.media_playback_info(session, pb_id).unwrap();
+            assert!(
+                saw_playing,
+                "audio-only no pasó a Playing (without_gpu={without_gpu}): {playing:?}"
+            );
+            assert!(playing.audio_bytes_copied > 0);
+            assert!(playing.clock_ms > 0);
+            assert_eq!(playing.frames_presented, 0);
+            assert_eq!(host.media_playback_stats().active_plane_textures, 0);
+            if !without_gpu {
+                assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+            }
+
+            // 2. Pausa: corta stream de audio y no escribe más muestras.
+            host.media_playback_set_paused(session, pb_id, true)
+                .unwrap();
+            assert_eq!(host.audio_stats().unwrap().active_streams, 0);
+            let written_paused = host.audio_stats().unwrap().total_frames_written;
+            for i in 11..=14u64 {
+                let _ = host
+                    .step_abi_app(session, app.instance, 33, i * 33, Vec::new())
+                    .unwrap();
+                host.audio_drain_all(1_600).unwrap();
+            }
+            assert_eq!(
+                host.audio_stats().unwrap().total_frames_written,
+                written_paused
+            );
+
+            // 3. Reanudación hasta EOF.
+            host.media_playback_set_paused(session, pb_id, false)
+                .unwrap();
+            let mut ended = false;
+            for i in 15..=220u64 {
+                let _ = host
+                    .step_abi_app(session, app.instance, 33, i * 33, Vec::new())
+                    .unwrap();
+                host.audio_drain_all(1_600).unwrap();
+                let cur = host.media_playback_info(session, pb_id).unwrap();
+                if cur.state == MediaStreamState::Ended {
+                    ended = true;
+                    break;
+                }
+            }
+            let final_info = host.media_playback_info(session, pb_id).unwrap();
+            assert!(
+                ended,
+                "audio-only no alcanzó EOF (without_gpu={without_gpu}): {final_info:?}"
+            );
+            // Drenar cualquier cola residual ya escrita en el anillo de audio.
+            for _ in 0..40 {
+                let _ = host.media_playback_tick(session, pb_id);
+                host.audio_drain_all(1_600).unwrap();
+            }
+            let drained_info = host.media_playback_info(session, pb_id).unwrap();
+            assert!(
+                drained_info.clock_ms >= 1_800,
+                "reloj PCM insuficiente (without_gpu={without_gpu}): {} ms (eof={})",
+                drained_info.clock_ms,
+                final_info.clock_ms
+            );
+            assert_eq!(host.media_playback_stats().active_plane_textures, 0);
+            let astats = host.audio_stats().unwrap();
+            assert!(
+                astats.total_frames_written >= 85_000,
+                "pocas muestras escritas: {}",
+                astats.total_frames_written
+            );
+            assert!(
+                astats.total_frames_played >= 85_000,
+                "pocas muestras reproducidas: {}",
+                astats.total_frames_played
+            );
+
+            // 4. Cierre limpio.
+            host.close_tab(tab).unwrap();
+            let pstats = host.media_playback_stats();
+            assert_eq!(pstats.active_playbacks, 0);
+            assert_eq!(pstats.active_plane_textures, 0);
+            assert_eq!(pstats.active_audio_streams, 0);
+            assert_eq!(host.audio_stats().unwrap().active_streams, 0);
+            if !without_gpu {
+                assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+            }
+            assert_eq!(host.media_stats().unwrap().active_helpers, 0);
+
+            host.shutdown();
+        }
+        let _ = fs::remove_dir_all(&dir);
+        assert!(live_children().is_empty());
+    }
+
+    #[test]
+    fn local_audio_only_revoked() {
+        let _guard = CHILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = FIX_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("wasos-mus01-rev-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let m4a = generate_mus01_m4a(&dir);
+        let helper = helper_binary();
+        let wasm = player_wasm_bytes();
+
+        let host = wasos_app::boot().unwrap();
+        let origin1 = VerifiedOrigin::local("player.wasm").unwrap();
+        let origin2 = VerifiedOrigin::local("vecina.wasm").unwrap();
+        let tab1 = host.open_tab(origin1.clone()).unwrap();
+        let tab2 = host.open_tab(origin2.clone()).unwrap();
+        let s1 = host.tab_session(tab1).unwrap();
+        let s2 = host.tab_session(tab2).unwrap();
+
+        let app1 = host
+            .load_local_wasm(s1, origin1, &wasm, 320, 180, None)
+            .unwrap();
+        let app2 = host
+            .load_local_wasm(s2, origin2, &wasm, 160, 120, None)
+            .unwrap();
+        let nav1 = host.nav_current(s1).unwrap().unwrap().generation;
+
+        let (pb1, src1) = host
+            .media_open_mp4_fixture(s1, nav1, &m4a, &helper)
+            .unwrap();
+
+        for i in 1..=8u64 {
+            let _ = host
+                .step_abi_app(s1, app1.instance, 33, i * 33, Vec::new())
+                .unwrap();
+            let _ = host
+                .step_abi_app(s2, app2.instance, 33, i * 33, Vec::new())
+                .unwrap();
+            host.audio_drain_all(1_600).unwrap();
+        }
+        let before = host.media_playback_info(s1, pb1).unwrap();
+        assert!(before.audio_bytes_copied > 0);
+        assert_eq!(host.media_playback_stats().active_plane_textures, 0);
+        let written_before = host.audio_stats().unwrap().total_frames_written;
+        assert!(written_before > 0);
+
+        // Revocar la concesión corta el flujo inmediatamente sin afectar tab2.
+        assert!(host.media_revoke_source(s1, src1));
+        assert_eq!(host.media_playback_stats().active_playbacks, 0);
+        assert_eq!(host.media_playback_stats().active_audio_streams, 0);
+        assert_eq!(host.audio_stats().unwrap().active_streams, 0);
+        assert_eq!(host.media_stats().unwrap().active_helpers, 0);
+        assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+
+        for i in 9..=14u64 {
+            let _ = host
+                .step_abi_app(s1, app1.instance, 33, i * 33, Vec::new())
+                .unwrap();
+            let r2 = host
+                .step_abi_app(s2, app2.instance, 33, i * 33, Vec::new())
+                .unwrap();
+            assert!(
+                r2.presented.is_some(),
+                "la pestaña vecina debe seguir presentando"
+            );
+        }
+        assert_eq!(
+            host.audio_stats().unwrap().total_frames_written,
+            written_before
+        );
+
+        host.close_tab(tab1).unwrap();
+        host.close_tab(tab2).unwrap();
+        host.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(live_children().is_empty());
+    }
+}
+
+#[test]
+fn video_material_on_moving_mesh() {
+    const WGSL_MESH: &str = r#"
+struct Uniforms { mvp: mat4x4<f32> }
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(3) var smp: sampler;
+struct VsOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
+@vertex fn vs_main(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f) -> VsOut {
+    var out: VsOut;
+    out.pos = u.mvp * vec4f(p + n * 0.0, 1.0);
+    out.uv = uv;
+    return out;
+}
+@fragment fn fs_main(in: VsOut) -> @location(0) vec4f {
+    return textureSample(tex, smp, in.uv);
+}
+"#;
+    // Dos triángulos frontales CCW (normal +Z) con layout Pos3Normal3Uv2 (8 floats = 32 bytes/vértice).
+    let quad: &[[f32; 8]] = &[
+        [-0.8, 0.8, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        [-0.8, -0.8, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
+        [0.8, -0.8, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        [-0.8, 0.8, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        [0.8, -0.8, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        [0.8, 0.8, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+    ];
+    let verts: String = quad
+        .iter()
+        .flatten()
+        .flat_map(|v| v.to_le_bytes())
+        .map(|b| format!("\\{b:02x}"))
+        .collect();
+    let ident: String = [
+        1.0_f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
+    .into_iter()
+    .flat_map(f32::to_le_bytes)
+    .map(|b| format!("\\{b:02x}"))
+    .collect();
+    // Rotación 180° en eje Y: voltea la cara trasera hacia la cámara -> debe quedar oculta por cull_back=1.
+    let rot_y_180: String = [
+        -1.0_f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
+    .into_iter()
+    .flat_map(f32::to_le_bytes)
+    .map(|b| format!("\\{b:02x}"))
+    .collect();
+    let wgsl = WGSL_MESH.replace('\n', " ");
+    let wasm = wat::parse_str(format!(
+        r#"(module
+        (import "wasos_v0" "gpu_create_texture" (func $create (param i32 i32 i32) (result i32)))
+        (import "wasos_v0" "gpu_write_texture" (func $write (param i32 i32 i32 i32) (result i32)))
+        (import "wasos_v0" "gpu_create_texture_pipeline" (func $pipeline (param i32 i32 i32 i32 i32) (result i32)))
+        (import "wasos_v0" "gpu_create_shader" (func $shader (param i32 i32) (result i32)))
+        (import "wasos_v0" "gpu_create_buffer" (func $buffer (param i32 i32) (result i32)))
+        (import "wasos_v0" "gpu_write_buffer" (func $upload (param i32 i32 i32 i32) (result i32)))
+        (import "wasos_v0" "gpu_submit" (func $submit (param i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        ;; 2x2 RGBA: rojo brillante en los 4 píxeles
+        (data (i32.const 16) "\ff\00\00\ff\ff\00\00\ff\ff\00\00\ff\ff\00\00\ff")
+        ;; SetPipeline(2: 5B) + SetVertexBuffer(3: 9B) + SetUniformBuffer(4: 9B) + Draw(6: 9B) = 32B
+        (data (i32.const 32) "\02\00\00\00\00\03\00\00\00\00\00\00\00\00\04\00\00\00\00\00\00\00\00\06\06\00\00\00\00\00\00\00")
+        (data (i32.const 96) "{verts}")
+        (data (i32.const 320) "{ident}")
+        (data (i32.const 384) "{rot_y_180}")
+        (data (i32.const 512) "{wgsl}")
+        (func $ok (param i32) (if (local.get 0) (then unreachable)))
+        (func (export "wasos_init") (param i32 i32)
+            (i32.store (i32.const 0) (call $create (i32.const 2) (i32.const 2) (i32.const 1)))
+            (call $ok (call $write (i32.load (i32.const 0)) (i32.const 8) (i32.const 16) (i32.const 16)))
+            ;; layout = 4 (Pos3Normal3Uv2), flags = 3 (depth_test | cull_back), planes_ptr = 0, planes_len = 1
+            (i32.store (i32.const 33) (call $pipeline (call $shader (i32.const 512) (i32.const {}))
+                (i32.const 4) (i32.const 3) (i32.const 0) (i32.const 1)))
+            (i32.store (i32.const 42) (call $buffer (i32.const 1) (i32.const 192)))
+            (call $ok (call $upload (i32.load (i32.const 42)) (i32.const 0) (i32.const 96) (i32.const 192)))
+            (i32.store (i32.const 51) (call $buffer (i32.const 2) (i32.const 64))))
+        (func (export "wasos_frame") (param i32)
+            (call $ok (call $upload (i32.load (i32.const 51)) (i32.const 0)
+                (select (i32.const 320) (i32.const 384) (i32.lt_s (local.get 0) (i32.const 20))) (i32.const 64)))
+            (call $ok (call $submit (i32.const 32) (i32.const 32)))))"#,
+        wgsl.len()
+    ))
+    .unwrap();
+
+    let host = wasos_app::boot().unwrap();
+    let s = host.open_session().unwrap();
+    let app = host.spawn_abi_app(s.id(), &wasm, 8, 8).unwrap();
+
+    // Frente visible: el centro muestra el color de la textura de vídeo.
+    assert!(
+        host.step_abi_app(s.id(), app, 16, 16, vec![])
+            .unwrap()
+            .gpu_submitted
+    );
+    let front = host.render_gpu_offscreen(s.id(), 8, 8).unwrap();
+    let center = (4 * 8 + 4) * 4;
+    assert!(
+        front[center] > 200 && front[center + 1] < 40,
+        "{:?}",
+        &front[center..center + 4]
+    );
+
+    // Tras girar 180° en Y, la cara con el material queda oculta por cull_back / oclusión.
+    assert!(
+        host.step_abi_app(s.id(), app, 32, 48, vec![])
+            .unwrap()
+            .gpu_submitted
+    );
+    let back = host.render_gpu_offscreen(s.id(), 8, 8).unwrap();
+    assert!(
+        back[center] < 40 && back[center + 1] < 40 && back[center + 2] < 40,
+        "{:?}",
+        &back[center..center + 4]
+    );
+
+    // No se duplica ningún flujo de audio.
+    assert!(host.audio_stats().unwrap().active_streams <= 1);
+    host.destroy_abi_app(s.id(), app).unwrap();
+    assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+}
+
+#[test]
+fn video_material_stale_frame() {
+    let host = wasos_app::boot().unwrap();
+    let s_a = host.open_session().unwrap();
+    let s_b = host.open_session().unwrap();
+
+    let app_a_wasm = wat::parse_str(
+        r#"(module
+        (import "wasos_v0" "gpu_create_texture" (func $create (param i32 i32 i32) (result i32)))
+        (import "wasos_v0" "gpu_write_texture" (func $write (param i32 i32 i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 16) "\ff\00\00\ff\ff\00\00\ff\ff\00\00\ff\ff\00\00\ff")
+        (func (export "wasos_init") (param i32 i32)
+            (drop (call $create (i32.const 2) (i32.const 2) (i32.const 1))))
+        (func (export "wasos_frame") (param i32)
+            (drop (call $write (i32.const 1) (i32.const 8) (i32.const 16) (i32.const 16)))))"#,
+    )
+    .unwrap();
+    let app_b_wasm = wat::parse_str(
+        r#"(module
+        (import "wasos_v0" "gpu_write_texture" (func $write (param i32 i32 i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (func $expect (param i32 i32) (if (i32.ne (local.get 0) (local.get 1)) (then unreachable)))
+        (func (export "wasos_init") (param i32 i32))
+        (func (export "wasos_frame") (param i32)
+            ;; El handle 1 de A ya no existe tras cerrar A -> InvalidHandle (-1).
+            (call $expect (call $write (i32.const 1) (i32.const 8) (i32.const 0) (i32.const 16)) (i32.const -1))))"#,
+    )
+    .unwrap();
+
+    let a = host.spawn_abi_app(s_a.id(), &app_a_wasm, 4, 4).unwrap();
+    assert!(host.gpu_stats().unwrap().total_vram_bytes > 0);
+    // Cerrar A invalida inmediatamente su material y libera VRAM.
+    host.destroy_abi_app(s_a.id(), a).unwrap();
+    assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+
+    // B no puede reutilizar el frame/handle anterior de A.
+    let b = host.spawn_abi_app(s_b.id(), &app_b_wasm, 4, 4).unwrap();
+    assert!(
+        !host
+            .step_abi_app(s_b.id(), b, 16, 16, vec![])
+            .unwrap()
+            .gpu_submitted
+    );
+    host.destroy_abi_app(s_b.id(), b).unwrap();
+    assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
 }

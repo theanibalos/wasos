@@ -15,6 +15,7 @@ struct PickedFileChoice {
     root: PathBuf,
     rel_path: String,
     rights: FileRights,
+    expected_identity: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -125,9 +126,13 @@ impl FsBridge for HostFsBridge<'_> {
         if choice.rights != rights {
             return Err(FileError::PermissionDenied);
         }
-        let handle =
-            self.fs
-                .grant_chosen(session, &choice.root, &choice.rel_path, choice.rights)?;
+        let handle = self.fs.grant_chosen_verified(
+            session,
+            &choice.root,
+            &choice.rel_path,
+            choice.rights,
+            choice.expected_identity,
+        )?;
         self.picker
             .borrow_mut()
             .guest_grants
@@ -242,9 +247,13 @@ impl FsBridge for HostFsBridge<'_> {
         if choice.rights != expected_rights {
             return Err(FileError::PermissionDenied);
         }
-        let handle =
-            self.fs
-                .grant_chosen(session, &choice.root, &choice.rel_path, choice.rights)?;
+        let handle = self.fs.grant_chosen_verified(
+            session,
+            &choice.root,
+            &choice.rel_path,
+            choice.rights,
+            choice.expected_identity,
+        )?;
         self.picker
             .borrow_mut()
             .guest_grants
@@ -329,12 +338,24 @@ pub struct FsStats {
 
 #[allow(dead_code)]
 pub(crate) trait FsBackend {
+    fn inspect_native_choice(
+        &self,
+        selected: &Path,
+    ) -> Result<(PathBuf, String, Option<(u64, u64)>), FileError>;
     fn grant_chosen(
         &mut self,
         owner: SessionId,
         root: &Path,
         rel_path: &str,
         rights: FileRights,
+    ) -> Result<FileHandle, FileError>;
+    fn grant_chosen_verified(
+        &mut self,
+        owner: SessionId,
+        root: &Path,
+        rel_path: &str,
+        rights: FileRights,
+        expected_identity: Option<(u64, u64)>,
     ) -> Result<FileHandle, FileError>;
     fn read(&self, caller: SessionId, handle: FileHandle) -> Result<Vec<u8>, FileError>;
     fn read_range(
@@ -469,6 +490,7 @@ impl Host {
             root: root.to_path_buf(),
             rel_path: rel_path.to_owned(),
             rights,
+            expected_identity: None,
         });
         Ok(())
     }
@@ -567,6 +589,134 @@ impl Host {
             root: root.to_path_buf(),
             rel_path: rel_path.to_owned(),
             rights,
+            expected_identity: None,
+        });
+        Ok(())
+    }
+
+    /// Valida una ruta absoluta elegida en el diálogo nativo del SO y la asocia
+    /// a la solicitud pendiente capturando su identidad `(dev, ino)` en Unix.
+    /// Si el archivo cambia o es sustituido antes del `fs_pick_poll`, la concesión
+    /// se rechaza con `FileError::EscapeDenied`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn complete_native_picked_file(
+        &self,
+        request_id: FilePickRequestId,
+        owner: SessionId,
+        instance: AbiInstanceId,
+        nav_gen: NavGeneration,
+        selected_path: &Path,
+        rights: FileRights,
+    ) -> Result<(), FileError> {
+        if self.fs.borrow().is_none() {
+            return Err(FileError::Unavailable);
+        }
+        if !self.sessions.borrow().contains_key(&owner.0) {
+            return Err(FileError::WrongOwner);
+        }
+        let current_gen = match self.current_nav_binding(owner) {
+            Ok((_, g)) => Some(g),
+            Err(BlockError::Unavailable) => None,
+            Err(_) => return Err(FileError::Revoked),
+        };
+        // Validar correlación, generación y derechos antes de tocar el sistema de archivos.
+        {
+            let mut picker = self.fs_picker.borrow_mut();
+            let Some(entry) = picker.pending_picks.get_mut(&(owner.0, instance.0)) else {
+                return Err(FileError::Revoked);
+            };
+            if entry.request_id != request_id
+                || entry.session != owner
+                || entry.instance != instance
+                || !matches!(entry.status, AsyncPickStatus::Waiting)
+            {
+                return Err(FileError::Revoked);
+            }
+            if let Some(expected_gen) = entry.nav_gen
+                && (expected_gen != nav_gen || current_gen != Some(expected_gen))
+            {
+                entry.status = AsyncPickStatus::Stale;
+                return Err(FileError::Revoked);
+            }
+            if entry.rights != rights {
+                return Err(FileError::PermissionDenied);
+            }
+        }
+        let (canonical_root, rel_path, expected_identity) = {
+            let fs = self.fs.borrow();
+            let (_, backend) = fs.as_ref().ok_or(FileError::Unavailable)?;
+            match backend.inspect_native_choice(selected_path) {
+                Ok(info) => info,
+                Err(FileError::NotFound)
+                    if matches!(rights, FileRights::Write | FileRights::Export) =>
+                {
+                    // Permitir crear un archivo nuevo únicamente en el destino explícito
+                    // elegido en el diálogo de guardar, sin seguir enlaces simbólicos.
+                    let raw = selected_path.to_str().ok_or(FileError::EscapeDenied)?;
+                    if raw.is_empty()
+                        || raw.contains('\0')
+                        || raw.contains('\\')
+                        || !selected_path.is_absolute()
+                    {
+                        return Err(FileError::EscapeDenied);
+                    }
+                    let parent = selected_path.parent().ok_or(FileError::EscapeDenied)?;
+                    let file_name = selected_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .ok_or(FileError::EscapeDenied)?;
+                    if file_name.is_empty()
+                        || file_name.contains('/')
+                        || file_name.contains('\\')
+                        || file_name.contains('\0')
+                        || matches!(file_name, "." | "..")
+                    {
+                        return Err(FileError::EscapeDenied);
+                    }
+                    let pmeta =
+                        std::fs::symlink_metadata(parent).map_err(|_| FileError::EscapeDenied)?;
+                    if pmeta.file_type().is_symlink() || !pmeta.is_dir() {
+                        return Err(FileError::EscapeDenied);
+                    }
+                    let cparent =
+                        std::fs::canonicalize(parent).map_err(|_| FileError::EscapeDenied)?;
+                    let target = cparent.join(file_name);
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&target)
+                        .map_err(|_| FileError::PermissionDenied)?;
+                    backend.inspect_native_choice(&target)?
+                }
+                Err(err) => return Err(err),
+            }
+        };
+        // Revalidar solicitud tras inspeccionar el disco.
+        let mut picker = self.fs_picker.borrow_mut();
+        let Some(entry) = picker.pending_picks.get_mut(&(owner.0, instance.0)) else {
+            return Err(FileError::Revoked);
+        };
+        if entry.request_id != request_id
+            || entry.session != owner
+            || entry.instance != instance
+            || !matches!(entry.status, AsyncPickStatus::Waiting)
+        {
+            return Err(FileError::Revoked);
+        }
+        if let Some(expected_gen) = entry.nav_gen
+            && (expected_gen != nav_gen || current_gen != Some(expected_gen))
+        {
+            entry.status = AsyncPickStatus::Stale;
+            return Err(FileError::Revoked);
+        }
+        if entry.rights != rights {
+            return Err(FileError::PermissionDenied);
+        }
+        entry.status = AsyncPickStatus::Chosen(PickedFileChoice {
+            root: canonical_root,
+            rel_path,
+            rights,
+            expected_identity,
         });
         Ok(())
     }

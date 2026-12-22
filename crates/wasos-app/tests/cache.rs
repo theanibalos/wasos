@@ -275,3 +275,169 @@ fn cache_poison() {
     drop(s_good);
     assert_eq!(host.active_sessions(), 0);
 }
+
+#[cfg(all(feature = "cache", feature = "https", feature = "nav", feature = "abi"))]
+#[test]
+fn cache_full_navigation() {
+    use std::collections::BTreeMap;
+    use wasos_https::test_support::{TestHttpResponse, TestPki, TestTlsServer};
+    use wasos_protocol::{CacheLimits, LoadSource, VerifiedOrigin};
+
+    fn numbered_module(id: u32) -> Vec<u8> {
+        let mut bytes = wat::parse_str(
+            r#"(module
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32))
+            )"#,
+        )
+        .unwrap();
+        let payload = id.to_le_bytes();
+        bytes.push(0x00);
+        bytes.push(1 + 2 + payload.len() as u8);
+        bytes.push(0x02);
+        bytes.extend_from_slice(b"id");
+        bytes.extend_from_slice(&payload);
+        bytes
+    }
+
+    let host = wasos_app::boot().unwrap();
+    assert!(host.remove_cache());
+    let limits = CacheLimits::new(4, 256, 256).unwrap();
+    host.install_cache_with_limits(limits).unwrap();
+
+    let mut routes = BTreeMap::new();
+    let mut first_hash = None;
+    for i in 0..1000u32 {
+        let body = numbered_module(i);
+        if i == 0 {
+            first_hash = Some(sha256(&body));
+        }
+        routes.insert(
+            format!("/app-{i}.wasm"),
+            TestHttpResponse::Ok {
+                content_type: "application/wasm".to_owned(),
+                body,
+            },
+        );
+    }
+
+    let pki = TestPki::generate("cache.wasos.local");
+    let server = TestTlsServer::start_router(&pki, routes);
+    let port = server.addr().port();
+    host.add_https_trusted_ca(pki.ca_der.clone()).unwrap();
+
+    let mut s = host.open_session().unwrap();
+    let mut max_entries = 0usize;
+    let mut max_bytes = 0usize;
+    let mut prev = None;
+    for i in 0..1000u32 {
+        if i > 0 && i % 32 == 0 {
+            if let Some(inst) = prev.take() {
+                let _ = host.destroy_abi_app(s.id(), inst);
+            }
+            drop(s);
+            s = host.open_session().unwrap();
+        }
+        let url = format!("https://cache.wasos.local:{port}/app-{i}.wasm");
+        let loaded = host
+            .navigate_and_load_wasm(s.id(), server.addr(), &url, 64, 64, None, prev)
+            .unwrap();
+        prev = Some(loaded.instance);
+        let st = host.cache_stats().unwrap();
+        max_entries = max_entries.max(st.entries);
+        max_bytes = max_bytes.max(st.total_bytes);
+        assert!(st.entries <= limits.max_entries);
+        assert!(st.total_bytes <= limits.max_total_bytes);
+    }
+
+    // Al haber saturado entradas y bytes, el primer módulo fue expulsado.
+    let origin = VerifiedOrigin::https("cache.wasos.local", Some(port)).unwrap();
+    assert_eq!(
+        host.cache_get(&origin, first_hash.unwrap()),
+        Err(CacheError::NotFound)
+    );
+
+    // Reabrir el primero sigue funcionando aunque haya que volver a descargarlo.
+    let first_url = format!("https://cache.wasos.local:{port}/app-0.wasm");
+    let reopened = host
+        .navigate_and_load_wasm(s.id(), server.addr(), &first_url, 64, 64, first_hash, prev)
+        .unwrap();
+    assert_eq!(reopened.source, LoadSource::Downloaded);
+    assert_eq!(reopened.hash, first_hash.unwrap());
+    assert_eq!(server.request_count(), 1001);
+    assert!(max_entries <= 4);
+    assert!(max_bytes <= 256);
+
+    drop(s);
+    assert_eq!(host.active_sessions(), 0);
+}
+
+#[cfg(feature = "cache")]
+#[test]
+fn cache_pressure_isolation() {
+    let host = wasos_app::boot().unwrap();
+    assert!(host.remove_cache());
+    let limits = wasos_protocol::CacheLimits::new(3, 64, 128).unwrap();
+    host.install_cache_with_limits(limits).unwrap();
+
+    let s = host.open_session().unwrap();
+    let origin_a = VerifiedOrigin::https("a.wasos.local", None).unwrap();
+    let origin_b = VerifiedOrigin::https("b.wasos.local", None).unwrap();
+
+    #[cfg(feature = "storage")]
+    {
+        host.storage_set(&origin_a, "theme", b"dark").unwrap();
+    }
+
+    // Origen A almacena un módulo y concede acceso cruzado temporal a B.
+    let mod_a = vec![b'A'; 48];
+    let hash_a = sha256(&mod_a);
+    host.cache_put_verified_evicting(s.id(), &origin_a, hash_a, mod_a.clone())
+        .unwrap();
+    host.cache_grant_cross_origin(&origin_a, &origin_b, hash_a)
+        .unwrap();
+    assert_eq!(host.cache_get(&origin_b, hash_a), Ok(mod_a.clone()));
+
+    // Datos corruptos deben rechazarse sin expulsar mod_a.
+    assert_eq!(
+        host.cache_put_verified_evicting(s.id(), &origin_b, sha256(b"good"), b"corrupt".to_vec()),
+        Err(CacheError::IntegrityMismatch)
+    );
+    assert_eq!(host.cache_get(&origin_a, hash_a), Ok(mod_a));
+
+    // Archivo mayor al límite por entrada se rechaza sin expulsar mod_a.
+    let huge = vec![b'H'; 65];
+    assert_eq!(
+        host.cache_put_verified_evicting(s.id(), &origin_b, sha256(&huge), huge),
+        Err(CacheError::QuotaExceeded)
+    );
+    assert_eq!(host.cache_stats().unwrap().entries, 1);
+
+    // Origen B satura la caché (por bytes y entradas), expulsando mod_a.
+    for tag in [b'1', b'2', b'3'] {
+        let data = vec![tag; 48];
+        let h = sha256(&data);
+        host.cache_put_verified_evicting(s.id(), &origin_b, h, data)
+            .unwrap();
+    }
+    let st = host.cache_stats().unwrap();
+    assert!(st.entries <= limits.max_entries);
+    assert!(st.total_bytes <= limits.max_total_bytes);
+
+    // La entrada y la concesión entre orígenes fueron revocadas al expulsar.
+    assert_eq!(host.cache_get(&origin_a, hash_a), Err(CacheError::NotFound));
+    assert_eq!(host.cache_get(&origin_b, hash_a), Err(CacheError::NotFound));
+
+    // Las preferencias de usuario permanecen intactas tras la presión de caché.
+    #[cfg(feature = "storage")]
+    {
+        assert_eq!(
+            host.storage_get(&origin_a, "theme"),
+            Ok(Some(b"dark".to_vec()))
+        );
+    }
+
+    drop(s);
+    assert_eq!(host.active_sessions(), 0);
+}
