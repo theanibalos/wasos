@@ -149,12 +149,12 @@ Cada fila de puente toca W/src/{abi,abi_child}.rs y A/src/{host,wiring}/abi.rs, 
 - [ ] **BR05 · fs** `child_file_grant_cycle` usa selector inyectado y token opaco. `child_file_rights_attack` impide ampliar derechos, reutilizar token o enviar rutas. Retirar fs.
 - [ ] **BR06 · clipboard** `child_clipboard_gesture` usa texto acotado con foco. `child_clipboard_replay_attack` deniega gesto ya consumido, diálogo activo y UTF-8 inválido. Retirar input.
 - [ ] **BR07 · gpu, solo laboratorio** `child_gpu_texture_present` comprueba buffers, shaders, pipeline, texturas y envío. `child_gpu_foreign_handle_attack` rechaza handles ajenos, tamaños y stride inválidos. Retirar gpu. Mantener explícito que Vulkan sigue en el host hasta M33.
-- [ ] **BR08 · media** `child_media_playback` repite MED07 con la app en proceso aislado. `child_media_stale_lease_attack` comprueba liberación ante caída y rechazo de referencias de otra sesión. Retirar media.
+- [ ] **BR08 · media** `child_media_playback` repite MED07 con la app en proceso aislado. `child_media_stale_lease_attack` comprueba liberación ante caída y rechazo de referencias de otra sesión. Retirar media. Incluir cuota por sesión en `open_file`/`dirty_opens` y revocación del playback al revocar el `FileHandle` (`fs_close`/`revoke_file`).
 - [ ] **BR09 · storage** Exponer KV01 en hijo con origen derivado por el padre. `child_storage_roundtrip` diferencia ausente y valor vacío en proceso. `child_storage_origin_oob_attack` rechaza origen ajeno, punteros fuera de rango y exceso de cuota. Retirar storage.
 
 ### Ciclo de vida de la ventana
 
-- [ ] **UI01 · A/src/{desktop,wiring/mod}.rs, W** Separar espera del hijo del bombeo SDL con cola acotada por pestaña. `desktop_pending_frame_progress` permite cambiar y cerrar mientras otro frame está pendiente. `desktop_late_frame_attack` descarta resultado de una pestaña reemplazada. Retirar display y abi.
+- [ ] **UI01 · A/src/{desktop,wiring/mod}.rs, W** Separar espera del hijo del bombeo SDL con cola acotada por pestaña. `desktop_pending_frame_progress` permite cambiar y cerrar mientras otro frame está pendiente. `desktop_late_frame_attack` descarta resultado de una pestaña reemplazada. Retirar display y abi. Desacoplar también la apertura/probe de `wasos-media-helper` (`open_picked_file_into_slot`) del hilo SDL.
 - [ ] **UI02 · A/src/{desktop,wiring/mod,wiring/abi}.rs** Elegir proveedor 20 al arrancar el escritorio. Reservar 15 para pruebas o diagnóstico explícito. `desktop_process_default` observa dos PID distintos incluso con igual origen, PID nuevo al cambiar de app y demos índice, audio y player funcionando. `desktop_child_failure_no_fallback` fuerza fallo de arranque y crash, comprueba error visible, vecino operativo y ninguna ejecución local. Retirar display, shell y abi. Registrar ejecución real con `./dev build`, `./dev lab` y `./dev run`.
 
 ## M32 · Confinamiento Linux y presentación
@@ -179,7 +179,7 @@ Alcance Q, P/src/gpu.rs si cambia el contrato, A/src/{host/gpu,wiring/gpu,deskto
 
 ## M34 · Puerta para terceros
 
-- [ ] **REL01 · SECURITY.md, manual, scripts y A/tests** Enumerar plataforma, versiones, mitigaciones JIT y de canal lateral, proveedores habilitados, recursos medidos, auditoría reciente, campañas de fuzzing, canal de incidencias, actualización y reversión. `release_supported_profile` verifica evidencias y arranque del perfil exacto. `release_missing_control_rejected` retira un control requerido y exige bloqueo. Sin excepciones implícitas por pasar gate. Toda ruta expuesta debe estar verificada. Documentar decisión humana de publicación por separado.
+- [ ] **REL01 · SECURITY.md, manual, scripts y A/tests** Enumerar plataforma, versiones, mitigaciones JIT y de canal lateral, proveedores habilitados, recursos medidos, auditoría reciente, campañas de fuzzing, canal de incidencias, actualización y reversión. `release_supported_profile` verifica evidencias y arranque del perfil exacto. `release_missing_control_rejected` retira un control requerido y exige bloqueo. Sin excepciones implícitas por pasar gate. Toda ruta expuesta debe estar verificada. Documentar decisión humana de publicación por separado. Exigir ruta absoluta explícita o junto a `current_exe()` para `wasos-media-helper` (sin fallback relativo al `cwd`).
 
 ## Piezas en espera
 
