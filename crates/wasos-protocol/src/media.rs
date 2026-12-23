@@ -1517,6 +1517,13 @@ pub trait MediaControlBridge {
 /// Frontera de control `wasos_v0` (`MED05`) sin rutas, URLs ni píxeles.
 pub trait MediaAbiBridge {
     fn open(&mut self, session: SessionId, source_handle: u64) -> Result<u64, MediaError>;
+    fn open_file(
+        &mut self,
+        _session: SessionId,
+        _file: crate::fs::FileHandle,
+    ) -> Result<u64, MediaError> {
+        Err(MediaError::Unsupported)
+    }
     fn info(&self, session: SessionId, handle: u64) -> Result<MediaAbiInfo, MediaError>;
     fn set_paused(
         &mut self,

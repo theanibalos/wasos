@@ -74,6 +74,14 @@ impl crate::FsBackend for FsAdapter {
         self.inner.read_range(caller, handle, offset, len)
     }
 
+    fn open_pinned_read(
+        &self,
+        caller: wasos_protocol::SessionId,
+        handle: wasos_protocol::FileHandle,
+    ) -> Result<(std::fs::File, u64), wasos_protocol::FileError> {
+        self.inner.open_pinned_read(caller, handle)
+    }
+
     fn write(
         &mut self,
         caller: wasos_protocol::SessionId,

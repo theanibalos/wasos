@@ -757,10 +757,12 @@ fn lab_player_missing_resource() {
 
 #[cfg(all(feature = "media", feature = "audio", feature = "gpu", unix))]
 mod mp4_fixture_tests {
+    use super::{AbiEvent, AbiEventKind, wait_for_error_frame};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Mutex, OnceLock};
+    use std::time::Duration;
     use wasos_protocol::{MediaStreamState, VerifiedOrigin};
 
     static FIX_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1483,6 +1485,249 @@ mod mp4_fixture_tests {
 
         host.close_tab(tab1).unwrap();
         host.close_tab(tab2).unwrap();
+        host.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(live_children().is_empty());
+    }
+
+    #[test]
+    fn local_picked_media_playback() {
+        let _guard = CHILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = FIX_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("wasos-player-pick-play-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let _mp4 = generate_med00_mp4(&dir);
+        let helper = helper_binary();
+        let wasm = player_wasm_bytes();
+
+        let host = wasos_app::boot().unwrap();
+        host.configure_media_helper(helper, Duration::from_secs(10), 2 * 1024 * 1024)
+            .unwrap();
+        let origin = VerifiedOrigin::local("player.wasm").unwrap();
+        let tab = host.open_tab(origin.clone()).unwrap();
+        let session = host.tab_session(tab).unwrap();
+        let loaded = host
+            .load_local_wasm(session, origin, &wasm, 480, 270, None)
+            .unwrap();
+
+        // Primer frame: `player.wasm` pasa de `PHASE_INIT` a `PHASE_STANDALONE`.
+        let mut time_ms = 16u64;
+        let _ = host
+            .step_abi_app(session, loaded.instance, 16, time_ms, Vec::new())
+            .unwrap();
+
+        // Encola un MP4 local elegido por el usuario (sin --media-fixture ni Nginx).
+        host.queue_picked_file(
+            session,
+            &dir,
+            "muestra_med00.mp4",
+            wasos_protocol::FileRights::Read,
+        )
+        .unwrap();
+
+        // Pulsa 'o' para abrir el selector y lanzar la reproducción.
+        let open_ev = AbiEvent {
+            kind: AbiEventKind::KeyDown,
+            a: b'o' as u32,
+            b: 0,
+            c: 0,
+        };
+        time_ms += 16;
+        let _ = host
+            .step_abi_app(session, loaded.instance, 16, time_ms, vec![open_ev])
+            .unwrap();
+
+        assert_eq!(host.media_stats().unwrap().active_helpers, 1);
+        assert_eq!(host.media_playback_stats().active_playbacks, 1);
+
+        let mut first_img: Option<Vec<u8>> = None;
+        let mut video_changed = false;
+        let mut saw_frames = false;
+        let mut reached_eof = false;
+
+        for _ in 0..200 {
+            time_ms += 16;
+            let _ = host
+                .step_abi_app(session, loaded.instance, 16, time_ms, Vec::new())
+                .unwrap();
+            let stats = host.media_playback_stats();
+            if stats.frames_presented > 0 {
+                saw_frames = true;
+                let img = host.render_gpu_offscreen(session, 64, 36).unwrap();
+                video_changed |= first_img.get_or_insert_with(|| img.clone()) != &img;
+            }
+            host.audio_drain_all(1_920).unwrap();
+            if stats.active_playbacks == 1
+                && host.audio_stats().unwrap().total_frames_played >= 130_000
+                && saw_frames
+                && video_changed
+            {
+                reached_eof = true;
+                break;
+            }
+        }
+
+        assert!(saw_frames, "no se presentó ningún frame del MP4 elegido");
+        assert!(
+            video_changed,
+            "la imagen decodificada no cambió durante la reproducción del MP4 elegido"
+        );
+        assert!(
+            reached_eof,
+            "no se reprodujo audio suficiente (played={})",
+            host.audio_stats().unwrap().total_frames_played
+        );
+
+        host.close_tab(tab).unwrap();
+        assert_eq!(host.media_playback_stats().active_playbacks, 0);
+        assert_eq!(host.media_playback_stats().active_plane_textures, 0);
+        assert_eq!(host.media_playback_stats().active_audio_streams, 0);
+        assert_eq!(host.audio_stats().unwrap().active_streams, 0);
+        assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+        assert_eq!(host.media_stats().unwrap().active_helpers, 0);
+
+        host.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(live_children().is_empty());
+    }
+
+    #[test]
+    fn local_picked_media_denied_and_revoked() {
+        let _guard = CHILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = FIX_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("wasos-player-pick-deny-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let bad_file = dir.join("not_media.mp4");
+        fs::write(&bad_file, b"esto no es un archivo multimedia").unwrap();
+        let _good_mp4 = generate_med00_mp4(&dir);
+        let helper = helper_binary();
+        let wasm = player_wasm_bytes();
+
+        // (a) Un FileHandle de solo escritura pasado a media_open es rechazado con 0 helpers.
+        let write_only_wasm = wat::parse_str(
+            r#"(module
+                (import "wasos_v0" "input_poll" (func $input (param i32) (result i32)))
+                (import "wasos_v0" "fs_pick_open" (func $pick (param i32) (result i64)))
+                (import "wasos_v0" "media_open" (func $mopen (param i64) (result i64)))
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)
+                    (if (i32.eq (call $input (i32.const 0)) (i32.const 1))
+                        (then
+                            (local.set 0 (i32.wrap_i64 (call $pick (i32.const 1))))
+                            (if (i32.gt_s (local.get 0) (i32.const 0))
+                                (then
+                                    (if (i64.gt_s (call $mopen (i64.extend_i32_s (local.get 0))) (i64.const 0))
+                                        (then unreachable))))))))"#,
+        )
+        .unwrap();
+
+        let host = wasos_app::boot().unwrap();
+        host.configure_media_helper(helper, Duration::from_secs(10), 2 * 1024 * 1024)
+            .unwrap();
+        let origin_wo = VerifiedOrigin::local("wo.wasm").unwrap();
+        let tab_wo = host.open_tab(origin_wo.clone()).unwrap();
+        let s_wo = host.tab_session(tab_wo).unwrap();
+        let app_wo = host
+            .load_local_wasm(s_wo, origin_wo, &write_only_wasm, 64, 64, None)
+            .unwrap();
+        host.queue_picked_file(
+            s_wo,
+            &dir,
+            "not_media.mp4",
+            wasos_protocol::FileRights::Write,
+        )
+        .unwrap();
+        let _ = host
+            .step_abi_app(
+                s_wo,
+                app_wo.instance,
+                16,
+                16,
+                vec![AbiEvent {
+                    kind: AbiEventKind::KeyDown,
+                    a: b'o' as u32,
+                    b: 0,
+                    c: 0,
+                }],
+            )
+            .unwrap();
+        assert_eq!(host.media_stats().unwrap().active_helpers, 0);
+        assert_eq!(host.media_playback_stats().active_playbacks, 0);
+        host.close_tab(tab_wo).unwrap();
+
+        // (b) En player.wasm, elegir un archivo corrupto muestra pantalla de error roja
+        //     sin dejar helpers activos, y permite recuperarse eligiendo un MP4 válido.
+        let origin = VerifiedOrigin::local("player.wasm").unwrap();
+        let tab = host.open_tab(origin.clone()).unwrap();
+        let session = host.tab_session(tab).unwrap();
+        let loaded = host
+            .load_local_wasm(session, origin, &wasm, 480, 270, None)
+            .unwrap();
+
+        // Primer frame: `player.wasm` pasa de `PHASE_INIT` a `PHASE_STANDALONE`.
+        let mut t = 16u64;
+        let _ = host
+            .step_abi_app(session, loaded.instance, 16, t, Vec::new())
+            .unwrap();
+
+        host.queue_picked_file(
+            session,
+            &dir,
+            "not_media.mp4",
+            wasos_protocol::FileRights::Read,
+        )
+        .unwrap();
+        t += 16;
+        let _ = host
+            .step_abi_app(
+                session,
+                loaded.instance,
+                16,
+                t,
+                vec![AbiEvent {
+                    kind: AbiEventKind::KeyDown,
+                    a: b'o' as u32,
+                    b: 0,
+                    c: 0,
+                }],
+            )
+            .unwrap();
+        let _ = wait_for_error_frame(&host, session, loaded.instance, &mut t);
+        assert_eq!(host.media_stats().unwrap().active_helpers, 0);
+
+        // Recuperación: pulsar 'o' con un MP4 válido encolado.
+        host.queue_picked_file(
+            session,
+            &dir,
+            "muestra_med00.mp4",
+            wasos_protocol::FileRights::Read,
+        )
+        .unwrap();
+        t += 16;
+        let _ = host
+            .step_abi_app(
+                session,
+                loaded.instance,
+                16,
+                t,
+                vec![AbiEvent {
+                    kind: AbiEventKind::KeyDown,
+                    a: b'o' as u32,
+                    b: 0,
+                    c: 0,
+                }],
+            )
+            .unwrap();
+        assert_eq!(host.media_stats().unwrap().active_helpers, 1);
+
+        host.close_tab(tab).unwrap();
+        assert_eq!(host.media_stats().unwrap().active_helpers, 0);
+        assert_eq!(host.media_playback_stats().active_playbacks, 0);
         host.shutdown();
         let _ = fs::remove_dir_all(&dir);
         assert!(live_children().is_empty());

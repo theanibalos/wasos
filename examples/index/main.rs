@@ -160,7 +160,7 @@ const CARDS: [AppCard; 14] = [
     },
     AppCard {
         title: "Player Media",
-        desc: "Audio y video raw (requiere manifiesto)",
+        desc: "Abre MP4, WebM, M4A y MP3 locales",
         target: "/player.wasm",
         tag: "MEDIA",
         kind: CardKind::SameOrigin,

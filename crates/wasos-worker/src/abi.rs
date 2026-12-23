@@ -2136,8 +2136,23 @@ impl AbiInstance {
                         return MEDIA_ABI_ERR_BAD_HANDLE as i64;
                     }
                     let session = caller.data().session;
-                    // SAFETY: `HostBridgeScope` mantiene válido `media_bridge` durante la llamada al host.
-                    match unsafe { (&mut *bridge_ptr).open(session, source_handle) } {
+                    let picked_file = caller
+                        .data()
+                        .owned_file_handles
+                        .iter()
+                        .find(|(tok, _, _)| *tok == source_handle_raw)
+                        .map(|(_, fh, rights)| (*fh, *rights));
+                    let open_result = if let Some((file_handle, rights)) = picked_file {
+                        if !rights.can_read() {
+                            return MEDIA_ABI_ERR_BAD_HANDLE as i64;
+                        }
+                        // SAFETY: `HostBridgeScope` mantiene válido `media_bridge` durante la llamada al host.
+                        unsafe { (&mut *bridge_ptr).open_file(session, file_handle) }
+                    } else {
+                        // SAFETY: `HostBridgeScope` mantiene válido `media_bridge` durante la llamada al host.
+                        unsafe { (&mut *bridge_ptr).open(session, source_handle) }
+                    };
+                    match open_result {
                         Ok(handle) => {
                             let Ok(h_i64) = i64::try_from(handle) else {
                                 let _ = unsafe { (&mut *bridge_ptr).close(session, handle) };

@@ -55,7 +55,7 @@
 - `input.rs` (294 líneas): `GamepadEvent`, `ImeEvent`, `KeyAction`, `PointerAction`, `InputEvent`, `FocusTarget`, `InputError`, `InputLimits` (+2)
 - `kernel.rs` (86 líneas): `FrameError`, `Frame`, `SessionId`, `Scope`, `Token`, `SendError`, `RequestId`, `Provider` (+1)
 - `manifest.rs` (171 líneas): `ManifestError`, `ManifestResource`, `ResourceManifest`
-- `media.rs` (1546 líneas): `MediaDecoderId`, `MediaTrackId`, `MediaFrameLeaseId`, `MediaGeneration`, `MediaContainerFormat`, `MediaTrackKind`, `MediaCodec`, `MediaPixelFormat` (+27)
+- `media.rs` (1553 líneas): `MediaDecoderId`, `MediaTrackId`, `MediaFrameLeaseId`, `MediaGeneration`, `MediaContainerFormat`, `MediaTrackKind`, `MediaCodec`, `MediaPixelFormat` (+27)
 - `nav.rs` (149 líneas): `NavMode`, `NavGeneration`, `NavError`, `AppRoute`, `HistoryEntry`, `NavLimits`
 - `net.rs` (828 líneas): `NetError`, `NetUrl`, `NetMethod`, `RequestKind`, `NetRequest`, `NetResponse`, `NetLimits`, `DnsResolver` (+14)
 - `shell.rs` (255 líneas): `TabId`, `ShellError`, `BackgroundTabPolicy`, `BackgroundTabScheduler`, `Rect`, `VerifiedOrigin`
@@ -67,7 +67,7 @@
 ## Ensamblaje y fachada `Host` (`crates/wasos-app/src/`)
 
 - `crates/wasos-app/src/lib.rs` (22 líneas): fachada pública y re-exportaciones.
-- `crates/wasos-app/src/wiring/`: `abi.rs` (227), `audio.rs` (135), `blocks.rs` (291), `cache.rs` (128), `data.rs` (123), `display.rs` (25), `fs.rs` (113), `gpu.rs` (284), `https.rs` (83), `input.rs` (143), `media.rs` (239), `mod.rs` (216), `nav.rs` (97), `net.rs` (219), `shell.rs` (79), `storage.rs` (95), `surface.rs` (133), `worker.rs` (39)
+- `crates/wasos-app/src/wiring/`: `abi.rs` (227), `audio.rs` (135), `blocks.rs` (291), `cache.rs` (128), `data.rs` (123), `display.rs` (25), `fs.rs` (121), `gpu.rs` (284), `https.rs` (83), `input.rs` (143), `media.rs` (239), `mod.rs` (216), `nav.rs` (97), `net.rs` (219), `shell.rs` (79), `storage.rs` (95), `surface.rs` (133), `worker.rs` (39)
 - `crates/wasos-app/src/desktop.rs` (1397 líneas)
 - `crates/wasos-app/src/serve.rs` (33 líneas)
 - `crates/wasos-app/src/main.rs` (105 líneas)
@@ -79,11 +79,11 @@
   - `cache.rs` (198 líneas): trait `CacheBackend`; pub fn `cache_stats`, `cache_begin_stage`, `cache_write_stage`, `cache_commit_stage`, `cache_put_verified`, `cache_put_verified_evicting` (+5)
   - `data.rs` (172 líneas): trait `DataBackend`; pub fn `data_plane_stats`, `session_buffer_bytes`, `allocate_buffer`, `write_buffer`, `read_buffer`, `seal_buffer` (+5)
   - `display.rs` (46 líneas): trait `DisplayBackend`; pub fn `display_stats`, `remove_display`
-  - `fs.rs` (788 líneas): trait `FsBackend`; pub fn `fs_stats`, `grant_file`, `read_file`, `read_file_range`, `write_file`, `export_file` (+10)
+  - `fs.rs` (819 líneas): trait `FsBackend`; pub fn `fs_stats`, `grant_file`, `read_file`, `read_file_range`, `write_file`, `export_file` (+10)
   - `gpu.rs` (156 líneas): trait `GpuBackend`; pub fn `has_gpu_backend`, `gpu_stats`, `attach_gpu_window`, `detach_gpu_window`, `render_gpu_offscreen`, `present_gpu_3d` (+2)
   - `https.rs` (113 líneas): trait `HttpsBackend`; pub fn `https_stats`, `add_https_trusted_ca`, `add_https_system_roots`, `https_download`, `remove_https`
   - `input.rs` (244 líneas): trait `InputBackend`; pub fn `input_stats`, `input_queued_for`, `focus_session`, `clear_input_focus`, `enter_host_dialog`, `leave_host_dialog` (+16)
-  - `media.rs` (2137 líneas): trait `MediaBackend`; pub fn `has_media_backend`, `media_stats`, `configure_media_helper`, `media_open_helper_session`, `media_exchange_range`, `media_probe_mp4_tracks` (+25)
+  - `media.rs` (2500 líneas): trait `MediaBackend`; pub fn `has_media_backend`, `media_stats`, `configure_media_helper`, `media_open_helper_session`, `media_exchange_range`, `media_probe_mp4_tracks` (+25)
   - `mod.rs` (367 líneas): pub fn `provider_ids`, `active_sessions`, `open_session`, `shutdown`, `id`, `take_result`
   - `nav.rs` (223 líneas): trait `NavBackend`; pub fn `bind_manifest`, `nav_stats`, `host_navigate`, `app_route`, `nav_reload`, `nav_back` (+5)
   - `net.rs` (473 líneas): trait `NetBackend`; pub fn `net_stats`, `net_grant_count`, `allow_net_destination`, `revoke_net_destination`, `net_fetch`, `fetch_stats` (+15)

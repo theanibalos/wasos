@@ -249,6 +249,26 @@ impl FileService {
         read_at_bounded(file, offset, len)
     }
 
+    pub fn open_pinned_read(
+        &self,
+        caller: SessionId,
+        handle: FileHandle,
+    ) -> Result<(File, u64), FileError> {
+        let slot = self.slot_for_owner(caller, handle)?;
+        if !slot.rights.can_read() {
+            return Err(FileError::PermissionDenied);
+        }
+        revalidate_slot(slot)?;
+        let file = slot
+            .pinned_read
+            .as_ref()
+            .ok_or(FileError::IoError)?
+            .try_clone()
+            .map_err(map_io_err)?;
+        let len = file.metadata().map_err(map_io_err)?.len();
+        Ok((file, len))
+    }
+
     pub fn write(
         &mut self,
         caller: SessionId,

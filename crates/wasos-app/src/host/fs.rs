@@ -365,6 +365,11 @@ pub(crate) trait FsBackend {
         offset: u64,
         len: usize,
     ) -> Result<Vec<u8>, FileError>;
+    fn open_pinned_read(
+        &self,
+        caller: SessionId,
+        handle: FileHandle,
+    ) -> Result<(std::fs::File, u64), FileError>;
     fn write(
         &mut self,
         caller: SessionId,
@@ -438,6 +443,32 @@ impl Host {
         let fs = self.fs.borrow();
         let (_, backend) = fs.as_ref().ok_or(FileError::Unavailable)?;
         backend.read_range(caller, handle, offset, len)
+    }
+
+    pub(super) fn open_fs_pinned_read_for_nav(
+        &self,
+        session: SessionId,
+        nav_gen: NavGeneration,
+        handle: FileHandle,
+    ) -> Result<(std::fs::File, u64), FileError> {
+        {
+            let picker = self.fs_picker.borrow();
+            let Some(entries) = picker.guest_grants.get(&session.0) else {
+                return Err(FileError::Revoked);
+            };
+            let Some(&(stored_gen, _)) = entries.iter().find(|(_, h)| *h == handle) else {
+                return Err(FileError::Revoked);
+            };
+            if let Some(expected_gen) = stored_gen
+                && nav_gen.0 != 0
+                && expected_gen != nav_gen
+            {
+                return Err(FileError::Revoked);
+            }
+        }
+        let fs = self.fs.borrow();
+        let (_, backend) = fs.as_ref().ok_or(FileError::Unavailable)?;
+        backend.open_pinned_read(session, handle)
     }
 
     pub fn write_file(
