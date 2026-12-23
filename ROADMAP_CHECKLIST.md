@@ -201,6 +201,8 @@ Usar los resultados de C06 y MED06 antes de elegir presupuestos. No reservar 1 G
 
 WebM (VP9 + Opus) y MP3 ya se añadieron de forma inicial al contrato (`wasos-protocol/src/media.rs`) y al auxiliar `wasos-media-helper` (pendiente ampliar pruebas de sincronización/corrupción/límites y su aislamiento en `BR08` / `FZ01`). Cada nueva combinación debe demostrar apertura, sincronización, rechazo de datos corruptos, límites y mantenimiento de dependencias.
 
+Pendiente como capacidad de plataforma: exponer handles GPU opacos de los planos de vídeo en `wasos_v0` (sin exponer píxeles a memoria Wasm) para que cualquier app pueda componer el vídeo dentro de su propio `gpu_submit` en lugar de depender del quad de vista previa del host.
+
 ### Experimentos independientes
 
 | Prioridad al revisar | Demostración | Motivo para detener o revisar |

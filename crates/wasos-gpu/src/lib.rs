@@ -232,6 +232,7 @@ impl GpuService {
         win_h: u32,
         chrome_h: u32,
         chrome_rgba: &[u8],
+        overlay: Option<(u32, u32, &[u8], (u32, u32, u32, u32))>,
     ) -> Result<(), GpuError> {
         let Some(state) = self.state.as_ref() else {
             return Err(GpuError::DeviceUnavailable);
@@ -244,7 +245,7 @@ impl GpuService {
             .get(&session.0)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        presenter.present_3d(state, cmds, win_w, win_h, chrome_h, chrome_rgba)
+        presenter.present_3d(state, cmds, win_w, win_h, chrome_h, chrome_rgba, overlay)
     }
 
     #[allow(clippy::too_many_arguments)]

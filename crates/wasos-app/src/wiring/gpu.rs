@@ -141,9 +141,10 @@ impl crate::GpuBackend for GpuAdapter {
         win_h: u32,
         chrome_h: u32,
         chrome_rgba: &[u8],
+        overlay: Option<(u32, u32, &[u8], (u32, u32, u32, u32))>,
     ) -> Result<(), wasos_protocol::GpuError> {
         self.inner
-            .present_window_3d(session, win_w, win_h, chrome_h, chrome_rgba)
+            .present_window_3d(session, win_w, win_h, chrome_h, chrome_rgba, overlay)
     }
 
     fn present_window_2d(

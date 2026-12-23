@@ -27,6 +27,7 @@ pub(crate) trait GpuBackend: GpuBridge {
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, GpuError>;
+    #[allow(clippy::too_many_arguments)]
     fn present_window_3d(
         &mut self,
         session: SessionId,
@@ -34,6 +35,7 @@ pub(crate) trait GpuBackend: GpuBridge {
         win_h: u32,
         chrome_h: u32,
         chrome_rgba: &[u8],
+        overlay: Option<(u32, u32, &[u8], (u32, u32, u32, u32))>,
     ) -> Result<(), GpuError>;
     #[allow(clippy::too_many_arguments)]
     fn present_window_2d(
@@ -106,6 +108,7 @@ impl Host {
         backend.render_offscreen(session, width, height)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn present_gpu_3d(
         &self,
         session: SessionId,
@@ -113,10 +116,11 @@ impl Host {
         win_h: u32,
         chrome_h: u32,
         chrome_rgba: &[u8],
+        overlay: Option<(u32, u32, &[u8], (u32, u32, u32, u32))>,
     ) -> Result<(), GpuError> {
         let mut gpu = self.gpu.borrow_mut();
         let (_, backend) = gpu.as_mut().ok_or(GpuError::Unavailable)?;
-        backend.present_window_3d(session, win_w, win_h, chrome_h, chrome_rgba)
+        backend.present_window_3d(session, win_w, win_h, chrome_h, chrome_rgba, overlay)
     }
 
     #[allow(clippy::too_many_arguments)]

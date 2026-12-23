@@ -182,6 +182,7 @@ struct MediaPlaybackSlot {
     volume_pct: u8,
     width: u32,
     height: u32,
+    duration_ms: Option<u64>,
     audio_format: Option<AudioFormat>,
     audio_stream: Option<AudioStreamId>,
     plane_handles: Option<[GpuHandle; 3]>,
@@ -342,6 +343,7 @@ impl MediaAbiBridge for HostMediaAbiBridge<'_> {
                 volume_pct: 100,
                 width: 0,
                 height: 0,
+                duration_ms: None,
                 audio_format: None,
                 audio_stream: None,
                 plane_handles: None,
@@ -395,7 +397,7 @@ impl MediaAbiBridge for HostMediaAbiBridge<'_> {
             sample_rate_hz,
             channels,
             position_ms: slot.clock_ms,
-            duration_ms: None,
+            duration_ms: slot.duration_ms,
             generation: slot.generation,
         })
     }
@@ -994,6 +996,7 @@ impl Host {
                 volume_pct: 100,
                 width,
                 height,
+                duration_ms: None,
                 audio_format,
                 audio_stream,
                 plane_handles,
@@ -1710,6 +1713,7 @@ impl Host {
         {
             let mut pb = self.media_playback.borrow_mut();
             if let Some(slot) = pb.slots.get_mut(&pb_id) {
+                slot.duration_ms = probe.duration_ms;
                 slot.preview_handles = preview_handles;
                 slot.fixture = Some(MediaFixturePump {
                     helper_handle,
@@ -2214,6 +2218,7 @@ impl Host {
 
         slot.width = width;
         slot.height = height;
+        slot.duration_ms = probe.duration_ms;
         slot.audio_format = audio_fmt;
         slot.audio_stream = audio_stream;
         slot.plane_handles = plane_handles;

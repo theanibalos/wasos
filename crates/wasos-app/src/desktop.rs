@@ -1009,6 +1009,7 @@ pub(super) fn run_desktop_window(
         }
 
         let mut submitted = false;
+        let mut presented_2d = false;
         // Decisión nueva en cada vuelta, sin heredarla tras cambiar instancia o pestaña.
         let mut on_demand = tabs[active_idx].instance.is_none();
         let active_tab_id = tabs[active_idx].tab;
@@ -1024,6 +1025,7 @@ pub(super) fn run_desktop_window(
                         let _ = window.set_clipboard_text(&dirty_text);
                     }
                     submitted = report.gpu_submitted;
+                    presented_2d = report.presented.is_some();
                     on_demand = report.on_demand && !submitted;
                     let audio_frames = ((48_000u64 * dt as u64) / 1_000).clamp(1, 4_800) as usize;
                     let _ = host.audio_drain_all(audio_frames);
@@ -1152,9 +1154,33 @@ pub(super) fn run_desktop_window(
         if let Some(ref pixels) = chrome
             && (submitted || media_gpu)
         {
-            let (cw, ch) = window.content_size();
-            window.set_content_size(cw, ch);
-            if let Err(err) = host.present_gpu_3d(active.session, w, h, chrome_h, pixels) {
+            let overlay_buf = if presented_2d && active.instance.is_some() {
+                host.surface_framebuffer(active.session, active.surface)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            let overlay = if let Some(ref bytes) = overlay_buf {
+                let (ow, oh) = host
+                    .surface_dimensions(active.session, active.surface)
+                    .unwrap_or((cfg.width, cfg.height));
+                window.set_content_size(ow, oh);
+                let layout = DisplayConfig {
+                    width: ow,
+                    height: oh,
+                    chrome_height: chrome_h,
+                    scale: 1,
+                };
+                let dst = wasos_display::content_viewport(layout, w, h)
+                    .map_or((0, chrome_h, w, h - chrome_h), |v| (v.x, v.y, v.w, v.h));
+                Some((ow, oh, bytes.as_slice(), dst))
+            } else {
+                let (cw, ch) = window.content_size();
+                window.set_content_size(cw, ch);
+                None
+            };
+            if let Err(err) = host.present_gpu_3d(active.session, w, h, chrome_h, pixels, overlay) {
                 eprintln!("error presentando escena 3D: {err:?}");
                 return std::process::ExitCode::FAILURE;
             }

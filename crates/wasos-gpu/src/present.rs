@@ -63,10 +63,12 @@ pub(crate) struct WindowPresenter {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     blit_pipeline: wgpu::RenderPipeline,
+    overlay_pipeline: wgpu::RenderPipeline,
     blit_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     chrome_rect_buf: wgpu::Buffer,
     content_rect_buf: wgpu::Buffer,
+    sw2d_rect_buf: wgpu::Buffer,
     chrome_layer: Option<TextureLayer>,
     sw2d_layer: Option<TextureLayer>,
     scene_targets: Option<SceneTargets>,
@@ -241,6 +243,35 @@ impl WindowPresenter {
             cache: None,
         });
 
+        let overlay_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("wasos-overlay-pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let chrome_rect_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("wasos-chrome-rect"),
             size: 16,
@@ -253,15 +284,23 @@ impl WindowPresenter {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let sw2d_rect_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wasos-sw2d-rect"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         Ok(Self {
             surface,
             config,
             blit_pipeline,
+            overlay_pipeline,
             blit_bgl,
             sampler,
             chrome_rect_buf,
             content_rect_buf,
+            sw2d_rect_buf,
             chrome_layer: None,
             sw2d_layer: None,
             scene_targets: None,
@@ -405,7 +444,7 @@ impl WindowPresenter {
             .is_none_or(|l| l.width != w || l.height != h);
         if recreate {
             self.sw2d_layer =
-                Some(self.create_rgba_layer(device, w, h, &self.content_rect_buf, "sw2d-layer"));
+                Some(self.create_rgba_layer(device, w, h, &self.sw2d_rect_buf, "sw2d-layer"));
         }
         if let Some(layer) = &self.sw2d_layer {
             queue.write_texture(
@@ -507,6 +546,7 @@ impl WindowPresenter {
         win_h: u32,
         chrome_h: u32,
         chrome_rgba: &[u8],
+        overlay: Option<(u32, u32, &[u8], (u32, u32, u32, u32))>,
     ) -> Result<(), GpuError> {
         let win_w = win_w.max(1);
         let win_h = win_h.max(2);
@@ -517,6 +557,15 @@ impl WindowPresenter {
             .ok_or(GpuError::InvalidArgument)?;
         if chrome_rgba.len() != expected_chrome {
             return Err(GpuError::InvalidArgument);
+        }
+        if let Some((ow, oh, orgba, _)) = overlay {
+            let expected_overlay = (ow as usize)
+                .checked_mul(oh as usize)
+                .and_then(|p| p.checked_mul(4))
+                .ok_or(GpuError::InvalidArgument)?;
+            if ow == 0 || oh == 0 || orgba.len() != expected_overlay {
+                return Err(GpuError::InvalidArgument);
+            }
         }
 
         self.ensure_swapchain_size(&state.device, win_w, win_h);
@@ -550,6 +599,22 @@ impl WindowPresenter {
         state
             .queue
             .write_buffer(&self.content_rect_buf, 0, &f32_slice_to_bytes(&content_ndc));
+
+        if let Some((ow, oh, orgba, (dx, dy, dw, dh))) = overlay {
+            self.upload_sw2d(&state.device, &state.queue, ow, oh, orgba);
+            let clamped_y = dy.max(chrome_h);
+            let overlay_ndc = to_ndc_rect(
+                dx as f32,
+                clamped_y as f32,
+                dw.max(1) as f32,
+                dh.max(1) as f32,
+                win_w as f32,
+                win_h as f32,
+            );
+            state
+                .queue
+                .write_buffer(&self.sw2d_rect_buf, 0, &f32_slice_to_bytes(&overlay_ndc));
+        }
 
         let mut encoder = state
             .device
@@ -596,6 +661,14 @@ impl WindowPresenter {
             if let Some(scene) = &self.scene_targets {
                 pass.set_bind_group(0, &scene.bind_group, &[]);
                 pass.draw(0..6, 0..1);
+            }
+            if overlay.is_some()
+                && let Some(sw2d) = &self.sw2d_layer
+            {
+                pass.set_pipeline(&self.overlay_pipeline);
+                pass.set_bind_group(0, &sw2d.bind_group, &[]);
+                pass.draw(0..6, 0..1);
+                pass.set_pipeline(&self.blit_pipeline);
             }
             if let Some(chrome) = &self.chrome_layer {
                 pass.set_bind_group(0, &chrome.bind_group, &[]);
@@ -671,7 +744,7 @@ impl WindowPresenter {
             .write_buffer(&self.chrome_rect_buf, 0, &f32_slice_to_bytes(&chrome_ndc));
         state
             .queue
-            .write_buffer(&self.content_rect_buf, 0, &f32_slice_to_bytes(&content_ndc));
+            .write_buffer(&self.sw2d_rect_buf, 0, &f32_slice_to_bytes(&content_ndc));
 
         let mut encoder = state
             .device
