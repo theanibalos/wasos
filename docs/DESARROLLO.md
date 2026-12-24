@@ -85,4 +85,5 @@ Contrato mínimo `wasos_v0` (ver [AI_CONTEXT.md](../AI_CONTEXT.md)):
 
 - Traduce `input_poll`, `time_now_ms`, `gpu_*` (incluyendo *alpha blending*, `SetScissorRect` y `LineList` de `GPU04`) y el selector no bloqueante `fs_pick_open`/`fs_pick_poll`/`fs_read`/`fs_close`.
 - `examples/egui_demo/main.rs` lo demuestra renderizando un panel inmediato interactivo sobre un viewport 3D con aristas wireframe en la misma pestaña (`www/egui_demo.wasm`).
+- Pulsa **FPS** debajo del botón azul de la demo para iniciar o detener la medición. Cada medio segundo se actualizan los fotogramas por segundo, el intervalo medio (**MS**) y el más largo (**MAX**) en milisegundos. La demo mide el tiempo entre llamadas a `wasos_frame`. Un valor superior a 999 aparece como `>999`.
 - **Retirada limpia**: eliminar `examples/egui_demo/` y `www/egui_demo.wasm` no afecta a `wasos-protocol`, `wasos-kernel`, `wasos-gpu`, `wasos-worker` ni `wasos-app`.

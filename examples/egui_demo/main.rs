@@ -1,8 +1,11 @@
-#![no_std]
+#![cfg_attr(not(test), no_std)]
 
 mod egui_wasos;
+mod meter;
+use meter::Meter;
 
 use core::cell::UnsafeCell;
+#[cfg(not(test))]
 use core::panic::PanicInfo;
 use egui_wasos::abi;
 use egui_wasos::fs::FilePicker;
@@ -13,6 +16,7 @@ use egui_wasos::gpu::{
 use egui_wasos::input::RawInput;
 use egui_wasos::ui::EguiWasos;
 
+#[cfg(not(test))]
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
     loop {}
@@ -82,6 +86,7 @@ static SOLID_VERTS: Cell<[f32; 36 * 9]> = Cell(UnsafeCell::new([0.0; 36 * 9]));
 static LINE_VERTS: Cell<[f32; 24 * 6]> = Cell(UnsafeCell::new([0.0; 24 * 6]));
 
 struct AppState {
+    meter: Meter,
     input: RawInput,
     ui: EguiWasos,
     picker: FilePicker,
@@ -98,6 +103,7 @@ struct AppState {
 }
 
 static STATE: Cell<AppState> = Cell(UnsafeCell::new(AppState {
+    meter: Meter::new(),
     input: RawInput::new(320, 240),
     ui: EguiWasos::new(),
     picker: FilePicker::new(),
@@ -113,13 +119,14 @@ static STATE: Cell<AppState> = Cell(UnsafeCell::new(AppState {
     enc: CmdEncoder::new(),
 }));
 
-#[unsafe(no_mangle)]
+#[cfg_attr(not(test), unsafe(no_mangle))]
 pub extern "C" fn wasos_init(width: i32, height: i32) {
     let st = unsafe { &mut *STATE.0.get() };
     let w = if width > 0 { width as u32 } else { 320 };
     let h = if height > 0 { height as u32 } else { 240 };
     st.input = RawInput::new(w, h);
     st.ui.init(w, h);
+    st.meter = Meter::new();
 
     let solid = unsafe { &mut *SOLID_VERTS.0.get() };
     build_cube_solid(solid);
@@ -163,7 +170,7 @@ pub extern "C" fn wasos_init(width: i32, height: i32) {
     }
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(not(test), unsafe(no_mangle))]
 pub extern "C" fn wasos_frame(dt_ms: i32) {
     let st = unsafe { &mut *STATE.0.get() };
     st.input.poll();
@@ -172,6 +179,10 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
     let dt = (dt_ms.clamp(0, 100) as f32) * 0.001;
     st.angle += dt * (0.3 + st.spin_speed * 2.0);
 
+    if st.angle > core::f32::consts::PI {
+        st.angle -= core::f32::consts::TAU;
+    }
+
     // Panel UI inmediato superpuesto a la izquierda.
     st.ui.begin_frame(&st.input);
     let panel_bg = if st.highlight_mode {
@@ -179,7 +190,7 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
     } else {
         [0.06, 0.09, 0.14]
     };
-    st.ui.panel(8, 8, 120, 168, panel_bg, 0.86);
+    st.ui.panel(8, 8, 120, 224, panel_bg, 0.86);
     if st.ui.button(16, 20, 104, 32, st.show_wireframe, [0.12, 0.72, 0.42]) {
         st.show_wireframe = !st.show_wireframe;
     }
@@ -190,6 +201,8 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
     if st.ui.button(16, 128, 104, 32, st.picker.is_pending(), [0.24, 0.48, 0.86]) {
         let _ = st.picker.request_open_read();
     }
+
+    st.meter.panel(&mut st.ui, st.input.time_ms);
 
     // Matrices MVP / Model del viewport 3D (ligeramente desplazado a la derecha del panel).
     let aspect = st.input.width as f32 / (st.input.height.max(1) as f32);
@@ -327,24 +340,17 @@ fn build_cube_wireframe(buf: &mut [f32; 24 * 6], scale: f32, col: [f32; 3]) {
     }
 }
 
+// El giro llega acotado a [-π, π]. Reflejar antes de aproximar evita el salto en ±π.
 fn sin_cos(mut x: f32) -> (f32, f32) {
-    const PI: f32 = 3.14159265;
-    const TWO_PI: f32 = 6.28318530;
-    while x > PI {
-        x -= TWO_PI;
+    use core::f32::consts::{FRAC_PI_2, PI};
+    let reflected = x.abs() > FRAC_PI_2;
+    if reflected {
+        x = PI.copysign(x) - x;
     }
-    while x < -PI {
-        x += TWO_PI;
-    }
-    let x2 = x * x;
-    let x3 = x2 * x;
-    let x4 = x2 * x2;
-    let x5 = x4 * x;
-    let x6 = x4 * x2;
-    let x7 = x6 * x;
-    let s = x - x3 / 6.0 + x5 / 120.0 - x7 / 5040.0;
-    let c = 1.0 - x2 / 2.0 + x4 / 24.0 - x6 / 720.0;
-    (s, c)
+    let z = x * x;
+    let s = x * (1.0 - z / 6.0 * (1.0 - z / 20.0 * (1.0 - z / 42.0 * (1.0 - z / 72.0 * (1.0 - z / 110.0)))));
+    let c = 1.0 - z / 2.0 * (1.0 - z / 12.0 * (1.0 - z / 30.0 * (1.0 - z / 56.0 * (1.0 - z / 90.0))));
+    (s, if reflected { -c } else { c })
 }
 
 fn tan_half(x: f32) -> f32 {
@@ -410,4 +416,47 @@ fn mat4_perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {
         (far * near) * nf,
         0.0,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_frame_meter() {
+        let mut meter = Meter::new();
+        meter.toggle(100);
+        for i in 1..=25 {
+            meter.sample(100 + i * 20);
+        }
+        assert_eq!(meter.values, Some([50, 20, 20]));
+        meter.sample(1100);
+        assert_eq!(meter.values, Some([2, 500, 500]));
+    }
+
+    #[test]
+    fn demo_frame_meter_isolation() {
+        let mut meter = Meter::new();
+        meter.sample(500);
+        assert_eq!(meter.values, None);
+        meter.toggle(500);
+        meter.sample(400);
+        meter.sample(900);
+        assert_eq!(meter.values, Some([2, 500, 500]));
+        meter.toggle(901);
+        meter.sample(2000);
+        assert_eq!(meter.values, None);
+        meter.toggle(3000);
+        meter.sample(3016);
+        assert_eq!(meter.values, None);
+    }
+
+    #[test]
+    fn demo_rotation_continuity() {
+        for i in -10000..=10000 {
+            let x = i as f32 * core::f32::consts::PI / 10000.0;
+            let (s, c) = sin_cos(x);
+            assert!((s - x.sin()).abs() < 0.00001 && (c - x.cos()).abs() < 0.00001);
+        }
+    }
 }

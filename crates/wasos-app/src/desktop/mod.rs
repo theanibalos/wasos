@@ -181,6 +181,7 @@ pub(super) fn run_desktop_window(
     path: Option<&std::path::Path>,
     fixture_path: Option<&std::path::Path>,
     storage_dir: Option<&std::path::Path>,
+    profile: crate::DesktopProfile,
 ) -> std::process::ExitCode {
     use std::collections::BTreeMap;
     use wasos_protocol::{
@@ -190,13 +191,36 @@ pub(super) fn run_desktop_window(
 
     // La superficie de Vulkan pertenece al host y debe caer antes que la ventana SDL.
     let mut window;
-    let host = match crate::boot_desktop() {
-        Ok(h) => h,
-        Err(err) => {
-            eprintln!("error arrancando host: {err:?}");
-            return std::process::ExitCode::FAILURE;
+    use crate::DesktopProfile;
+    let host = match profile {
+        DesktopProfile::Laboratory => match crate::boot_desktop() {
+            Ok(host) => host,
+            Err(err) => {
+                eprintln!("error arrancando host: {err:?}");
+                return std::process::ExitCode::FAILURE;
+            }
+        },
+        DesktopProfile::ThirdParty | DesktopProfile::CheckThirdParty => {
+            if fixture_path.is_some() {
+                eprintln!("perfil de terceros: fixture prohibido");
+                return std::process::ExitCode::from(2);
+            }
+            match crate::boot_third_party() {
+                Ok(host) => host,
+                Err(err) => {
+                    eprintln!("perfil de terceros: {err}");
+                    return std::process::ExitCode::from(2);
+                }
+            }
         }
     };
+    if profile == DesktopProfile::CheckThirdParty {
+        let mut ids = host.provider_ids();
+        ids.sort_unstable();
+        println!("{ids:?}");
+        host.shutdown();
+        return std::process::ExitCode::SUCCESS;
+    }
 
     let _ = host.add_https_system_roots();
     let _ = host.enable_audio_system_output();

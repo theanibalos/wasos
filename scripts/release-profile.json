@@ -75,7 +75,9 @@
     ]
   },
   "providers": {
+    "desktop_ids": [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20, 21],
     "enabled": [
+      "wasos-data (6)",
       "wasos-abi-process (20)",
       "wasos-display (SDL3 CPU composition)",
       "wasos-net / wasos-https (rustls + aws-lc-rs)",

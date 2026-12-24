@@ -549,7 +549,7 @@ impl WindowPresenter {
         chrome_rgba: &[u8],
         scene_dst: Option<(u32, u32, u32, u32)>,
         overlay: Option<(u32, u32, &[u8], (u32, u32, u32, u32))>,
-    ) -> Result<(), GpuError> {
+    ) -> Result<bool, GpuError> {
         let win_w = win_w.max(1);
         let win_h = win_h.max(2);
         let chrome_h = chrome_h.clamp(1, win_h - 1);
@@ -576,7 +576,7 @@ impl WindowPresenter {
 
         self.ensure_swapchain_size(&state.device, win_w, win_h);
         let Some(frame) = self.acquire_frame(&state.device)? else {
-            return Ok(());
+            return Ok(false);
         };
 
         let content_h = (win_h - chrome_h).max(1);
@@ -686,7 +686,7 @@ impl WindowPresenter {
 
         state.queue.submit([encoder.finish()]);
         state.queue.present(frame);
-        Ok(())
+        Ok(true)
     }
 
     #[allow(clippy::too_many_arguments)]

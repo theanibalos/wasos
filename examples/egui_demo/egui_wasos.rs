@@ -376,7 +376,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
 "#;
 
     // Hasta 128 quads * 6 vértices * 6 floats (Pos3Color3 donde pos.z almacena alpha).
-    const MAX_UI_VERTS: usize = 128 * 6;
+    // Hasta 20 glifos de nueve rectángulos y los controles del panel.
+    const MAX_UI_VERTS: usize = 192 * 6;
     const MAX_UI_FLOATS: usize = MAX_UI_VERTS * 6;
 
     pub struct EguiWasos {
@@ -386,6 +387,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         ubuf: i32,
         verts: [f32; MAX_UI_FLOATS],
         vert_count: usize,
+        verts_dirty: bool,
+        uploaded_count: usize,
+        uploaded_size: Option<(u32, u32)>,
         screen_w: u32,
         screen_h: u32,
         scissor_x: u32,
@@ -407,6 +411,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
                 ubuf: 0,
                 verts: [0.0; MAX_UI_FLOATS],
                 vert_count: 0,
+                verts_dirty: true,
+                uploaded_count: 0,
+                uploaded_size: None,
                 screen_w: 1,
                 screen_h: 1,
                 scissor_x: 0,
@@ -423,6 +430,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         pub fn init(&mut self, width: u32, height: u32) {
             self.screen_w = if width == 0 { 1 } else { width };
             self.screen_h = if height == 0 { 1 } else { height };
+            self.verts_dirty = true;
+            self.uploaded_size = None;
             let src = WGSL_UI_2D.as_bytes();
             self.shader = unsafe { abi::gpu_create_shader(src.as_ptr() as i32, src.len() as i32) };
             self.pipeline = unsafe {
@@ -451,12 +460,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
                 return;
             }
             let base = self.vert_count * 6;
-            self.verts[base] = x;
-            self.verts[base + 1] = y;
-            self.verts[base + 2] = alpha;
-            self.verts[base + 3] = col[0];
-            self.verts[base + 4] = col[1];
-            self.verts[base + 5] = col[2];
+            let vertex = [x, y, alpha, col[0], col[1], col[2]];
+            let previous = &mut self.verts[base..base + 6];
+            if previous != vertex {
+                self.verts_dirty = true;
+                previous.copy_from_slice(&vertex);
+            }
             self.vert_count += 1;
         }
 
@@ -572,20 +581,28 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
             changed
         }
 
-        pub fn encode_overlay<const N: usize>(&self, enc: &mut CmdEncoder<N>) {
+        pub fn encode_overlay<const N: usize>(&mut self, enc: &mut CmdEncoder<N>) {
             if self.vert_count == 0 || self.pipeline <= 0 || self.vbuf <= 0 || self.ubuf <= 0 {
                 return;
             }
-            let uniform: [f32; 4] = [self.screen_w as f32, self.screen_h as f32, 0.0, 0.0];
-            let vbytes = self.vert_count * 6 * 4;
-            unsafe {
-                let _ = abi::gpu_write_buffer(self.ubuf, 0, uniform.as_ptr() as i32, 16);
-                let _ = abi::gpu_write_buffer(
-                    self.vbuf,
-                    0,
-                    self.verts.as_ptr() as i32,
-                    vbytes as i32,
-                );
+            let size = (self.screen_w, self.screen_h);
+            if self.uploaded_size != Some(size) {
+                let uniform = [size.0 as f32, size.1 as f32, 0.0, 0.0];
+                if unsafe { abi::gpu_write_buffer(self.ubuf, 0, uniform.as_ptr() as i32, 16) } != 0 {
+                    return;
+                }
+                self.uploaded_size = Some(size);
+            }
+            if self.verts_dirty || self.vert_count > self.uploaded_count {
+                let vbytes = self.vert_count * 6 * 4;
+                let result = unsafe {
+                    abi::gpu_write_buffer(self.vbuf, 0, self.verts.as_ptr() as i32, vbytes as i32)
+                };
+                if result != 0 {
+                    return;
+                }
+                self.verts_dirty = false;
+                self.uploaded_count = self.vert_count;
             }
             if self.scissor_w > 0 && self.scissor_h > 0 {
                 enc.set_scissor_rect(
@@ -622,5 +639,39 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
                 }
             }
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn demo_fps_button_and_vertex_reuse() {
+        let mut input = RawInput::new(320, 240);
+        let mut ui = EguiWasos::new();
+        let mut meter = crate::Meter::new();
+        input.pointer_x = 64;
+        input.pointer_y = 178;
+        input.pointer_pressed = true;
+        ui.begin_frame(&input);
+        meter.panel(&mut ui, 0);
+        input.pointer_pressed = false;
+        ui.begin_frame(&input);
+        meter.panel(&mut ui, 500);
+        assert_eq!(meter.values, Some([2, 500, 500]));
+
+        // Simular una carga correcta. Un cuadro idéntico reutiliza los vértices.
+        ui.verts_dirty = false;
+        ui.begin_frame(&input);
+        meter.panel(&mut ui, 520);
+        assert!(!ui.verts_dirty);
+        ui.begin_frame(&input);
+        meter.panel(&mut ui, 1000);
+        assert_eq!(meter.values, Some([4, 250, 480]));
+        assert!(ui.verts_dirty);
+
+        let visible = ui.vert_count;
+        input.pointer_pressed = true;
+        ui.begin_frame(&input);
+        meter.panel(&mut ui, 1020);
+        assert!(ui.vert_count < visible);
+        assert_eq!(meter.values, None);
     }
 }

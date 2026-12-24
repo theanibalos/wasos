@@ -26,13 +26,21 @@ fn main() -> ExitCode {
             let mut fixture: Option<PathBuf> = None;
             let mut storage_dir: Option<PathBuf> = None;
             let mut valid = true;
+            let mut third_party = false;
+            let mut check = false;
             while let Some(next) = args.next() {
-                if next == "--media-fixture" {
+                if next == "--third-party" {
+                    valid &= !third_party;
+                    third_party = true;
+                } else if next == "--check-profile" {
+                    valid &= !check;
+                    check = true;
+                } else if next == "--media-fixture" {
                     let Some(mp4) = args.next() else {
                         valid = false;
                         break;
                     };
-                    if fixture.is_some() {
+                    if fixture.is_some() || mp4.as_encoded_bytes().starts_with(b"--") {
                         valid = false;
                         break;
                     }
@@ -42,23 +50,32 @@ fn main() -> ExitCode {
                         valid = false;
                         break;
                     };
-                    if storage_dir.is_some() {
+                    if storage_dir.is_some() || dir.as_encoded_bytes().starts_with(b"--") {
                         valid = false;
                         break;
                     }
                     storage_dir = Some(PathBuf::from(dir));
-                } else if path.is_none() {
+                } else if path.is_none() && !next.as_encoded_bytes().starts_with(b"--") {
                     path = Some(PathBuf::from(next));
                 } else {
                     valid = false;
                     break;
                 }
             }
-            if valid {
-                return wasos_app::run_desktop_with_options(
+            if valid && (!check || third_party) {
+                use wasos_app::DesktopProfile;
+                let profile = if check {
+                    DesktopProfile::CheckThirdParty
+                } else if third_party {
+                    DesktopProfile::ThirdParty
+                } else {
+                    DesktopProfile::Laboratory
+                };
+                return wasos_app::run_desktop_profile(
                     path.as_deref(),
                     fixture.as_deref(),
                     storage_dir.as_deref(),
+                    profile,
                 );
             }
         }
@@ -78,7 +95,7 @@ fn main() -> ExitCode {
                     };
                     if args.next().is_some() {
                         eprintln!(
-                            "uso: wasos-app [--worker-child | --abi-child | --desktop [url|app.wasm] [--media-fixture <archivo.mp4>] | --serve <dir> [--port 8443]]"
+                            "uso: wasos-app [--worker-child | --abi-child | --desktop [--third-party [--check-profile]] [url|app.wasm] [--media-fixture <archivo.mp4>] | --serve <dir> [--port 8443]]"
                         );
                         return ExitCode::from(2);
                     }
@@ -86,7 +103,7 @@ fn main() -> ExitCode {
                 }
                 Some(_) => {
                     eprintln!(
-                        "uso: wasos-app [--worker-child | --abi-child | --desktop [url|app.wasm] [--media-fixture <archivo.mp4>] | --serve <dir> [--port 8443]]"
+                        "uso: wasos-app [--worker-child | --abi-child | --desktop [--third-party [--check-profile]] [url|app.wasm] [--media-fixture <archivo.mp4>] | --serve <dir> [--port 8443]]"
                     );
                     return ExitCode::from(2);
                 }
@@ -94,7 +111,7 @@ fn main() -> ExitCode {
             return wasos_app::run_serve(&dir, port);
         }
         eprintln!(
-            "uso: wasos-app [--worker-child | --abi-child | --desktop [url|app.wasm] [--media-fixture <archivo.mp4>] | --serve <dir> [--port 8443]]"
+            "uso: wasos-app [--worker-child | --abi-child | --desktop [--third-party [--check-profile]] [url|app.wasm] [--media-fixture <archivo.mp4>] | --serve <dir> [--port 8443]]"
         );
         return ExitCode::from(2);
     }

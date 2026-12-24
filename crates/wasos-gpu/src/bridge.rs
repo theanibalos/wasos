@@ -201,6 +201,7 @@ impl GpuBridge for GpuService {
     }
 
     fn submit_commands(&mut self, session: SessionId, cmd_bytes: &[u8]) -> Result<(), GpuError> {
+        self.reap_window_work();
         let cur_counts = self.session_counts.get(&session.0);
         let cur_submissions = cur_counts.map_or(0, |c| c.command_submissions);
         let cur_inflight = cur_counts.map_or(0, |c| c.inflight_work);

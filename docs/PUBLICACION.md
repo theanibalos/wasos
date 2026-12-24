@@ -36,7 +36,21 @@ La aprobación humana de publicación se registra por separado en [DECISION_PUBL
 
 ## 3. Proveedores habilitados y deshabilitados
 
-- **Habilitados en el perfil admitido:** `wasos-abi-process (20)`, `wasos-display` (composición CPU SDL3), `wasos-net`/`wasos-https` (`rustls` + `aws-lc-rs`), `wasos-blocks`/`wasos-cache`, `wasos-nav`/`wasos-shell`, `wasos-input`/`wasos-surface`, `wasos-audio`, `wasos-fs`, `wasos-storage` (efímero por defecto) y `wasos-media (21)`.
+### Arranque explícito de verificación (REL02)
+
+Tras `./dev --remote build`, ejecutar desde la raíz con un módulo controlado.
+
+```sh
+./target/wasos-desktop --desktop --third-party --check-profile
+./target/wasos-desktop --desktop --third-party www/index.wasm
+```
+
+La primera orden imprime los IDs registrados y termina antes de SDL, del almacenamiento y de la carga de contenido. La segunda usa el mismo arranque y continúa con presentación CPU. El perfil rechaza `WASOS_ABI_LOCAL=1`, `--media-fixture`, una plataforma distinta de Linux x86_64 o cualquier diferencia en la lista de proveedores. El diagnóstico no prueba por sí solo el kernel, los controladores ni el inicio del hijo. La prueba `release_supported_profile` ejecuta un frame en el hijo. La puerta acumulativa ejecuta la suite `release` con todas las features y contrasta el diagnóstico del binario con `providers.desktop_ids`.
+
+`./dev run` y `--desktop` sin `--third-party` conservan la configuración de laboratorio, que puede activar Vulkan en el host. Usar únicamente demos controladas. La decisión humana sigue pendiente.
+
+
+- **Habilitados en el perfil admitido:** `wasos-data (6)`, `wasos-abi-process (20)`, `wasos-display` (composición CPU SDL3), `wasos-net`/`wasos-https` (`rustls` + `aws-lc-rs`), `wasos-blocks`/`wasos-cache`, `wasos-nav`/`wasos-shell`, `wasos-input`/`wasos-surface`, `wasos-audio`, `wasos-fs`, `wasos-storage` (efímero por defecto) y `wasos-media (21)`.
 - **Deshabilitados para apps de terceros:** `wasos-abi-local (15)` (solo diagnóstico/pruebas explícitas), `wasos-gpu` en proceso (`17`), y `--gpu-child` (`22`) hasta completar ensayos físicos de preempción y memoria por controlador GPU.
 
 ## 4. Recursos medidos y cuotas por defecto

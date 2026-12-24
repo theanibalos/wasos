@@ -316,3 +316,29 @@ M31–M34 son fases posteriores. Antes de activarlas, concretar solo la siguient
 
 - **ID y objetivo observable** · `BR09` (prerrequisito: `BR08`). Exponer `KV01` (`StorageAbiBridge`: `get`, `set`, `delete`) en el proceso hijo aislado (`20`) con origen derivado exclusivamente por el padre.
 - **Alcance y contrato** · `crates/wasos-worker/src/abi_ipc.rs`, `crates/wasos-worker/src/abi_child.rs`, `crates/wasos-app/src/wiring/abi.rs`, `crates/wasos-app/tests/abi_process.rs`. Opcodes `0x0A00..=0x0A02` y codecs de `StorageError`.
+
+### REL02
+
+- **Objetivo y dependencia** · Corregir la verificación de [REL01](evidence/M34.md) que reconfiguraba el host en la propia prueba. Comprobar el perfil Linux x86_64 desde el arranque real del escritorio. Mantener el laboratorio para demos controladas.
+- **Alcance** · A/src/{main,lib,wiring/mod,desktop/mod}.rs, A/tests/{release,removal}.rs, scripts/build-workflow.sh, scripts/release-profile.json y documentación. Sin cambios de ABI.
+- **Autoridad y presupuesto** · El operador elige `--desktop --third-party`. Solo proveedores enumerados, ABI 20 y composición CPU. Rechazar diagnóstico local y fixtures antes de abrir SDL o leer contenido. Conservar cuotas, permisos y almacenamiento opcional del host.
+- **Cancelación y retirada** · Ante plataforma o conjunto de proveedores incompatible, fallar sin degradación. El diagnóstico termina antes de SDL y cierra el host. Reutilizar remove_abi, remove_gpu y remove_display.
+- **Seguridad y evidencia** · `release_desktop_profile` compara los IDs efectivos del binario con el perfil. `release_desktop_override_rejected` exige rechazo del modo local y fixture. REL01 debe ejecutar un frame con el mismo constructor. Casos y gate en Debian, sin autorizar distribución ni certificar hardware.
+
+### GP03A
+
+- **Dependencia y objetivo** · [GP03](evidence/M33.md) verifica lectura fuera de pantalla. El escritorio de laboratorio acumula trabajo al presentar en ventana. Corregir antes de GP04.
+- **Alcance** · wasos-gpu/src/{lib,bridge,present}.rs y wasos-app/tests/gpu_window.rs. Sin cambios del guest ni habilitar GPU en terceros.
+- **Autoridad y límites** · El host presenta los comandos validados de la sesión. Recuperar capacidad solo por trabajo presentado y completado por la cola. Mantener cuotas contra ráfagas sin presentación y aislamiento entre sesiones.
+- **Cancelación** · El cierre descarta el estado. Ninguna notificación tardía debe abonar una sesión nueva. Un error de presentación no acredita trabajo terminado.
+- **Pruebas** · `gpu_window_continuous` supera 64 envíos con ventana SDL3/Vulkan real. `gpu_window_quota_guard` satura sin presentar y comprueba rechazos y cierre. Destino local por la ventana física. Conservar GP03 y ejecutar gate.
+
+La verificación de continuidad en ventana incluye `gpu_window_desktop_apps` con dos juegos y entrada real de la API de la pestaña, y `gpu_window_video` con MP4 H.264 sin audio. El segundo caso reprodujo imagen congelada incluso con envíos válidos. En A/src/host/{abi,media/fixture}.rs usar el delta del host al presentar vídeo sin pista de audio, respetando pausa y cierre. Con audio se conserva el reloj PCM.
+
+### PERF02
+
+- **Objetivo y dependencia** · Tras GP03A, estabilizar la rotación y medir la cadencia de la demo egui. Mantener GP04 pendiente.
+- **Alcance** · Solo la demo y su adaptador local en `examples/egui_demo` y su `www/egui_demo.wasm`.
+- **Autoridad y coste** · El usuario pulsa FPS en el panel. Usar el reloj ya recibido por la instancia, acumuladores de tamaño fijo y los buffers de la demo. Sin permisos ni eventos nuevos.
+- **Cancelación** · Desactivar borra la muestra. Cerrar la instancia descarta todo el estado.
+- **Pruebas** · `demo_frame_meter` con intervalos conocidos y `demo_frame_meter_isolation` con reinicio y reloj irregular. Comprobar continuidad del giro, caso GPU y gate local.

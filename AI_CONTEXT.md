@@ -67,11 +67,11 @@
 
 ## Ensamblaje y fachada `Host` (`crates/wasos-app/src/`)
 
-- `crates/wasos-app/src/lib.rs` (22 líneas): fachada pública y re-exportaciones.
-- `crates/wasos-app/src/wiring/`: `abi.rs` (1618), `audio.rs` (135), `blocks.rs` (291), `cache.rs` (128), `data.rs` (123), `display.rs` (25), `fs.rs` (121), `gpu.rs` (525), `https.rs` (83), `input.rs` (143), `media.rs` (239), `mod.rs` (283), `nav.rs` (97), `net.rs` (219), `shell.rs` (79), `storage.rs` (95), `surface.rs` (133), `worker.rs` (39)
-- `crates/wasos-app/src/desktop/` (1727 líneas)
+- `crates/wasos-app/src/lib.rs` (23 líneas): fachada pública y re-exportaciones.
+- `crates/wasos-app/src/wiring/`: `abi.rs` (1618), `audio.rs` (135), `blocks.rs` (291), `cache.rs` (128), `data.rs` (123), `display.rs` (25), `fs.rs` (121), `gpu.rs` (525), `https.rs` (83), `input.rs` (143), `media.rs` (239), `mod.rs` (327), `nav.rs` (97), `net.rs` (219), `shell.rs` (79), `storage.rs` (95), `surface.rs` (133), `worker.rs` (39)
+- `crates/wasos-app/src/desktop/` (1751 líneas)
 - `crates/wasos-app/src/serve.rs` (33 líneas)
-- `crates/wasos-app/src/main.rs` (116 líneas)
+- `crates/wasos-app/src/main.rs` (133 líneas)
 - `crates/wasos-app/src/host/`:
   - `abi.rs` (704 líneas): trait `AbiBackend`; pub fn `abi_limits`, `abi_stats`, `abi_session_instances`, `abi_child_pid`, `spawn_abi_app`, `step_abi_app` (+5)
   - `audio.rs` (127 líneas): trait `AudioBackend`; pub fn `has_audio_backend`, `audio_stats`, `audio_drain_stream`, `audio_drain_all`, `set_audio_session_muted`, `toggle_audio_session_muted` (+6)
@@ -84,7 +84,7 @@
   - `gpu.rs` (230 líneas): trait `GpuBackend`; pub fn `has_gpu_backend`, `gpu_stats`, `gpu_budget_stats`, `gpu_child_pid`, `kill_gpu_child`, `attach_gpu_window` (+5)
   - `https.rs` (113 líneas): trait `HttpsBackend`; pub fn `https_stats`, `add_https_trusted_ca`, `add_https_system_roots`, `https_download`, `remove_https`
   - `input.rs` (275 líneas): trait `InputBackend`; pub fn `input_stats`, `input_queued_for`, `focus_session`, `clear_input_focus`, `enter_host_dialog`, `leave_host_dialog` (+16)
-  - `media/` (2770 líneas): trait `MediaBackend`; pub fn `media_open_mp4_fixture`, `resolve_media_helper_path_with`, `set_async_media_open`, `has_media_backend`, `media_stats`, `configure_media_helper` (+28)
+  - `media/` (2782 líneas): trait `MediaBackend`; pub fn `media_open_mp4_fixture`, `resolve_media_helper_path_with`, `set_async_media_open`, `has_media_backend`, `media_stats`, `configure_media_helper` (+28)
   - `mod.rs` (406 líneas): pub fn `provider_ids`, `active_sessions`, `open_session`, `shutdown`, `id`, `take_result`
   - `nav.rs` (223 líneas): trait `NavBackend`; pub fn `bind_manifest`, `nav_stats`, `host_navigate`, `app_route`, `nav_reload`, `nav_back` (+5)
   - `net.rs` (473 líneas): trait `NetBackend`; pub fn `net_stats`, `net_grant_count`, `allow_net_destination`, `revoke_net_destination`, `net_fetch`, `fetch_stats` (+15)

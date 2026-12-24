@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 use wasos_protocol::{
@@ -89,6 +90,9 @@ struct SessionCounts {
     shader_compiles: usize,
     command_submissions: usize,
     inflight_work: usize,
+    // Solo los lotes enviados a la ventana tienen una notificación pendiente.
+    window_queued: usize,
+    window_done: Arc<AtomicUsize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +210,25 @@ impl GpuService {
         }
     }
 
+    fn reap_window_work(&mut self) {
+        if self.total_inflight_work == 0 || self.presenter.is_none() {
+            return;
+        }
+        // El propio submit de wgpu procesa callbacks. Si se llenó el cupo,
+        // también necesitamos progresar antes de aceptar otro envío del guest.
+        if let Some(state) = &self.state {
+            let _ = state.device.poll(wgpu::PollType::Poll);
+        }
+        for counts in self.session_counts.values_mut() {
+            let done = counts.window_done.swap(0, Ordering::Relaxed);
+            counts.window_queued -= done;
+            counts.inflight_work -= done;
+            self.total_inflight_work -= done;
+            counts.command_submissions -= done;
+            self.total_command_submissions -= done;
+        }
+    }
+
     pub(crate) fn complete_session_inflight(&mut self, session: SessionId) {
         if let Some(counts) = self.session_counts.get_mut(&session.0)
             && counts.inflight_work > 0
@@ -214,6 +237,9 @@ impl GpuService {
                 .total_inflight_work
                 .saturating_sub(counts.inflight_work);
             counts.inflight_work = 0;
+            // El readback esperó a toda la cola. Desvincular callbacks anteriores.
+            counts.window_queued = 0;
+            counts.window_done = Arc::default();
         }
     }
 
@@ -332,7 +358,7 @@ impl GpuService {
             .get(&session.0)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        presenter.present_3d(
+        let presented = presenter.present_3d(
             state,
             cmds,
             win_w,
@@ -341,7 +367,27 @@ impl GpuService {
             chrome_rgba,
             scene_dst,
             overlay,
-        )
+        )?;
+        if let Some(counts) = self.session_counts.get_mut(&session.0) {
+            // Si el guest envía varias listas, solo se dibuja la última.
+            // No volver a contabilizar el mismo lote al repintar la ventana.
+            let batch = counts.inflight_work - counts.window_queued;
+            if batch > 0 && presented {
+                counts.window_queued += batch;
+                let done = Arc::clone(&counts.window_done);
+                state.queue.on_submitted_work_done(move || {
+                    done.fetch_add(batch, Ordering::Relaxed);
+                });
+            } else if !presented {
+                // Sin imagen adquirida (ventana oculta o timeout), estas listas
+                // no llegaron a la cola. Cancelar solo el trabajo sin enviar.
+                counts.inflight_work -= batch;
+                self.total_inflight_work -= batch;
+                counts.command_submissions -= batch;
+                self.total_command_submissions -= batch;
+            }
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]

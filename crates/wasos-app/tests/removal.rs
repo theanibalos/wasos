@@ -1124,6 +1124,12 @@ fn remove_blocks() {
 }
 
 #[test]
+#[cfg(not(feature = "abi"))]
+fn release_without_abi_is_rejected() {
+    assert!(wasos_app::boot_third_party().is_err());
+}
+
+#[test]
 fn remove_abi() {
     #[cfg(feature = "abi")]
     {
@@ -1244,7 +1250,7 @@ fn remove_display() {
             "mod display;",
             "mod desktop;",
             "host.install_display()?;",
-            "return desktop::run_desktop_window(path, fixture_path, storage_dir);",
+            "return desktop::run_desktop_window(path, fixture_path, storage_dir, profile);",
         ],
     );
     let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();

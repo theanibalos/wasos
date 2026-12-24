@@ -99,11 +99,44 @@ pub fn boot() -> Result<Host, DuplicateProvider> {
 /// (proveedor `20`) y reserva el proveedor local (`15`) a pruebas o diagnóstico explícito
 /// mediante `WASOS_ABI_LOCAL=1`. No aplica fallback automático ante fallo del hijo.
 pub fn boot_desktop() -> Result<Host, DuplicateProvider> {
-    let host = base()?;
-    #[cfg(feature = "worker-process")]
-    host.install_process()?;
-    #[cfg(all(feature = "worker-local", not(feature = "worker-process")))]
-    host.install_local()?;
+    assemble_desktop(false)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DesktopProfile {
+    Laboratory,
+    ThirdParty,
+    CheckThirdParty,
+}
+
+pub fn boot_third_party() -> Result<Host, &'static str> {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return Err("plataforma incompatible");
+    }
+    if std::env::var_os("WASOS_ABI_LOCAL").is_some_and(|v| v == "1") {
+        return Err("ABI local prohibida");
+    }
+    let host = assemble_desktop(true).map_err(|_| "proveedor duplicado")?;
+    let mut ids = host.provider_ids();
+    ids.sort_unstable();
+    if ids != [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20, 21] {
+        host.shutdown();
+        return Err("proveedores incompatibles");
+    }
+    Ok(host)
+}
+
+fn assemble_desktop(third_party: bool) -> Result<Host, DuplicateProvider> {
+    let host = if third_party {
+        Host::default()
+    } else {
+        let host = base()?;
+        #[cfg(feature = "worker-process")]
+        host.install_process()?;
+        #[cfg(all(feature = "worker-local", not(feature = "worker-process")))]
+        host.install_local()?;
+        host
+    };
     #[cfg(feature = "shell")]
     host.install_shell()?;
     #[cfg(feature = "data-plane")]
@@ -126,7 +159,7 @@ pub fn boot_desktop() -> Result<Host, DuplicateProvider> {
     host.install_blocks()?;
     #[cfg(feature = "abi")]
     {
-        if std::env::var_os("WASOS_ABI_LOCAL").is_some_and(|v| v == "1") {
+        if !third_party && std::env::var_os("WASOS_ABI_LOCAL").is_some_and(|v| v == "1") {
             host.install_abi()?;
         } else {
             host.install_abi_process()?;
@@ -135,7 +168,9 @@ pub fn boot_desktop() -> Result<Host, DuplicateProvider> {
     #[cfg(feature = "display")]
     host.install_display()?;
     #[cfg(feature = "gpu")]
-    host.install_gpu()?;
+    if !third_party {
+        host.install_gpu()?;
+    }
     #[cfg(feature = "audio")]
     host.install_audio()?;
     #[cfg(feature = "storage")]
@@ -248,6 +283,15 @@ pub fn run_desktop_with_options(
     fixture_path: Option<&std::path::Path>,
     storage_dir: Option<&std::path::Path>,
 ) -> std::process::ExitCode {
+    run_desktop_profile(path, fixture_path, storage_dir, DesktopProfile::Laboratory)
+}
+
+pub fn run_desktop_profile(
+    path: Option<&std::path::Path>,
+    fixture_path: Option<&std::path::Path>,
+    storage_dir: Option<&std::path::Path>,
+    profile: DesktopProfile,
+) -> std::process::ExitCode {
     #[cfg(all(
         feature = "display",
         feature = "shell",
@@ -258,11 +302,11 @@ pub fn run_desktop_with_options(
         feature = "nav",
         feature = "cache"
     ))]
-    return desktop::run_desktop_window(path, fixture_path, storage_dir);
+    return desktop::run_desktop_window(path, fixture_path, storage_dir, profile);
 
     #[allow(unreachable_code)]
     {
-        let _ = (path, fixture_path, storage_dir);
+        let _ = (path, fixture_path, storage_dir, profile);
         eprintln!(
             "wasos-app: compila con --all-features (o shell,surface,input,abi,https,nav,cache,display) para usar --desktop"
         );

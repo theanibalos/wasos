@@ -93,10 +93,7 @@ fn release_supported_profile() {
 
     // Arranque del perfil exacto para terceros: proveedor ABI en proceso hijo (20)
     // y GPU deshabilitada (sin Vulkan en host).
-    let host = wasos_app::boot().expect("boot");
-    assert!(host.remove_abi());
-    host.install_abi_process().expect("install_abi_process");
-    let _ = host.remove_gpu();
+    let host = wasos_app::boot_third_party().expect("perfil de terceros");
     assert_eq!(host.gpu_stats(), Err(GpuError::Unavailable));
     assert_eq!(host.gpu_budget_stats(), Err(GpuError::Unavailable));
 
@@ -231,4 +228,56 @@ fn release_missing_control_rejected() {
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+fn profile_command() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_wasos-app"));
+    cmd.args(["--desktop", "--third-party", "--check-profile"])
+        .env_remove("WASOS_ABI_LOCAL");
+    cmd
+}
+
+#[test]
+fn release_desktop_profile() {
+    let out = profile_command().output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let ids: Vec<u64> = serde_json::from_slice(&out.stdout).unwrap();
+    let profile: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(repo_root().join("scripts/release-profile.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(serde_json::json!(ids), profile["providers"]["desktop_ids"]);
+    assert!(ids.contains(&20));
+    assert!(ids.iter().all(|id| !matches!(id, 1 | 2 | 3 | 15 | 17 | 22)));
+}
+
+#[test]
+fn release_desktop_override_rejected() {
+    let local = Command::new(env!("CARGO_BIN_EXE_wasos-app"))
+        .args(["--desktop", "--third-party"])
+        .env("WASOS_ABI_LOCAL", "1")
+        .output()
+        .unwrap();
+    let fixture = profile_command()
+        .args(["--media-fixture", "lab.mp4"])
+        .output()
+        .unwrap();
+    // Un argumento ausente no debe consumir la selección del perfil como ruta.
+    for flag in ["--media-fixture", "--storage-dir"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_wasos-app"))
+            .args(["--desktop", flag, "--third-party"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+    }
+    for out in [local, fixture] {
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("perfil de terceros"));
+        assert!(out.stdout.is_empty());
+    }
 }

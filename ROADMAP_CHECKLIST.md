@@ -1,6 +1,6 @@
 # Checklist activo de WasOS
 
-**M31–M34 completadas (puerta automatizada en verde).** Bloqueos físicos abiertos: OS05 (M29, sin mando) y UX01 (M30, sin segundo equipo). Decisión humana de publicación separada en [docs/DECISION_PUBLICACION.md](docs/DECISION_PUBLICACION.md). Los [178 cierres acumulados (Fase 0–M30)](ROADMAP_DONE.md) conservan su evidencia y límites.
+**M35 activa · REL02 completado. GP03A completado. PERF02 en curso por petición del usuario.** M31–M34 completadas (puerta automatizada en verde). Bloqueos físicos abiertos: OS05 (M29, sin mando) y UX01 (M30, sin segundo equipo). Decisión humana de publicación separada en [docs/DECISION_PUBLICACION.md](docs/DECISION_PUBLICACION.md). Los [178 cierres acumulados (Fase 0–M30)](ROADMAP_DONE.md) conservan su evidencia y límites.
 
 **Un ID por encargo.** Leer la fila y [su ficha de ejecución](docs/ENTREGAS.md) antes de editar. Solo se habilita el ID siguiente al registrar un cierre completo. Al terminar una fase, actualizar la fase activa y el siguiente ID en la cabecera y detenerse.
 
@@ -8,7 +8,7 @@
 
 > Lee AGENTS.md. Implementa únicamente el primer ID abierto de la fase activa de ROADMAP_CHECKLIST.md. Consulta su ficha en docs/ENTREGAS.md y la evidencia del prerrequisito. Marca la fila en curso, prueba primero el fallo, aplica el cambio mínimo, ejecuta ambos casos, retiradas y puerta acumulativa. Actualiza SECURITY.md y la evidencia. Si algo falla, deja la fila abierta y documenta lo que queda. Termina con el siguiente ID y detente.
 
-**Límites de laboratorio** · Usar módulos y muestras controlados. La prueba de publicación se hace en entornos de prueba autorizados. Para abrir aplicaciones de terceros en producción quedan M31 (IPC y escritorio aislado), M32 (Linux y presentación), M33 (GPU) y M34 (revisión de publicación). Mantener permisos, cuotas, revocación y contención de fallos desde el primer cambio.
+**Límites de laboratorio** · Usar módulos y muestras controlados. La prueba de publicación se hace en entornos de prueba autorizados. Mantener la restricción hasta completar la integración y la decisión humana de publicación. Mantener permisos, cuotas, revocación y contención de fallos desde el primer cambio.
 
 [Histórico completado (178 IDs)](ROADMAP_DONE.md) · [Revisión de los últimos cierres](docs/REVISION_M25_M26.md) · [Plan de vídeo local](docs/VIDEO_LOCAL.md) · [Registro de seguridad](SECURITY.md#registro-por-componente).
 
@@ -87,6 +87,17 @@ Alcance Q, P/src/gpu.rs si cambia el contrato, A/src/{host/gpu,wiring/gpu,deskto
 ## M34 · Puerta para terceros
 
 - [x] **REL01 · SECURITY.md, manual, scripts y A/tests** Enumerar plataforma, versiones, mitigaciones JIT y de canal lateral, proveedores habilitados, recursos medidos, auditoría reciente, campañas de fuzzing, canal de incidencias, actualización y reversión. `release_supported_profile` verifica evidencias y arranque del perfil exacto. `release_missing_control_rejected` retira un control requerido y exige bloqueo. Sin excepciones implícitas por pasar gate. Toda ruta expuesta debe estar verificada. Documentar decisión humana de publicación por separado. Exigir ruta absoluta explícita o junto a `current_exe()` para `wasos-media-helper` (sin fallback relativo al `cwd`). [Evidencia](docs/evidence/M34.md)
+
+## M35 · Integración y verificación final
+
+- [x] **REL02 · corrección de REL01 · A/src, A/tests/{release,removal}.rs, scripts de publicación y gate** Verificar el perfil de terceros desde el ejecutable sin reconfigurar el host en pruebas. `release_desktop_profile` y `release_desktop_override_rejected`. [Ficha](docs/ENTREGAS.md#rel02) · [Evidencia](docs/evidence/REL02.md)
+- [x] **GP03A · Q/src/{lib,bridge,present}.rs, A/src/host/{abi,media/fixture}.rs y A/tests/gpu_window.rs** Corregir el agotamiento de envíos y verificar presentación continua de juegos y vídeo sin pista de audio antes de integrar GP04. `gpu_window_continuous`, `gpu_window_quota_guard`, `gpu_window_desktop_apps` y `gpu_window_video`. [Evidencia](docs/evidence/GP03A.md) [Ficha](docs/ENTREGAS.md#gp03a)
+- [ ] **PERF02 · en curso · examples/egui_demo y www/egui_demo.wasm** Corregir el giro y medir los fotogramas dentro de la demo. `demo_frame_meter` y `demo_frame_meter_isolation`. [Ficha](docs/ENTREGAS.md#perf02) · [Evidencia parcial](docs/evidence/PERF02.md)
+- [ ] **GP04 · A, D, Q** Integrar presentación en ventana desde el auxiliar con composición de confianza. Mantener GPU apagada para terceros hasta ensayos físicos.
+- [ ] **DEP02 · scripts y CI** Sincronizar avisos Rust y nativos y bloquear fuentes vacías, incompletas o caducadas.
+- [ ] **SDK02 · sdk, scripts y CI** Verificar el contrato monohilo y la ausencia de reentrada, incluir el workspace del SDK en las pruebas remotas.
+
+Concretar cada ficha al habilitar su ID. La GPU bajo demanda sigue como experimento independiente.
 
 ## Piezas en espera
 

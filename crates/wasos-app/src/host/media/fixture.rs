@@ -285,7 +285,7 @@ impl Host {
         Ok((pb_id, source_token))
     }
 
-    pub(in crate::host) fn sync_session_media_playbacks(&self, session: SessionId) {
+    pub(in crate::host) fn sync_session_media_playbacks(&self, session: SessionId, dt_ms: u32) {
         let ids: Vec<u64> = self
             .media_playback
             .borrow()
@@ -295,6 +295,18 @@ impl Host {
             .map(|(id, _)| *id)
             .collect();
         for id in ids {
+            // Sin pista de audio no existe reloj PCM. Usar solo el tiempo de
+            // la pestaña activa y conservar el primer PTS al iniciar o buscar.
+            if let Some(slot) = self.media_playback.borrow_mut().slots.get_mut(&id)
+                && !slot.paused
+                && slot.last_presented_pts_ms.is_some()
+                && slot
+                    .fixture
+                    .as_ref()
+                    .is_some_and(|fx| fx.has_video && !fx.has_audio && !fx.ended_notified)
+            {
+                slot.clock_ms = slot.clock_ms.saturating_add(u64::from(dt_ms));
+            }
             self.pump_fixture_for_playback(session, id);
             let _ = self.media_playback_tick(session, id);
             self.update_fixture_eof_state(session, id);

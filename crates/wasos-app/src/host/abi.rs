@@ -328,7 +328,7 @@ impl Host {
         let has_net = self.net.borrow().is_some();
         let has_media = self.media.borrow().is_some();
         if has_media {
-            self.sync_session_media_playbacks(caller);
+            self.sync_session_media_playbacks(caller, dt_ms);
         }
         let focused = self.session_has_activation_focus(caller);
         self.turn_activation
@@ -569,7 +569,7 @@ impl Host {
         let has_net = self.net.borrow().is_some();
         let has_media = self.media.borrow().is_some();
         if has_media {
-            self.sync_session_media_playbacks(session);
+            self.sync_session_media_playbacks(session, dt_ms);
         }
         let focused = self.session_has_activation_focus(session);
         self.turn_activation
