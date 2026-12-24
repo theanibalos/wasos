@@ -151,6 +151,28 @@ fn status_field<'a>(status: &'a str, key: &str) -> Option<&'a str> {
         .find_map(|line| line.strip_prefix(key).map(str::trim))
 }
 
+fn seccomp_filter_count(status: &str) -> Option<u32> {
+    status_field(status, "Seccomp_filters:")?.parse().ok()
+}
+
+fn verify_seccomp_inheritance(parent_filters: u32, child_status: &str) -> Result<(), String> {
+    if status_field(child_status, "NoNewPrivs:") != Some("1") {
+        return Err("NoNewPrivs != 1".to_owned());
+    }
+    if status_field(child_status, "Seccomp:") != Some("2") {
+        return Err("Seccomp != 2".to_owned());
+    }
+    let child_filters = seccomp_filter_count(child_status)
+        .ok_or_else(|| "falta Seccomp_filters en /proc/<pid>/status".to_owned())?;
+    let expected = parent_filters + 1;
+    if child_filters != expected {
+        return Err(format!(
+            "Seccomp_filters={child_filters}, esperaba {expected} (padre={parent_filters})"
+        ));
+    }
+    Ok(())
+}
+
 fn parse_limit(limits: &str, label: &str) -> Option<(u64, u64)> {
     let rest = limits.lines().find_map(|line| line.strip_prefix(label))?;
     let mut parts = rest.split_whitespace();
@@ -177,10 +199,14 @@ fn child_budget() {
         let status_path = format!("/proc/{pid}/status");
         let limits_path = format!("/proc/{pid}/limits");
 
+        let parent_status = fs::read_to_string("/proc/self/status").unwrap();
+        let parent_filters = seccomp_filter_count(&parent_status).unwrap();
         let deadline = Instant::now() + Duration::from_secs(1);
         let status_text = loop {
             let text = fs::read_to_string(&status_path).unwrap();
-            if status_field(&text, "Seccomp:") == Some("2") {
+            if status_field(&text, "Seccomp:") == Some("2")
+                && seccomp_filter_count(&text).is_some_and(|n| n > parent_filters)
+            {
                 break text;
             }
             assert!(
@@ -190,9 +216,7 @@ fn child_budget() {
             thread::sleep(Duration::from_millis(5));
         };
 
-        assert_eq!(status_field(&status_text, "NoNewPrivs:"), Some("1"));
-        assert_eq!(status_field(&status_text, "Seccomp:"), Some("2"));
-        assert_eq!(status_field(&status_text, "Seccomp_filters:"), Some("1"));
+        verify_seccomp_inheritance(parent_filters, &status_text).unwrap();
 
         let limits_text = fs::read_to_string(&limits_path).unwrap();
         assert_eq!(

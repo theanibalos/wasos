@@ -61,11 +61,25 @@ impl MediaAbiBridge for HostMediaAbiBridge<'_> {
         session: SessionId,
         file: wasos_protocol::FileHandle,
     ) -> Result<u64, MediaError> {
+        const MAX_OPEN_MEDIA_SLOTS_PER_SESSION: usize = 4;
+        const MAX_OPEN_MEDIA_SLOTS_TOTAL: usize = 16;
+
         let nav_gen = match &self.binding {
             Ok((_, g)) => *g,
             Err(BlockError::Unavailable) => NavGeneration(0),
             Err(_) => return Err(MediaError::StaleGeneration),
         };
+        let session_count = self
+            .playback
+            .slots
+            .values()
+            .filter(|s| s.owner == session)
+            .count();
+        if session_count >= MAX_OPEN_MEDIA_SLOTS_PER_SESSION
+            || self.playback.slots.len() >= MAX_OPEN_MEDIA_SLOTS_TOTAL
+        {
+            return Err(MediaError::QuotaExceeded);
+        }
         let pb_id = self.playback.next_id;
         self.playback.next_id = self.playback.next_id.checked_add(1).unwrap_or(1);
         let open_id = self.playback.next_open_token;
@@ -103,6 +117,7 @@ impl MediaAbiBridge for HostMediaAbiBridge<'_> {
                 guest_lease: None,
                 last_leased_pts_ms: None,
                 next_guest_lease_id: 1,
+                source_file: Some(file),
             },
         );
         self.playback.open_handles.insert(open_id, (session, pb_id));

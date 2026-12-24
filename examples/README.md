@@ -1,0 +1,37 @@
+# Ejemplos de apps `.wasm` para WasOS (Guest)
+
+Este directorio contiene **aplicaciones WebAssembly independientes** que se ejecutan *dentro* de WasOS.
+
+> [!NOTE]
+> **Separación clara:** aquí no va código del navegador ni dependencias del host (`crates/`). Cada carpeta compila a un único archivo `.wasm` (`wasm32-unknown-unknown`, sin WASI) que solo usa los imports de la ABI `wasos_v0`.
+>
+> - Para el contrato completo y cómo **publicar tu propia app `.wasm`**, lee [docs/GUIA_APPS.md](../docs/GUIA_APPS.md).
+> - Para compilar o probar el **navegador WasOS**, lee [docs/DESARROLLO.md](../docs/DESARROLLO.md).
+
+## Catálogo de ejemplos
+
+| Categoría | Carpeta | Qué demuestra |
+| --- | --- | --- |
+| Catálogo y páginas | `index/`, `blog/`, `progressive/` | Menú principal, navegación y carga progresiva con `.wasman` |
+| UI y texto | `canvas/`, `cursor/`, `texto/`, `egui_demo/` | Dibujo 2D, entrada de ratón/IME/portapapeles y adaptador `egui_wasos.rs` (`SDK01`) |
+| Juegos | `paddle/`, `cyberrun/`, `pacman3d/` | Bucle de juego, entrada continua y 3D |
+| Audio y vídeo | `audio/`, `player/` | Salida PCM por sesión y reproducción multimedia (`media_*`) |
+| GPU / shaders | `aurora/`, `raymarch/`, `scene3d/` | Shaders WGSL, buffers, texturas y `gpu_submit` |
+
+## Compilar los ejemplos
+
+Con el target de WebAssembly instalado:
+
+```sh
+rustup target add wasm32-unknown-unknown
+./dev wasm
+```
+
+Los binarios resultantes se depositan en `www/` para probarlos con `./dev lab` o `./dev run http://localhost:8080/<app>.wasm`.
+
+También puedes compilar tu propia app **fuera de este repositorio** usando `rustc`, `clang` o `zig` directamente (ver comandos en [docs/GUIA_APPS.md](../docs/GUIA_APPS.md)).
+
+## Estado del SDK
+
+- **Hoy:** cada ejemplo llama directamente a `wasos_v0` (y `examples/egui_demo/egui_wasos.rs` sirve como referencia de adaptador de UI).
+- **Siguiente paso planificado:** extraer `wasos-sdk` como crate independiente fuera del host para escribir apps sin `extern "C"` ni `unsafe`.

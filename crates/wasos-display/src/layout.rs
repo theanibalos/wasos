@@ -479,3 +479,116 @@ impl<Id: Copy + PartialEq> TabCloseBatch<Id> {
         closed
     }
 }
+
+/// Valida que un rectángulo de contenido quede estrictamente debajo de la barra confiable
+/// del host (`y >= chrome_h`) y dentro de los límites de la ventana sin desbordamientos.
+pub fn validate_content_rect(
+    win_w: u32,
+    win_h: u32,
+    chrome_h: u32,
+    rect: ViewportRect,
+) -> Result<ViewportRect, DisplayError> {
+    if win_w == 0 || win_h < 2 || chrome_h == 0 || chrome_h >= win_h {
+        return Err(DisplayError::RenderFailed);
+    }
+    if rect.w == 0 || rect.h == 0 || rect.y < chrome_h {
+        return Err(DisplayError::RenderFailed);
+    }
+    if rect.x.checked_add(rect.w).is_none_or(|r| r > win_w)
+        || rect.y.checked_add(rect.h).is_none_or(|b| b > win_h)
+    {
+        return Err(DisplayError::RenderFailed);
+    }
+    Ok(rect)
+}
+
+/// Valida un rectángulo de recorte (scissor) relativo a la superficie de la app.
+pub fn validate_content_scissor(
+    content_w: u32,
+    content_h: u32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> Result<ViewportRect, DisplayError> {
+    if content_w == 0 || content_h == 0 || width == 0 || height == 0 {
+        return Err(DisplayError::RenderFailed);
+    }
+    if x.checked_add(width).is_none_or(|r| r > content_w)
+        || y.checked_add(height).is_none_or(|b| b > content_h)
+    {
+        return Err(DisplayError::RenderFailed);
+    }
+    Ok(ViewportRect {
+        x,
+        y,
+        w: width,
+        h: height,
+    })
+}
+
+/// Compone un frame completo en CPU (RGBA8) separando la superficie de la app (`dst.y >= chrome_h`)
+/// de la barra y confirmaciones confiables del host (`0..chrome_h`), sin requerir Vulkan.
+#[allow(clippy::too_many_arguments)]
+pub fn compose_cpu_frame(
+    win_w: u32,
+    win_h: u32,
+    chrome_h: u32,
+    chrome_rgba: &[u8],
+    content_w: u32,
+    content_h: u32,
+    content_rgba: &[u8],
+    dst: ViewportRect,
+) -> Result<Vec<u8>, DisplayError> {
+    validate_content_rect(win_w, win_h, chrome_h, dst)?;
+    if content_w == 0 || content_h == 0 {
+        return Err(DisplayError::RenderFailed);
+    }
+    let expected_chrome = (win_w as usize)
+        .checked_mul(chrome_h as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or(DisplayError::RenderFailed)?;
+    let expected_content = (content_w as usize)
+        .checked_mul(content_h as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or(DisplayError::RenderFailed)?;
+    let total_bytes = (win_w as usize)
+        .checked_mul(win_h as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or(DisplayError::RenderFailed)?;
+    if chrome_rgba.len() != expected_chrome || content_rgba.len() != expected_content {
+        return Err(DisplayError::RenderFailed);
+    }
+
+    let mut out = vec![0u8; total_bytes];
+    for px in out.chunks_exact_mut(4) {
+        px.copy_from_slice(&[18, 22, 28, 255]);
+    }
+
+    let win_stride = (win_w as usize) * 4;
+    let src_stride = (content_w as usize) * 4;
+    if dst.w == content_w && dst.h == content_h {
+        for row in 0..dst.h as usize {
+            let dst_off = (dst.y as usize + row) * win_stride + (dst.x as usize) * 4;
+            let src_off = row * src_stride;
+            out[dst_off..dst_off + src_stride]
+                .copy_from_slice(&content_rgba[src_off..src_off + src_stride]);
+        }
+    } else {
+        for dy in 0..dst.h as usize {
+            let sy = (dy * content_h as usize) / dst.h as usize;
+            let dst_row = (dst.y as usize + dy) * win_stride;
+            let src_row = sy * src_stride;
+            for dx in 0..dst.w as usize {
+                let sx = (dx * content_w as usize) / dst.w as usize;
+                let dst_off = dst_row + (dst.x as usize + dx) * 4;
+                let src_off = src_row + sx * 4;
+                out[dst_off..dst_off + 4].copy_from_slice(&content_rgba[src_off..src_off + 4]);
+            }
+        }
+    }
+
+    // La barra confiable y confirmaciones se escriben al final para garantizar propiedad exclusiva del host.
+    out[..expected_chrome].copy_from_slice(chrome_rgba);
+    Ok(out)
+}

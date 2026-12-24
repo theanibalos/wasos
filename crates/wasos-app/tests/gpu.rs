@@ -844,3 +844,674 @@ mod sdk01_tests {
         assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
     }
 }
+
+#[cfg(all(
+    feature = "display",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "abi"
+))]
+mod m33_gp01 {
+    use wasos_display::{
+        ViewportRect, compose_cpu_frame, render_chrome_rgba, validate_content_rect,
+        validate_content_scissor,
+    };
+    use wasos_protocol::{ChromeBarState, ChromeTabBarItem, DisplayError, Rect, VerifiedOrigin};
+
+    #[test]
+    fn desktop_cpu_composition() {
+        let host = wasos_app::boot().unwrap();
+        #[cfg(feature = "gpu")]
+        {
+            assert!(host.remove_gpu());
+        }
+        assert!(!host.has_gpu_backend());
+
+        let origin = VerifiedOrigin::http_loopback("localhost", Some(8080)).unwrap();
+        let tab = host.open_tab(origin).unwrap();
+        let session = host.tab_session(tab).unwrap();
+        let win_w = 320u32;
+        let win_h = 296u32;
+        let chrome_h = 56u32;
+        let content_w = 320u32;
+        let content_h = 240u32;
+        let surface = host
+            .create_tab_surface(tab, Rect::new(0, chrome_h, content_w, content_h).unwrap())
+            .unwrap();
+        host.activate_tab(tab).unwrap();
+
+        // App Wasm mínima que pinta un cuadro RGBA sólido (0x11, 0xAA, 0xEE, 0xFF) vía surface_present.
+        let solid_wasm = wat::parse_str(
+            r#"(module
+                (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+                (memory (export "memory") 8)
+                (global $w (mut i32) (i32.const 0))
+                (global $h (mut i32) (i32.const 0))
+                (func (export "wasos_init") (param $pw i32) (param $ph i32)
+                    (global.set $w (local.get $pw))
+                    (global.set $h (local.get $ph)))
+                (func (export "wasos_frame") (param i32)
+                    (local $i i32)
+                    (local $end i32)
+                    (local.set $end (i32.mul (i32.mul (global.get $w) (global.get $h)) (i32.const 4)))
+                    (block $done
+                        (loop $lp
+                            (br_if $done (i32.ge_u (local.get $i) (local.get $end)))
+                            (i32.store (local.get $i) (i32.const 0xFFEEAA11))
+                            (local.set $i (i32.add (local.get $i) (i32.const 4)))
+                            (br $lp)))
+                    (drop (call $present (i32.const 0) (global.get $w) (global.get $h)))))"#,
+        )
+        .unwrap();
+        let inst = host
+            .spawn_abi_app(session, &solid_wasm, content_w, content_h)
+            .unwrap();
+        let report = host
+            .step_interactive_session(session, inst, surface, 16, 16)
+            .unwrap();
+        assert!(report.presented.is_some());
+
+        let fb = host
+            .surface_framebuffer(session, surface)
+            .unwrap()
+            .expect("framebuffer RGBA");
+        let chrome_tabs = [ChromeTabBarItem {
+            label: "Inicio".to_owned(),
+            active: true,
+        }];
+        let bar = ChromeBarState {
+            address_text: "http://localhost:8080/".to_owned(),
+            address_editing: false,
+            address_cursor: 0,
+            host_dialog: true,
+            badge: "HTTP·LOOP".to_owned(),
+            alert: None,
+            confirm_prompt: Some("Confirmar navegacion?".to_owned()),
+        };
+        let chrome = render_chrome_rgba(win_w, chrome_h, &chrome_tabs, &bar);
+        let dst = ViewportRect {
+            x: 0,
+            y: chrome_h,
+            w: content_w,
+            h: content_h,
+        };
+        let frame = compose_cpu_frame(
+            win_w, win_h, chrome_h, &chrome, content_w, content_h, &fb, dst,
+        )
+        .unwrap();
+
+        assert_eq!(frame.len(), (win_w * win_h * 4) as usize);
+        let chrome_bytes = (win_w * chrome_h * 4) as usize;
+        assert_eq!(
+            &frame[..chrome_bytes],
+            chrome.as_slice(),
+            "la barra confiable y confirmaciones deben conservarse intactas sin Vulkan"
+        );
+        let first_content = &frame[chrome_bytes..chrome_bytes + 4];
+        assert_eq!(first_content, &[0x11, 0xAA, 0xEE, 0xFF]);
+
+        host.close_tab(tab).unwrap();
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn gpu_content_bounds_attack() {
+        use wasos_protocol::{
+            GPU_MAX_TEXTURE_DIMENSION, GpuCommand, GpuError, GpuLimits, decode_gpu_commands,
+            encode_gpu_commands,
+        };
+
+        let win_w = 320u32;
+        let win_h = 296u32;
+        let chrome_h = 56u32;
+        let content_w = 320u32;
+        let content_h = 240u32;
+
+        // Rectángulos de contenido que invaden la barra o exceden la ventana.
+        for bad in [
+            ViewportRect {
+                x: 0,
+                y: 0,
+                w: 320,
+                h: 240,
+            },
+            ViewportRect {
+                x: 0,
+                y: chrome_h - 1,
+                w: 320,
+                h: 240,
+            },
+            ViewportRect {
+                x: 0,
+                y: chrome_h,
+                w: 0,
+                h: 240,
+            },
+            ViewportRect {
+                x: 0,
+                y: chrome_h,
+                w: 320,
+                h: 0,
+            },
+            ViewportRect {
+                x: 1,
+                y: chrome_h,
+                w: 320,
+                h: 240,
+            },
+            ViewportRect {
+                x: 0,
+                y: chrome_h + 1,
+                w: 320,
+                h: 240,
+            },
+            ViewportRect {
+                x: u32::MAX,
+                y: chrome_h,
+                w: 16,
+                h: 16,
+            },
+            ViewportRect {
+                x: 0,
+                y: u32::MAX,
+                w: 16,
+                h: 16,
+            },
+        ] {
+            assert_eq!(
+                validate_content_rect(win_w, win_h, chrome_h, bad),
+                Err(DisplayError::RenderFailed),
+                "debe rechazar rectángulo inválido: {bad:?}"
+            );
+        }
+
+        // compose_cpu_frame rechaza invasión de barra antes de escribir píxeles.
+        let chrome = vec![0xCCu8; (win_w * chrome_h * 4) as usize];
+        let fb = vec![0x11u8; (content_w * content_h * 4) as usize];
+        assert_eq!(
+            compose_cpu_frame(
+                win_w,
+                win_h,
+                chrome_h,
+                &chrome,
+                content_w,
+                content_h,
+                &fb,
+                ViewportRect {
+                    x: 0,
+                    y: chrome_h - 4,
+                    w: content_w,
+                    h: content_h,
+                }
+            ),
+            Err(DisplayError::RenderFailed)
+        );
+
+        // validate_content_scissor rechaza cero, exceso y overflow.
+        for (x, y, w, h) in [
+            (0, 0, 0, 10),
+            (0, 0, 10, 0),
+            (content_w, 0, 1, 10),
+            (0, content_h, 10, 1),
+            (u32::MAX - 2, 0, 8, 8),
+            (0, u32::MAX - 2, 8, 8),
+        ] {
+            assert_eq!(
+                validate_content_scissor(content_w, content_h, x, y, w, h),
+                Err(DisplayError::RenderFailed)
+            );
+        }
+
+        // Host::present_gpu_2d y Host::present_gpu_3d rechazan rects que invaden la barra.
+        let host = wasos_app::boot().unwrap();
+        let s = host.open_session().unwrap();
+        for bad_rect in [
+            (0, 0, 320, 240),
+            (0, chrome_h - 1, 320, 240),
+            (0, chrome_h, 0, 240),
+            (10, chrome_h, 320, 240),
+            (0, chrome_h + 10, 320, 240),
+            (u32::MAX, chrome_h, 16, 16),
+        ] {
+            assert_eq!(
+                host.present_gpu_2d(
+                    win_w, win_h, chrome_h, &chrome, content_w, content_h, &fb, bad_rect
+                ),
+                Err(GpuError::InvalidArgument)
+            );
+            assert_eq!(
+                host.present_gpu_3d(
+                    s.id(),
+                    win_w,
+                    win_h,
+                    chrome_h,
+                    &chrome,
+                    Some(bad_rect),
+                    None
+                ),
+                Err(GpuError::InvalidArgument)
+            );
+            assert_eq!(
+                host.present_gpu_3d(
+                    s.id(),
+                    win_w,
+                    win_h,
+                    chrome_h,
+                    &chrome,
+                    None,
+                    Some((content_w, content_h, &fb, bad_rect))
+                ),
+                Err(GpuError::InvalidArgument)
+            );
+        }
+
+        // decode_gpu_commands rechaza SetScissorRect cero, overflow o > GPU_MAX_TEXTURE_DIMENSION.
+        let limits = GpuLimits::default();
+        for (x, y, width, height) in [
+            (0, 0, 0, 16),
+            (u32::MAX - 4, 0, 16, 16),
+            (GPU_MAX_TEXTURE_DIMENSION, 0, 1, 16),
+        ] {
+            let bytes = encode_gpu_commands(&[GpuCommand::SetScissorRect {
+                x,
+                y,
+                width,
+                height,
+            }]);
+            assert_eq!(
+                decode_gpu_commands(&bytes, &limits),
+                Err(GpuError::MalformedCommandStream)
+            );
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "gpu",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "display"
+))]
+mod m33_gp02 {
+    use wasos_display::{ViewportRect, compose_cpu_frame, render_chrome_rgba};
+    use wasos_protocol::{ChromeBarState, ChromeTabBarItem, GpuError, Rect, VerifiedOrigin};
+
+    #[test]
+    fn gpu_process_render() {
+        let host = wasos_app::boot().unwrap();
+        assert!(host.remove_gpu());
+        host.install_gpu_process().unwrap();
+        assert!(host.provider_ids().contains(&22));
+        assert!(!host.provider_ids().contains(&17));
+
+        let origin = VerifiedOrigin::http_loopback("localhost", Some(8080)).unwrap();
+        let tab = host.open_tab(origin).unwrap();
+        let session = host.tab_session(tab).unwrap();
+        let surf = host
+            .create_tab_surface(tab, Rect::new(0, 56, 320, 240).unwrap())
+            .unwrap();
+        host.activate_tab(tab).unwrap();
+
+        let bytes = include_bytes!("../../../www/scene3d.wasm");
+        let inst = host.spawn_abi_app(session, bytes, 320, 240).unwrap();
+        let report = host
+            .step_interactive_session(session, inst, surf, 16, 16)
+            .unwrap();
+        assert!(report.gpu_submitted);
+
+        let budget = host.gpu_budget_stats().unwrap();
+        assert!(
+            !budget.host_vulkan_initialized,
+            "el host no debe inicializar Vulkan cuando usa el proceso auxiliar GPU"
+        );
+        let pid = host.gpu_child_pid().expect("PID del auxiliar GPU");
+        assert_ne!(pid, std::process::id());
+
+        let rgba = host.render_gpu_offscreen(session, 128, 96).unwrap();
+        assert_eq!(rgba.len(), 128 * 96 * 4);
+        let corner = &rgba[0..4];
+        assert!(
+            rgba.chunks_exact(4).any(|px| px != corner),
+            "el auxiliar GPU debe devolver una escena 3D visible"
+        );
+
+        host.close_tab(tab).unwrap();
+        assert_eq!(
+            host.gpu_stats(),
+            Ok(wasos_app::GpuStats {
+                active_buffers: 0,
+                active_shaders: 0,
+                active_pipelines: 0,
+                total_vram_bytes: 0,
+            })
+        );
+        let after = host.gpu_budget_stats().unwrap();
+        assert_eq!(after.shader_compiles, 0);
+        assert_eq!(after.command_submissions, 0);
+        assert_eq!(after.inflight_work, 0);
+        assert_eq!(after.total_vram_bytes, 0);
+        assert!(!after.host_vulkan_initialized);
+    }
+
+    #[test]
+    fn gpu_process_crash_attack() {
+        let host = wasos_app::boot().unwrap();
+        assert!(host.remove_gpu());
+        host.install_gpu_process().unwrap();
+
+        let origin = VerifiedOrigin::http_loopback("localhost", Some(8080)).unwrap();
+        let t_3d = host.open_tab(origin.clone()).unwrap();
+        let s_3d = host.tab_session(t_3d).unwrap();
+        let surf_3d = host
+            .create_tab_surface(t_3d, Rect::new(0, 56, 320, 240).unwrap())
+            .unwrap();
+        let inst_3d = host
+            .spawn_abi_app(s_3d, include_bytes!("../../../www/scene3d.wasm"), 320, 240)
+            .unwrap();
+
+        let t_2d = host.open_tab(origin).unwrap();
+        let s_2d = host.tab_session(t_2d).unwrap();
+        let surf_2d = host
+            .create_tab_surface(t_2d, Rect::new(0, 56, 320, 240).unwrap())
+            .unwrap();
+        let inst_2d = host
+            .spawn_abi_app(s_2d, include_bytes!("../../../www/index.wasm"), 320, 240)
+            .unwrap();
+
+        host.activate_tab(t_3d).unwrap();
+        assert!(
+            host.step_interactive_session(s_3d, inst_3d, surf_3d, 16, 16)
+                .unwrap()
+                .gpu_submitted
+        );
+        let pid = host.gpu_child_pid().expect("PID auxiliar GPU");
+        assert_ne!(pid, std::process::id());
+
+        host.activate_tab(t_2d).unwrap();
+        assert!(
+            host.step_interactive_session(s_2d, inst_2d, surf_2d, 16, 16)
+                .unwrap()
+                .presented
+                .is_some()
+        );
+
+        // Simular caída abrupta del proceso auxiliar GPU.
+        assert!(host.kill_gpu_child());
+        assert_eq!(host.gpu_child_pid(), None);
+        assert_eq!(
+            host.render_gpu_offscreen(s_3d, 64, 64),
+            Err(GpuError::DeviceUnavailable)
+        );
+        assert!(!host.gpu_budget_stats().unwrap().host_vulkan_initialized);
+
+        // La pestaña 2D, las sesiones y la barra confiable siguen operativas en CPU.
+        assert_eq!(host.tab_session(t_3d), Ok(s_3d));
+        assert_eq!(host.tab_session(t_2d), Ok(s_2d));
+        assert!(
+            host.step_interactive_session(s_2d, inst_2d, surf_2d, 16, 32)
+                .is_ok(),
+            "la pestaña 2D debe seguir ejecutando frames tras caída del auxiliar GPU"
+        );
+        let fb = host
+            .surface_framebuffer(s_2d, surf_2d)
+            .unwrap()
+            .expect("fb 2D");
+        let chrome = render_chrome_rgba(
+            320,
+            56,
+            &[ChromeTabBarItem {
+                label: "Inicio".to_owned(),
+                active: true,
+            }],
+            &ChromeBarState {
+                address_text: "http://localhost:8080/".to_owned(),
+                address_editing: false,
+                address_cursor: 0,
+                host_dialog: false,
+                badge: "GPU·ERR".to_owned(),
+                alert: Some("Auxiliar GPU caido".to_owned()),
+                confirm_prompt: None,
+            },
+        );
+        let composed = compose_cpu_frame(
+            320,
+            296,
+            56,
+            &chrome,
+            320,
+            240,
+            &fb,
+            ViewportRect {
+                x: 0,
+                y: 56,
+                w: 320,
+                h: 240,
+            },
+        )
+        .unwrap();
+        assert_eq!(&composed[..320 * 56 * 4], chrome.as_slice());
+
+        host.close_tab(t_3d).unwrap();
+        host.close_tab(t_2d).unwrap();
+    }
+}
+
+#[cfg(all(
+    feature = "gpu",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "display"
+))]
+mod m33_gp03 {
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+    use wasos_display::{ViewportRect, compose_cpu_frame, render_chrome_rgba};
+    use wasos_protocol::{
+        ChromeBarState, ChromeTabBarItem, GpuError, GpuExecutionBudget, GpuLimits, Rect,
+        VerifiedOrigin,
+    };
+
+    #[test]
+    fn gpu_budget_recovery() {
+        let limits = GpuLimits::default();
+        let budget = GpuExecutionBudget::new(1, 2, 2, 2, 3, 5_000).unwrap();
+
+        let host = wasos_app::boot().unwrap();
+        assert!(host.remove_gpu());
+        host.install_gpu_process_with_budget(limits, budget)
+            .unwrap();
+
+        let origin = VerifiedOrigin::http_loopback("localhost", Some(8080)).unwrap();
+        let t1 = host.open_tab(origin.clone()).unwrap();
+        let s1 = host.tab_session(t1).unwrap();
+        let surf1 = host
+            .create_tab_surface(t1, Rect::new(0, 56, 320, 240).unwrap())
+            .unwrap();
+        host.activate_tab(t1).unwrap();
+
+        let scene_bytes = include_bytes!("../../../www/scene3d.wasm");
+        let i1 = host.spawn_abi_app(s1, scene_bytes, 320, 240).unwrap();
+        assert!(
+            host.step_interactive_session(s1, i1, surf1, 16, 16)
+                .unwrap()
+                .gpu_submitted
+        );
+        assert!(
+            host.step_interactive_session(s1, i1, surf1, 16, 32)
+                .unwrap()
+                .gpu_submitted
+        );
+        // 3.er envío excede `max_command_submissions_per_session = 2` y `max_inflight_per_session = 2`.
+        let third = host
+            .step_interactive_session(s1, i1, surf1, 16, 48)
+            .unwrap();
+        assert!(!third.gpu_submitted);
+
+        let before_close = host.gpu_budget_stats().unwrap();
+        assert_eq!(before_close.shader_compiles, 1);
+        assert_eq!(before_close.command_submissions, 2);
+        assert_eq!(before_close.inflight_work, 2);
+        assert!(before_close.total_vram_bytes > 0);
+
+        // Cerrar sesión 1 reclama el 100 % de compilaciones, envíos, trabajo en vuelo y VRAM.
+        host.close_tab(t1).unwrap();
+        let after_close = host.gpu_budget_stats().unwrap();
+        assert_eq!(after_close.shader_compiles, 0);
+        assert_eq!(after_close.command_submissions, 0);
+        assert_eq!(after_close.inflight_work, 0);
+        assert_eq!(after_close.total_vram_bytes, 0);
+
+        // Sesión 2 puede volver a compilar, enviar y renderizar sin residuo de sesión 1.
+        let t2 = host.open_tab(origin).unwrap();
+        let s2 = host.tab_session(t2).unwrap();
+        let surf2 = host
+            .create_tab_surface(t2, Rect::new(0, 56, 320, 240).unwrap())
+            .unwrap();
+        host.activate_tab(t2).unwrap();
+        let i2 = host.spawn_abi_app(s2, scene_bytes, 320, 240).unwrap();
+        assert!(
+            host.step_interactive_session(s2, i2, surf2, 16, 64)
+                .unwrap()
+                .gpu_submitted
+        );
+        let rgba = host.render_gpu_offscreen(s2, 64, 64).unwrap();
+        assert_eq!(rgba.len(), 64 * 64 * 4);
+        assert_eq!(host.gpu_budget_stats().unwrap().inflight_work, 0);
+
+        host.close_tab(t2).unwrap();
+        assert_eq!(host.gpu_budget_stats().unwrap().total_vram_bytes, 0);
+    }
+
+    #[test]
+    fn gpu_watchdog_timeout_attack() {
+        // Parte A: exceso global entre dos sesiones acotado sin tirar el auxiliar.
+        let limits = GpuLimits::default();
+        let tight_global = GpuExecutionBudget::new(2, 2, 4, 2, 2, 5_000).unwrap();
+        let host = wasos_app::boot().unwrap();
+        assert!(host.remove_gpu());
+        host.install_gpu_process_with_budget(limits, tight_global)
+            .unwrap();
+
+        let origin = VerifiedOrigin::http_loopback("localhost", Some(8080)).unwrap();
+        let scene = include_bytes!("../../../www/scene3d.wasm");
+        let t1 = host.open_tab(origin.clone()).unwrap();
+        let s1 = host.tab_session(t1).unwrap();
+        let surf1 = host
+            .create_tab_surface(t1, Rect::new(0, 56, 320, 240).unwrap())
+            .unwrap();
+        let i1 = host.spawn_abi_app(s1, scene, 320, 240).unwrap();
+        assert!(
+            host.step_interactive_session(s1, i1, surf1, 16, 16)
+                .unwrap()
+                .gpu_submitted
+        );
+        assert!(
+            host.step_interactive_session(s1, i1, surf1, 16, 32)
+                .unwrap()
+                .gpu_submitted
+        );
+
+        let t2 = host.open_tab(origin.clone()).unwrap();
+        let s2 = host.tab_session(t2).unwrap();
+        let surf2 = host
+            .create_tab_surface(t2, Rect::new(0, 56, 320, 240).unwrap())
+            .unwrap();
+        let i2 = host.spawn_abi_app(s2, scene, 320, 240).unwrap();
+        assert!(
+            !host
+                .step_interactive_session(s2, i2, surf2, 16, 48)
+                .unwrap()
+                .gpu_submitted,
+            "sesión 2 debe ser rechazada al agotarse el tope global de trabajo en vuelo"
+        );
+        assert!(host.gpu_child_pid().is_some());
+        host.close_tab(t1).unwrap();
+        host.close_tab(t2).unwrap();
+
+        // Parte B: proveedor controlado colgado; watchdog vence en ~200 ms, mata y recoge el hijo.
+        assert!(host.remove_gpu());
+        let watchdog_budget = GpuExecutionBudget::new(4, 8, 8, 4, 8, 200).unwrap();
+        host.install_gpu_process_with_command(
+            PathBuf::from("/bin/sh"),
+            vec!["-c".to_owned(), "exec sleep 30".to_owned()],
+            limits,
+            watchdog_budget,
+        )
+        .unwrap();
+
+        let t_hang = host.open_tab(origin.clone()).unwrap();
+        let s_hang = host.tab_session(t_hang).unwrap();
+        let t_2d = host.open_tab(origin).unwrap();
+        let s_2d = host.tab_session(t_2d).unwrap();
+        let surf_2d = host
+            .create_tab_surface(t_2d, Rect::new(0, 56, 320, 240).unwrap())
+            .unwrap();
+        let i_2d = host
+            .spawn_abi_app(s_2d, include_bytes!("../../../www/index.wasm"), 320, 240)
+            .unwrap();
+
+        let start = Instant::now();
+        let res = host.render_gpu_offscreen(s_hang, 64, 64);
+        let elapsed = start.elapsed();
+        assert_eq!(res, Err(GpuError::TimedOut));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "watchdog demasiado lento: {elapsed:?}"
+        );
+        assert_eq!(host.gpu_child_pid(), None);
+
+        // La presentación 2D en CPU y la barra confiable siguen operativas.
+        assert!(
+            host.step_interactive_session(s_2d, i_2d, surf_2d, 16, 16)
+                .unwrap()
+                .presented
+                .is_some()
+        );
+        let fb = host
+            .surface_framebuffer(s_2d, surf_2d)
+            .unwrap()
+            .expect("fb 2D");
+        let chrome = render_chrome_rgba(
+            320,
+            56,
+            &[ChromeTabBarItem {
+                label: "Inicio".to_owned(),
+                active: true,
+            }],
+            &ChromeBarState {
+                address_text: "http://localhost:8080/".to_owned(),
+                address_editing: false,
+                address_cursor: 0,
+                host_dialog: false,
+                badge: "CPU·OK".to_owned(),
+                alert: None,
+                confirm_prompt: None,
+            },
+        );
+        let frame = compose_cpu_frame(
+            320,
+            296,
+            56,
+            &chrome,
+            320,
+            240,
+            &fb,
+            ViewportRect {
+                x: 0,
+                y: 56,
+                w: 320,
+                h: 240,
+            },
+        )
+        .unwrap();
+        assert_eq!(&frame[..320 * 56 * 4], chrome.as_slice());
+
+        host.close_tab(t_hang).unwrap();
+        host.close_tab(t_2d).unwrap();
+    }
+}

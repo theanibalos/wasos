@@ -1,0 +1,196 @@
+{
+  "schema_version": 1,
+  "profile_id": "linux-x86_64-third-party-v1",
+  "generated_at": "2026-12-24",
+  "platform": {
+    "os": "linux",
+    "arch": "x86_64",
+    "min_kernel": "5.15",
+    "tested_distro": "Debian 13 (x86_64)",
+    "rust_toolchain": "1.99.1",
+    "rust_edition": "2024",
+    "unsupported_policy": "fail-closed (Unsupported fuera de Linux x86_64)"
+  },
+  "versions": {
+    "critical_crates": {
+      "wasmtime": "51.0.2",
+      "cranelift-codegen": "0.138.2",
+      "rustls": "0.23.49",
+      "aws-lc-rs": "1.20.0",
+      "wgpu": "31.0.1",
+      "cpal": "0.18.2",
+      "libc": "0.2.191"
+    },
+    "native_dependencies": [
+      {
+        "name": "SDL3",
+        "component": "wasos-display",
+        "link_mode": "dynamic-ffi",
+        "license_note": "zlib (verificar versión instalada en host)"
+      },
+      {
+        "name": "ALSA",
+        "component": "wasos-audio (vía cpal)",
+        "link_mode": "dynamic",
+        "license_note": "LGPL-2.1+ (sistema Linux)"
+      },
+      {
+        "name": "Vulkan",
+        "component": "wasos-gpu (vía wgpu)",
+        "link_mode": "dynamic-loader",
+        "license_note": "Apache-2.0 (loader) / driver del sistema (apagada para terceros hasta ensayos físicos)"
+      },
+      {
+        "name": "libavformat/libavcodec/libavutil/libswresample",
+        "component": "wasos-media-helper",
+        "link_mode": "dynamic-helper-only",
+        "license_note": "Debian 13 FFmpeg 7.1.6 (build GPL solo laboratorio; requiere compilación LGPL redistribuible antes de distribuir)"
+      },
+      {
+        "name": "libc",
+        "component": "wasos-worker, wasos-media, wasos-fs, wasos-gpu",
+        "link_mode": "system",
+        "license_note": "Sistema Linux (glibc/musl)"
+      }
+    ]
+  },
+  "mitigations": {
+    "jit_and_process_isolation": [
+      "Sin WASI ambiental: lista blanca estricta wasos_v0",
+      "Un subproceso independiente por pestaña/origen (proveedor 20, wasos-abi-process) sin fallback local en escritorio (UI02)",
+      "Fuel acotado a 20_000_000 por frame y memoria lineal máxima de 8 MiB por defecto (configurable solo por el host)",
+      "Activación de usuario controlada exclusivamente en el padre (TurnActivation consumible una vez por frame y sesión)"
+    ],
+    "linux_kernel_confinement": [
+      "seccomp-bpf estricto con incremento exacto parent + 1 (LX00)",
+      "Lista blanca de FDs (0,1,2 + memfd sellados 3,4), descarte y verificación de capacidades en cero, PR_SET_NO_NEW_PRIVS, PR_SET_DUMPABLE=0, RLIMIT_CORE=0 (LX01)",
+      "Namespaces user/net/mnt/pid vía clone3 + pivot_root en tmpfs solo lectura sin degradación automática (LX02)",
+      "Presupuestos agregados de CPU, memoria y superficie entre pestañas (LX03)"
+    ],
+    "side_channel_and_presentation": [
+      "Reloj monótono grueso en milisegundos (time_now_ms), sin acceso a relojes de alta precisión ni contadores de hardware",
+      "Aislamiento de proceso por origen para contener fugas tipo Spectre entre pestañas o hacia el host",
+      "Transporte de framebuffer por doble slot memfd sellado con 0 bytes RGBA en el canal de control y lectura volátil defensiva (FB02-FB03)",
+      "GPU fuera del proceso de confianza (--gpu-child, proveedor 22, host_vulkan_initialized == false) y apagada por defecto para terceros hasta ensayos físicos de driver (GP01-GP03)"
+    ]
+  },
+  "providers": {
+    "enabled": [
+      "wasos-abi-process (20)",
+      "wasos-display (SDL3 CPU composition)",
+      "wasos-net / wasos-https (rustls + aws-lc-rs)",
+      "wasos-blocks / wasos-cache (verificados por SHA-256)",
+      "wasos-nav / wasos-shell (chrome confiable del host)",
+      "wasos-input / wasos-surface",
+      "wasos-audio (cpal, aislado por sesión)",
+      "wasos-fs (descriptor fijado y selector explícito)",
+      "wasos-storage (efímero por defecto, persistente solo con --storage-dir)",
+      "wasos-media (21, auxiliar aislado sin fallback cwd)"
+    ],
+    "disabled_for_third_party": [
+      "wasos-abi-local (15, reservado solo a pruebas/diagnóstico explícito)",
+      "wasos-gpu in-process (17, prohibido en perfil de terceros)",
+      "wasos-gpu-process (22, apagado por defecto para apps de terceros hasta ensayos físicos de preempción y memoria por driver)"
+    ]
+  },
+  "measured_resources": {
+    "source_evidence": [
+      "docs/evidence/M32.md",
+      "docs/evidence/M33.md"
+    ],
+    "default_linear_memory_bytes": 8388608,
+    "default_frame_fuel": 20000000,
+    "max_wasm_bytes_default": 1048576,
+    "surface_pool_limit_bytes": 67108864,
+    "ipc_control_max_bytes": 65536,
+    "ipc_bulk_max_bytes": 8388588,
+    "shared_frame_control_rgba_bytes": 0,
+    "media_helper_4k_rlimit_as_mib": 1024,
+    "media_helper_4k_rlimit_cpu_secs": 60,
+    "gpu_process_watchdog_note": "Watchdog O_NONBLOCK + poll mata y recoge --gpu-child; no acredita preempción del trabajo ya enviado al driver/hardware GPU"
+  },
+  "required_controls": {
+    "evidence_files": [
+      "docs/evidence/M31.md",
+      "docs/evidence/M32.md",
+      "docs/evidence/M33.md",
+      "docs/evidence/DEP01.md",
+      "docs/evidence/FZ01.md",
+      "docs/evidence/TLS01.md",
+      "docs/evidence/IPC01.md",
+      "docs/evidence/IPC02.md",
+      "docs/evidence/IPC03.md",
+      "docs/evidence/IPC04.md"
+    ],
+    "dependency_audit": {
+      "script": "scripts/audit-deps.py",
+      "policy": "scripts/deps-audit-policy.json",
+      "advisories": "scripts/deps-advisories.json"
+    },
+    "fuzz_campaign": {
+      "runner": "scripts/run-fuzz.py",
+      "corpus_dir": "scripts/fuzz/corpus",
+      "targets": [
+        "ipc",
+        "abi",
+        "manifest",
+        "url",
+        "ws",
+        "mp4",
+        "h264",
+        "aac"
+      ]
+    },
+    "security_doc": "SECURITY.md",
+    "release_manual": "docs/PUBLICACION.md",
+    "human_decision_doc": "docs/DECISION_PUBLICACION.md",
+    "media_helper_no_cwd_fallback": {
+      "file": "crates/wasos-app/src/host/media/fixture.rs",
+      "forbidden_pattern": "PathBuf::from(\"target/wasos-media-helper\")"
+    }
+  },
+  "exposed_routes": [
+    {
+      "route": "HTTPS/TLS/WS (wasos-https, wasos-net)",
+      "evidence": "docs/evidence/TLS01.md",
+      "control": "rustls + aws-lc-rs, verificación X.509/SNI, guardia SSRF y fijación de IP"
+    },
+    {
+      "route": "ABI IPC v1 (wasos-worker, proveedor 20)",
+      "evidence": "docs/evidence/IPC01.md",
+      "control": "Enmarcado de 20 bytes, deadline absoluto O_NONBLOCK + poll, correlación única"
+    },
+    {
+      "route": "Puentes wasos_v0 BR01-BR09 en hijo aislado",
+      "evidence": "docs/evidence/M31.md",
+      "control": "Paridad IPC v1, limpieza ante trap/cierre/SIGKILL, cuotas por sesión y globales"
+    },
+    {
+      "route": "Framebuffer compartido memfd (FB01-FB03)",
+      "evidence": "docs/evidence/M32.md",
+      "control": "Doble slot sellado, 0 B RGBA en canal de control, lectura volátil defensiva"
+    },
+    {
+      "route": "Auxiliar multimedia wasos-media-helper (proveedor 21)",
+      "evidence": "docs/evidence/M31.md",
+      "control": "Ruta absoluta explícita o hermano inmediato de current_exe(), sin fallback cwd"
+    },
+    {
+      "route": "Auxiliar GPU --gpu-child (proveedor 22)",
+      "evidence": "docs/evidence/M33.md",
+      "control": "Sin inicialización Vulkan en host; apagada por defecto para apps de terceros"
+    },
+    {
+      "route": "Chrome confiable SDL3 (barra y confirmaciones)",
+      "evidence": "docs/evidence/M33.md",
+      "control": "Validación estricta de rectángulos de contenido y composición CPU sin Vulkan"
+    }
+  ],
+  "operations": {
+    "incident_channel": "seguridad-wasos (triage interno y aviso privado de vulnerabilidades)",
+    "sla_triage_hours": 24,
+    "sla_critical_patch_days": 7,
+    "update_procedure": "Publicar paquete versionado con manifiesto SHA-256, verificar firma/hash y sustituir atómicamente binarios hermanos (wasos-desktop, wasos-media-helper).",
+    "rollback_procedure": "Conservar la versión previa verificada; revertir de forma atómica los binarios hermanos, revocar la versión afectada en manifiesto y limpiar sesiones activas antes de reiniciar."
+  }
+}

@@ -60,7 +60,9 @@ pub(super) fn register_core_hostcalls(linker: &mut Linker<AbiHostState>) -> Resu
                 let Some(ev) = caller.data_mut().events.pop_front() else {
                     return 0;
                 };
-                if matches!(ev.kind, AbiEventKind::MouseDown | AbiEventKind::KeyDown) {
+                if matches!(ev.kind, AbiEventKind::MouseDown | AbiEventKind::KeyDown)
+                    && !caller.data().activation_used_in_frame
+                {
                     caller.data_mut().user_activated = true;
                 }
                 let encoded = ev.encode();
@@ -169,6 +171,7 @@ pub(super) fn register_core_hostcalls(linker: &mut Linker<AbiHostState>) -> Resu
                 };
                 let st = caller.data_mut();
                 st.user_activated = false;
+                st.activation_used_in_frame = true;
                 st.pending_nav = Some(req);
                 1
             },

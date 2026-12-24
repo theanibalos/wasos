@@ -1,5 +1,8 @@
 # Guía para crear apps en WasOS (`wasos_v0`)
 
+> [!NOTE]
+> Esta guía es para **quien crea y publica aplicaciones `.wasm`**. No necesitas compilar ni modificar el navegador WasOS. Si buscas compilar o publicar el **navegador/host**, consulta [DESARROLLO.md](DESARROLLO.md) y [PUBLICACION.md](PUBLICACION.md).
+
 Una aplicación WasOS es **un único archivo `.wasm` sin WASI ni SDK obligatorio**. Puedes escribirla en Rust, C, Zig, AssemblyScript o WAT siempre que respete el contrato `wasos_v0`.
 
 La fuente de verdad del validador está en [crates/wasos-worker/src/abi/validate.rs](../crates/wasos-worker/src/abi/validate.rs) y las demos de referencia en [examples/](../examples).
@@ -117,6 +120,19 @@ cp app.wasm www/
 ./dev run http://localhost:8080/app.wasm
 ```
 *(No hace falta archivo `.wasman` si no usas recursos empaquetados.)*
+
+---
+
+## 4. Cómo publicar tu app `.wasm`
+
+1. **Alojamiento HTTPS:** sirve `app.wasm` por HTTPS con `Content-Type: application/wasm` (para pruebas locales vale `http://localhost:8080/`).
+2. **Sin WASI ni scripts de build:** sube únicamente el artefacto `.wasm` compilado; el navegador no ejecuta `build.rs`, JavaScript ni instaladores.
+3. **Respeta las cuotas por defecto:**
+   - Tamaño `.wasm`: hasta `1 MiB` (`1_048_576` B) por defecto.
+   - Memoria lineal: hasta `8 MiB` (`8_388_608` B) por defecto.
+   - Fuel por frame: `20_000_000`.
+4. **Recursos grandes (opcional):** si tu app necesita datos externos mayores, publícalos mediante manifiesto `.wasman` con bloques verificados por SHA-256.
+5. **Estado del SDK:** el adaptador `examples/egui_demo/egui_wasos.rs` muestra cómo encapsular `wasos_v0` en Rust; el crate independiente `wasos-sdk` (wrappers seguros sin `extern "C"` ni `unsafe`) está planificado fuera del repositorio del host tras M34.
 
 ---
 

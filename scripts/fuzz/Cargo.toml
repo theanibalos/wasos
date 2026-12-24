@@ -1,0 +1,13 @@
+[package]
+name = "wasos-fuzz-harness"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+wasos-protocol = { path = "../../crates/wasos-protocol" }
+wasos-worker = { path = "../../crates/wasos-worker" }
+wasos-https = { path = "../../crates/wasos-https" }
+wasos-media = { path = "../../crates/wasos-media" }

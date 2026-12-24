@@ -103,6 +103,7 @@ mod fs_abi_tests {
         std::fs::write(dir.path().join("exp.txt"), b"").unwrap();
 
         let s1 = host.open_session().unwrap();
+        host.focus_session(s1.id()).unwrap();
         let origin = VerifiedOrigin::https("app.example", None).unwrap();
         let route = AppRoute::parse("/").unwrap();
         host.host_navigate(s1.id(), origin, route).unwrap();
@@ -212,6 +213,7 @@ mod fs_abi_tests {
 
         let s1 = host.open_session().unwrap();
         let s2 = host.open_session().unwrap();
+        host.focus_session(s1.id()).unwrap();
         let origin = VerifiedOrigin::https("app.example", None).unwrap();
         let route = AppRoute::parse("/").unwrap();
         host.host_navigate(s1.id(), origin.clone(), route.clone())
@@ -443,6 +445,7 @@ mod fs_abi_tests {
         write_sparse_marked_file(&file_path, size, head, tail);
 
         let s1 = host.open_session().unwrap();
+        host.focus_session(s1.id()).unwrap();
         let origin = VerifiedOrigin::https("player.example", None).unwrap();
         let route = AppRoute::parse("/").unwrap();
         host.host_navigate(s1.id(), origin, route).unwrap();
@@ -553,6 +556,7 @@ mod fs_abi_tests {
         std::fs::write(&decoy, b"SWAPPED-SECRET-DATA").unwrap();
 
         let s1 = host.open_session().unwrap();
+        host.focus_session(s1.id()).unwrap();
         let origin = VerifiedOrigin::https("player.example", None).unwrap();
         let route = AppRoute::parse("/").unwrap();
         host.host_navigate(s1.id(), origin, route).unwrap();
@@ -689,6 +693,7 @@ mod fs_abi_tests {
 
         let s1 = host.open_session().unwrap();
         let s2 = host.open_session().unwrap();
+        host.focus_session(s1.id()).unwrap();
         let origin = VerifiedOrigin::https("player.example", None).unwrap();
         let route = AppRoute::parse("/").unwrap();
         let nav1 = host
@@ -921,6 +926,7 @@ mod fs_abi_tests {
 
         let s1 = host.open_session().unwrap();
         let s2 = host.open_session().unwrap();
+        host.focus_session(s1.id()).unwrap();
         let origin = VerifiedOrigin::https("player.example", None).unwrap();
         let route = AppRoute::parse("/").unwrap();
         let nav1 = host
@@ -1103,6 +1109,7 @@ mod fs_abi_tests {
 
         let s1 = host.open_session().unwrap();
         let s2 = host.open_session().unwrap();
+        host.focus_session(s1.id()).unwrap();
         let origin = VerifiedOrigin::https("player.example", None).unwrap();
         let route = AppRoute::parse("/").unwrap();
         let nav1 = host
@@ -1323,6 +1330,7 @@ mod fs_abi_tests {
         std::fs::write(&real_in_sub, b"REAL-SUB").unwrap();
 
         let s1 = host.open_session().unwrap();
+        host.focus_session(s1.id()).unwrap();
         let origin = VerifiedOrigin::https("player.example", None).unwrap();
         let route = AppRoute::parse("/").unwrap();
         let nav1 = host.host_navigate(s1.id(), origin, route).unwrap();

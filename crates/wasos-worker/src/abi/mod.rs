@@ -42,6 +42,7 @@ pub(super) struct AbiHostState {
     pub(super) pending_frame: Option<(u32, u32, Vec<u8>)>,
     pub(super) logs: Vec<String>,
     pub(super) user_activated: bool,
+    pub(super) activation_used_in_frame: bool,
     pub(super) pending_nav: Option<AbiNavRequest>,
     pub(super) gpu_bridge: Option<*mut dyn GpuBridge>,
     pub(super) gpu_submitted: bool,
@@ -115,8 +116,7 @@ impl AbiInstance {
         Engine::new(&config).map_err(|_| AbiError::ExecutionFailed)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) fn instantiate(
         owner: SessionId,
         engine: &Engine,
@@ -138,7 +138,7 @@ impl AbiInstance {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) fn instantiate_with_media(
         owner: SessionId,
         engine: &Engine,
@@ -216,6 +216,7 @@ impl AbiInstance {
             pending_frame: None,
             logs: Vec::new(),
             user_activated: false,
+            activation_used_in_frame: false,
             pending_nav: None,
             gpu_bridge: None,
             gpu_submitted: false,
@@ -395,7 +396,7 @@ impl AbiInstance {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) fn step_frame(
         &mut self,
         dt_ms: u32,
@@ -414,8 +415,7 @@ impl AbiInstance {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) fn step_frame_with_media(
         &mut self,
         dt_ms: u32,
@@ -460,6 +460,7 @@ impl AbiInstance {
             st.pending_frame = None;
             st.logs.clear();
             st.user_activated = false;
+            st.activation_used_in_frame = false;
             st.pending_nav = None;
             st.gpu_submitted = false;
         }
@@ -538,6 +539,7 @@ impl AbiInstance {
         let st = self.store.data_mut();
         st.events.clear();
         st.user_activated = false;
+        st.activation_used_in_frame = false;
         Ok(AbiFrameReport {
             presented: st.pending_frame.take(),
             events_consumed: st.events_consumed,

@@ -11,6 +11,12 @@ pub const GPU_DEFAULT_MAX_SHADERS_PER_SESSION: usize = 16;
 pub const GPU_DEFAULT_MAX_PIPELINES_PER_SESSION: usize = 16;
 pub const GPU_DEFAULT_MAX_DRAW_CALLS_PER_FRAME: usize = 1024;
 pub const GPU_DEFAULT_MAX_VERTICES_PER_FRAME: u32 = 2_000_000;
+pub const GPU_DEFAULT_MAX_SHADER_COMPILES_PER_SESSION: usize = 32;
+pub const GPU_DEFAULT_MAX_SHADER_COMPILES_GLOBAL: usize = 128;
+pub const GPU_DEFAULT_MAX_COMMAND_SUBMISSIONS_PER_SESSION: usize = 4096;
+pub const GPU_DEFAULT_MAX_INFLIGHT_PER_SESSION: usize = 64;
+pub const GPU_DEFAULT_MAX_INFLIGHT_GLOBAL: usize = 256;
+pub const GPU_DEFAULT_WATCHDOG_TIMEOUT_MS: u64 = 2_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GpuHandle(pub u32);
@@ -313,6 +319,62 @@ pub enum GpuError {
     MalformedCommandStream,
     DeviceUnavailable,
     RenderFailed,
+    TimedOut,
+}
+
+/// Presupuesto de ejecución y watchdog GPU por sesión y global (GP03).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuExecutionBudget {
+    pub max_shader_compiles_per_session: usize,
+    pub max_shader_compiles_global: usize,
+    pub max_command_submissions_per_session: usize,
+    pub max_inflight_per_session: usize,
+    pub max_inflight_global: usize,
+    pub watchdog_timeout_ms: u64,
+}
+
+impl GpuExecutionBudget {
+    pub fn new(
+        max_shader_compiles_per_session: usize,
+        max_shader_compiles_global: usize,
+        max_command_submissions_per_session: usize,
+        max_inflight_per_session: usize,
+        max_inflight_global: usize,
+        watchdog_timeout_ms: u64,
+    ) -> Result<Self, GpuError> {
+        if max_shader_compiles_per_session == 0
+            || max_shader_compiles_global == 0
+            || max_command_submissions_per_session == 0
+            || max_inflight_per_session == 0
+            || max_inflight_global == 0
+            || watchdog_timeout_ms == 0
+            || max_shader_compiles_per_session > max_shader_compiles_global
+            || max_inflight_per_session > max_inflight_global
+        {
+            return Err(GpuError::InvalidLimits);
+        }
+        Ok(Self {
+            max_shader_compiles_per_session,
+            max_shader_compiles_global,
+            max_command_submissions_per_session,
+            max_inflight_per_session,
+            max_inflight_global,
+            watchdog_timeout_ms,
+        })
+    }
+}
+
+impl Default for GpuExecutionBudget {
+    fn default() -> Self {
+        Self {
+            max_shader_compiles_per_session: GPU_DEFAULT_MAX_SHADER_COMPILES_PER_SESSION,
+            max_shader_compiles_global: GPU_DEFAULT_MAX_SHADER_COMPILES_GLOBAL,
+            max_command_submissions_per_session: GPU_DEFAULT_MAX_COMMAND_SUBMISSIONS_PER_SESSION,
+            max_inflight_per_session: GPU_DEFAULT_MAX_INFLIGHT_PER_SESSION,
+            max_inflight_global: GPU_DEFAULT_MAX_INFLIGHT_GLOBAL,
+            watchdog_timeout_ms: GPU_DEFAULT_WATCHDOG_TIMEOUT_MS,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

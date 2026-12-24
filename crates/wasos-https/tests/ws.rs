@@ -150,3 +150,92 @@ fn ws_rfc6455_invalid_frames_rejected() {
     let mut nc_conn = StreamWsConnection::new(PipeMock::new(non_canon), Vec::new(), 1024);
     assert_eq!(nc_conn.recv_message(1024), Err(WsError::InvalidFrame));
 }
+
+#[test]
+fn ws_tls_provider_handshake_and_masking() {
+    use std::net::TcpListener;
+    use std::thread;
+    use wasos_https::HttpsService;
+    use wasos_protocol::{WsLimits, WsTransport};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback ws");
+    let addr = listener.local_addr().expect("local addr");
+
+    let server = thread::spawn(move || {
+        let mut seen_keys = Vec::with_capacity(2);
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut req_buf = Vec::new();
+            let mut byte = [0u8; 1];
+            while !req_buf.ends_with(b"\r\n\r\n") {
+                let n = stream.read(&mut byte).expect("read header");
+                assert!(n > 0, "eof en cabecera HTTP");
+                req_buf.push(byte[0]);
+            }
+            let req_text = std::str::from_utf8(&req_buf).expect("utf8 header");
+            let key = req_text
+                .split("\r\n")
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("sec-websocket-key")
+                        .then(|| value.trim().to_owned())
+                })
+                .expect("Sec-WebSocket-Key presente");
+            assert_eq!(key.len(), 24, "clave WS debe tener 24 caracteres base64");
+            seen_keys.push(key.clone());
+
+            let accept = compute_accept_key(&key);
+            let resp = format!(
+                "HTTP/1.1 101 Switching Protocols\r\n\
+                 Upgrade: websocket\r\n\
+                 Connection: Upgrade\r\n\
+                 Sec-WebSocket-Accept: {accept}\r\n\r\n"
+            );
+            stream.write_all(resp.as_bytes()).expect("write 101");
+            stream.flush().expect("flush 101");
+
+            let mut hdr = [0u8; 2];
+            stream.read_exact(&mut hdr).expect("read frame hdr");
+            assert_eq!(hdr[0], 0x81, "trama texto FIN esperada");
+            assert_ne!(hdr[1] & 0x80, 0, "trama cliente debe ir enmascarada");
+            let len = (hdr[1] & 0x7f) as usize;
+            let mut mask = [0u8; 4];
+            stream.read_exact(&mut mask).expect("read mask");
+            let mut payload = vec![0u8; len];
+            stream.read_exact(&mut payload).expect("read payload");
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b ^= mask[i & 3];
+            }
+            assert_eq!(payload, b"ping-tls01");
+
+            let reply = server_frame(true, 0, 0x1, false, b"pong-tls01");
+            stream.write_all(&reply).expect("write reply");
+            stream.flush().expect("flush reply");
+        }
+        seen_keys
+    });
+
+    let transport = HttpsService::new().ws_transport();
+    let url = WsUrl::parse(&format!("ws://127.0.0.1:{}/live", addr.port())).expect("ws url");
+    let cancel = AtomicBool::new(false);
+
+    for _ in 0..2 {
+        let mut conn = transport
+            .connect(addr, &url, WsLimits::default(), &cancel)
+            .expect("connect ws");
+        conn.send_message(&WsMessage::text(b"ping-tls01".to_vec()))
+            .expect("send text");
+        let msg = (0..50)
+            .find_map(|_| conn.recv_message(1024).expect("recv ok"))
+            .expect("some message");
+        assert_eq!(msg.kind, WsMessageKind::Text);
+        assert_eq!(msg.payload, b"pong-tls01");
+    }
+
+    let seen_keys = server.join().expect("server thread");
+    assert_eq!(seen_keys.len(), 2);
+    assert_ne!(
+        seen_keys[0], seen_keys[1],
+        "secure_random debe generar nonces distintos por conexión"
+    );
+}

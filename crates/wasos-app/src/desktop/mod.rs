@@ -8,7 +8,9 @@ use loader::{
     poll_active_native_pick,
 };
 
-use crate::{Host, boot};
+use crate::Host;
+use std::collections::BTreeMap;
+use std::sync::mpsc::Receiver;
 use wasos_protocol::{AbiError, AbiEvent, AbiEventKind, AbiFrameReport, VerifiedOrigin};
 
 struct ActiveNativePick {
@@ -21,12 +23,96 @@ struct DesktopTab {
     session: wasos_protocol::SessionId,
     surface: wasos_protocol::SurfaceId,
     instance: Option<wasos_protocol::AbiInstanceId>,
+    #[allow(dead_code)]
+    frame_gen: u64,
     origin: VerifiedOrigin,
     label: String,
     url: String,
     badge: String,
     alert: Option<String>,
     pending_resize: Option<(u32, u32)>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingFrameTicket {
+    tab: wasos_protocol::TabId,
+    session: wasos_protocol::SessionId,
+    instance: wasos_protocol::AbiInstanceId,
+    #[allow(dead_code)]
+    frame_gen: u64,
+}
+
+#[allow(dead_code)]
+struct PendingFrameSlot {
+    ticket: PendingFrameTicket,
+    rx: Receiver<Result<AbiFrameReport, AbiError>>,
+}
+
+/// Cola acotada (máximo 1 frame en vuelo por `TabId`) que desacopla la espera del
+/// subproceso hijo del bombeo SDL y descarta cualquier resultado tardío cuya
+/// `(session, instance, frame_gen)` ya no coincida con la pestaña viva.
+#[allow(dead_code)]
+#[derive(Default)]
+struct TabFrameQueue {
+    slots: BTreeMap<u64, PendingFrameSlot>,
+}
+
+#[allow(dead_code)]
+impl TabFrameQueue {
+    fn submit(
+        &mut self,
+        ticket: PendingFrameTicket,
+        rx: Receiver<Result<AbiFrameReport, AbiError>>,
+    ) -> bool {
+        if self.slots.contains_key(&ticket.tab.0) {
+            return false;
+        }
+        self.slots
+            .insert(ticket.tab.0, PendingFrameSlot { ticket, rx });
+        true
+    }
+
+    fn is_pending(&self, tab: wasos_protocol::TabId) -> bool {
+        self.slots.contains_key(&tab.0)
+    }
+
+    fn has_pending(&self) -> bool {
+        !self.slots.is_empty()
+    }
+
+    fn cancel(&mut self, tab: wasos_protocol::TabId) {
+        self.slots.remove(&tab.0);
+    }
+
+    fn poll_for_tab(&mut self, tab: &DesktopTab) -> Option<Result<AbiFrameReport, AbiError>> {
+        let slot = self.slots.get(&tab.tab.0)?;
+        match slot.rx.try_recv() {
+            Ok(res) => {
+                let slot = self.slots.remove(&tab.tab.0)?;
+                if slot.ticket.session == tab.session
+                    && tab.instance == Some(slot.ticket.instance)
+                    && slot.ticket.frame_gen == tab.frame_gen
+                {
+                    Some(res)
+                } else {
+                    None
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                let slot = self.slots.remove(&tab.tab.0)?;
+                if slot.ticket.session == tab.session
+                    && tab.instance == Some(slot.ticket.instance)
+                    && slot.ticket.frame_gen == tab.frame_gen
+                {
+                    Some(Err(AbiError::ExecutionFailed))
+                } else {
+                    None
+                }
+            }
+        }
+    }
 }
 
 enum TabFrameOutcome {
@@ -104,7 +190,7 @@ pub(super) fn run_desktop_window(
 
     // La superficie de Vulkan pertenece al host y debe caer antes que la ventana SDL.
     let mut window;
-    let host = match boot() {
+    let host = match crate::boot_desktop() {
         Ok(h) => h,
         Err(err) => {
             eprintln!("error arrancando host: {err:?}");
@@ -214,9 +300,8 @@ pub(super) fn run_desktop_window(
             && tabs[0].instance.is_some()
             && let Ok(Some(entry)) = host.nav_current(tabs[0].session)
         {
-            let helper = std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().map(|dir| dir.join("wasos-media-helper")));
+            let helper =
+                Host::resolve_media_helper_path_with(None, std::env::current_exe().ok().as_deref());
             match helper {
                 Some(helper_path) => {
                     if let Err(err) = host.media_open_mp4_fixture(

@@ -1,4 +1,5 @@
-use super::Host;
+use super::{Host, TurnActivation};
+use std::cell::RefCell;
 use wasos_protocol::{
     ClipboardBridge, ClipboardLimits, DuplicateProvider, FocusTarget, InputError, InputEvent,
     Provider, SessionId, ShellError, TabId,
@@ -39,14 +40,31 @@ pub(crate) trait InputBackend {
 
 pub(super) struct HostClipboardBridge<'a> {
     pub(super) input: &'a mut dyn InputBackend,
+    pub(super) activation: &'a RefCell<TurnActivation>,
 }
 
 impl ClipboardBridge for HostClipboardBridge<'_> {
     fn read_text(&self, session: SessionId) -> Result<String, InputError> {
+        match self.input.focus() {
+            FocusTarget::HostDialog => return Err(InputError::HostDialogActive),
+            FocusTarget::Session(sid) if sid == session => {}
+            FocusTarget::None | FocusTarget::Session(_) => return Err(InputError::NotFocused),
+        }
+        if !self.activation.borrow_mut().consume(session) {
+            return Err(InputError::NotFocused);
+        }
         self.input.read_clipboard(session)
     }
 
     fn write_text(&mut self, session: SessionId, text: &str) -> Result<(), InputError> {
+        match self.input.focus() {
+            FocusTarget::HostDialog => return Err(InputError::HostDialogActive),
+            FocusTarget::Session(sid) if sid == session => {}
+            FocusTarget::None | FocusTarget::Session(_) => return Err(InputError::NotFocused),
+        }
+        if !self.activation.borrow_mut().consume(session) {
+            return Err(InputError::NotFocused);
+        }
         self.input.write_clipboard(session, text)
     }
 }
@@ -67,7 +85,15 @@ impl Host {
         Ok(())
     }
 
+    pub(super) fn session_has_activation_focus(&self, session: SessionId) -> bool {
+        match self.input.borrow().as_ref() {
+            Some((_, backend)) => backend.focus() == FocusTarget::Session(session),
+            None => true,
+        }
+    }
+
     pub(super) fn sync_input_focus(&self, next: Option<SessionId>) {
+        self.turn_activation.borrow_mut().clear();
         if let Some((_, backend)) = self.input.borrow_mut().as_mut()
             && backend.focus() != FocusTarget::HostDialog
         {
@@ -96,6 +122,7 @@ impl Host {
     }
 
     pub fn focus_session(&self, session: SessionId) -> Result<(), InputError> {
+        self.turn_activation.borrow_mut().clear();
         let mut input = self.input.borrow_mut();
         let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
         if !self.sessions.borrow().contains_key(&session.0) {
@@ -105,6 +132,7 @@ impl Host {
     }
 
     pub fn clear_input_focus(&self) -> Result<(), InputError> {
+        self.turn_activation.borrow_mut().clear();
         let mut input = self.input.borrow_mut();
         let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
         backend.clear_focus();
@@ -112,6 +140,7 @@ impl Host {
     }
 
     pub fn enter_host_dialog(&self) -> Result<(), InputError> {
+        self.turn_activation.borrow_mut().clear();
         let mut input = self.input.borrow_mut();
         let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
         backend.enter_host_dialog();
@@ -128,6 +157,7 @@ impl Host {
     }
 
     pub fn leave_host_dialog_to(&self, next: Option<SessionId>) -> Result<(), InputError> {
+        self.turn_activation.borrow_mut().clear();
         let mut input = self.input.borrow_mut();
         let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
         backend.leave_host_dialog(next);
@@ -235,6 +265,7 @@ impl Host {
     }
 
     pub fn remove_input(&self) -> bool {
+        self.turn_activation.borrow_mut().clear();
         let Some((id, mut backend)) = self.input.take() else {
             return false;
         };

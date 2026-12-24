@@ -283,7 +283,7 @@ impl TestTlsServer {
         let key =
             PrivateKeyDer::from_pem_slice(&pki.leaf_key_pem).expect("clave privada PEM válida");
         let server_config = Arc::new(
-            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            ServerConfig::builder_with_provider(crate::tls_crypto_provider())
                 .with_safe_default_protocol_versions()
                 .expect("protocolos TLS por defecto")
                 .with_no_client_auth()

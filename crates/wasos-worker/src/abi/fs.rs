@@ -52,7 +52,11 @@ pub(super) fn register_fs_and_clipboard_hostcalls(
                 let Some(bridge_ptr) = caller.data().fs_bridge else {
                     return -6;
                 };
-                caller.data_mut().user_activated = false;
+                {
+                    let st = caller.data_mut();
+                    st.user_activated = false;
+                    st.activation_used_in_frame = true;
+                }
                 // SAFETY: `HostBridgeScope` mantiene válido `fs_bridge` durante la llamada al host.
                 let res = unsafe { (&mut *bridge_ptr).start_pick_file(session, rights) };
                 match res {
@@ -336,7 +340,11 @@ pub(super) fn register_fs_and_clipboard_hostcalls(
                 let Some(bridge_ptr) = caller.data().clipboard_bridge else {
                     return -6;
                 };
-                caller.data_mut().user_activated = false;
+                {
+                    let st = caller.data_mut();
+                    st.user_activated = false;
+                    st.activation_used_in_frame = true;
+                }
                 // SAFETY: `HostBridgeScope` mantiene válido `clipboard_bridge` durante la llamada al host.
                 let res = unsafe { (&*bridge_ptr).read_text(session) };
                 match res {
@@ -397,7 +405,11 @@ pub(super) fn register_fs_and_clipboard_hostcalls(
                 let Some(bridge_ptr) = caller.data().clipboard_bridge else {
                     return -6;
                 };
-                caller.data_mut().user_activated = false;
+                {
+                    let st = caller.data_mut();
+                    st.user_activated = false;
+                    st.activation_used_in_frame = true;
+                }
                 // SAFETY: `HostBridgeScope` mantiene válido `clipboard_bridge` durante la llamada al host.
                 let res = unsafe { (&mut *bridge_ptr).write_text(session, &text) };
                 match res {

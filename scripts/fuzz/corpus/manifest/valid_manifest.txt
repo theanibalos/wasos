@@ -1,0 +1,2 @@
+WASMAN01	1	Demo
+app.wasm	/app.wasm	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	1024	/app.index

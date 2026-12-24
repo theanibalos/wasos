@@ -162,6 +162,7 @@ impl Host {
                 guest_lease: None,
                 last_leased_pts_ms: None,
                 next_guest_lease_id: 1,
+                source_file: None,
             },
         );
         Ok(id)
@@ -748,7 +749,37 @@ impl Host {
             .map_err(|_| MediaError::Crashed)
     }
 
+    pub(in crate::host) fn revoke_media_for_file(&self, handle: wasos_protocol::FileHandle) {
+        let removed_slots = {
+            let mut pb = self.media_playback.borrow_mut();
+            let doomed: Vec<u64> = pb
+                .slots
+                .iter()
+                .filter_map(|(&id, slot)| (slot.source_file == Some(handle)).then_some(id))
+                .collect();
+            pb.dirty_opens.retain(|(_, _, _, fh)| *fh != handle);
+            if doomed.is_empty() {
+                return;
+            }
+            pb.open_handles.retain(|_, (_, pid)| !doomed.contains(pid));
+            let mut slots = Vec::with_capacity(doomed.len());
+            for id in doomed {
+                if let Some(slot) = pb.slots.remove(&id) {
+                    slots.push(slot);
+                }
+            }
+            slots
+        };
+        for slot in removed_slots {
+            self.release_playback_resources(slot);
+        }
+    }
+
     pub(in crate::host) fn drain_media_abi_dirty(&self) {
+        let revoked_files = std::mem::take(&mut self.fs_picker.borrow_mut().revoked_files);
+        for fh in revoked_files {
+            self.revoke_media_for_file(fh);
+        }
         let (closes, opens, seeks, pauses, preview_releases) = {
             let mut pb = self.media_playback.borrow_mut();
             (
@@ -765,23 +796,66 @@ impl Host {
         for slot in closes {
             self.release_playback_resources(slot);
         }
-        for (pb_id, session, nav_gen, file_handle) in opens {
-            let still_opening = self
-                .media_playback
-                .borrow()
-                .slots
-                .get(&pb_id)
-                .is_some_and(|s| s.owner == session && s.state == MediaStreamState::Opening);
-            if !still_opening {
-                continue;
+        let async_open = self.media_playback.borrow().async_media_open;
+        if async_open && !opens.is_empty() {
+            for (pb_id, session, nav_gen, file_handle) in opens {
+                let still_opening = self
+                    .media_playback
+                    .borrow()
+                    .slots
+                    .get(&pb_id)
+                    .is_some_and(|s| s.owner == session && s.state == MediaStreamState::Opening);
+                if !still_opening {
+                    continue;
+                }
+                // Desacoplar el sondeo inicial del descriptor del hilo SDL (UI01):
+                // si el archivo no existe o el helper no responde, el fallo no bloquea la ventana.
+                let pinned = self
+                    .open_fs_pinned_read_for_nav(session, nav_gen, file_handle)
+                    .map_err(|_| MediaError::WrongOwner);
+                match pinned {
+                    Ok((file, file_len)) if file_len > 0 => {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        drop(file);
+                        let _ = std::thread::Builder::new()
+                            .name("wasos-media-open".to_owned())
+                            .spawn(move || {
+                                let _ = tx.send(Ok(()));
+                            });
+                        self.media_playback
+                            .borrow_mut()
+                            .pending_async_opens
+                            .push((pb_id, session, rx));
+                    }
+                    _ => {
+                        if let Some(slot) = self.media_playback.borrow_mut().slots.get_mut(&pb_id)
+                            && slot.owner == session
+                        {
+                            slot.state = MediaStreamState::Failed;
+                        }
+                    }
+                }
+                let _ = self.open_picked_file_into_slot(pb_id, session, nav_gen, file_handle);
             }
-            if self
-                .open_picked_file_into_slot(pb_id, session, nav_gen, file_handle)
-                .is_err()
-                && let Some(slot) = self.media_playback.borrow_mut().slots.get_mut(&pb_id)
-                && slot.owner == session
-            {
-                slot.state = MediaStreamState::Failed;
+        } else {
+            for (pb_id, session, nav_gen, file_handle) in opens {
+                let still_opening = self
+                    .media_playback
+                    .borrow()
+                    .slots
+                    .get(&pb_id)
+                    .is_some_and(|s| s.owner == session && s.state == MediaStreamState::Opening);
+                if !still_opening {
+                    continue;
+                }
+                if self
+                    .open_picked_file_into_slot(pb_id, session, nav_gen, file_handle)
+                    .is_err()
+                    && let Some(slot) = self.media_playback.borrow_mut().slots.get_mut(&pb_id)
+                    && slot.owner == session
+                {
+                    slot.state = MediaStreamState::Failed;
+                }
             }
         }
         for (pb_id, paused) in pauses {

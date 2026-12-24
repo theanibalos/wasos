@@ -2,11 +2,24 @@
 
 Un navegador nativo para abrir aplicaciones WebAssembly desde una URL o un archivo local. La apuesta es que publicar software sea tan sencillo como compartir un enlace.
 
-## Desarrollo
+En este repositorio conviven **dos mundos separados**:
 
-[Manual de desarrollo](docs/DESARROLLO.md) · `./dev --help`
+1. **El Navegador WasOS (Host / Runtime)** — el motor nativo, el aislamiento en subprocesos y los controles de seguridad.
+2. **Herramientas para crear y publicar apps `.wasm` (Guest / Ecosistema)** — independientes del navegador; un autor de apps no necesita compilar el host ni depender de sus crates.
+
+## 1. El Navegador WasOS (Host / Runtime)
+
+- **Rutas:** `crates/` (runtime, ABI, sandbox, red, display, GPU, media), `scripts/` (auditoría, fuzzing, puerta de publicación) e `infra/` (laboratorio Nginx y VM de compilación).
+- **Documentación:** [Manual de desarrollo](docs/DESARROLLO.md) · [Publicación del navegador](docs/PUBLICACION.md) · [Decisión humana](docs/DECISION_PUBLICACION.md) · [Arquitectura](ARCHITECTURE.md) · [Seguridad](SECURITY.md)
 
 La compilación local es la predeterminada. Usa `./dev up` para compilar y abrir WasOS, `./dev --remote up` para compilar en el Xeon y abrir aquí, o `./dev run` para usar la última compilación. Cada comando selecciona su propio destino.
+
+## 2. Herramientas para crear y publicar apps `.wasm` (Guest / Ecosistema)
+
+- **Rutas:** [examples/](examples/README.md) (apps `.wasm` de referencia en `wasm32-unknown-unknown`) y `www/` (binarios compilados servidos en el laboratorio).
+- **Documentación:** [Guía para crear y publicar apps `.wasm`](docs/GUIA_APPS.md) · [Índice de ejemplos](examples/README.md)
+- **Estado del SDK:** hoy existe el adaptador prototipo `examples/egui_demo/egui_wasos.rs` (`SDK01`). El crate independiente `wasos-sdk` (wrappers seguros sin `extern "C"` ni `unsafe`) está planificado como pieza posterior a M34 en [ROADMAP_CHECKLIST.md](ROADMAP_CHECKLIST.md).
+- **Sin acoplamiento:** cualquier lenguaje que compile a `wasm32` (Rust `no_std`, C, Zig, AssemblyScript, WAT) puede publicar un `.wasm` compatible con `wasos_v0` sin WASI ni SDK obligatorio.
 
 ## Laboratorio local
 

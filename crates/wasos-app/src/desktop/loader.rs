@@ -322,6 +322,7 @@ pub(super) fn open_desktop_tab(
         session,
         surface,
         instance: None,
+        frame_gen: 0,
         origin,
         label,
         url,

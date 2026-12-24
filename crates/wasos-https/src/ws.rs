@@ -17,7 +17,7 @@ const WS_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const IO_POLL_TIMEOUT_MS: u64 = 20;
 
 fn secure_random_bytes(out: &mut [u8]) -> Result<(), WsError> {
-    rustls::crypto::ring::default_provider()
+    crate::tls_crypto_provider()
         .secure_random
         .fill(out)
         .map_err(|_| WsError::TransportFailed)

@@ -459,21 +459,25 @@ impl Host {
         }
     }
 
-    fn resolve_media_helper_path() -> Option<PathBuf> {
-        let mut candidates = Vec::new();
-        if let Ok(exe) = std::env::current_exe()
-            && let Some(dir) = exe.parent()
-        {
-            candidates.push(dir.join("wasos-media-helper"));
-            if let Some(p1) = dir.parent() {
-                candidates.push(p1.join("wasos-media-helper"));
-                if let Some(p2) = p1.parent() {
-                    candidates.push(p2.join("wasos-media-helper"));
-                }
-            }
+    /// Resuelve la ruta de `wasos-media-helper` exigiendo una ruta absoluta explícita
+    /// o el binario hermano inmediato de un `current_exe()` absoluto, sin fallback al `cwd`.
+    pub fn resolve_media_helper_path_with(
+        explicit: Option<&std::path::Path>,
+        current_exe: Option<&std::path::Path>,
+    ) -> Option<PathBuf> {
+        if let Some(path) = explicit {
+            return (path.is_absolute() && path.is_file()).then(|| path.to_path_buf());
         }
-        candidates.push(PathBuf::from("target/wasos-media-helper"));
-        candidates.into_iter().find(|p| p.is_file())
+        let exe = current_exe?;
+        if !exe.is_absolute() {
+            return None;
+        }
+        let sibling = exe.parent()?.join("wasos-media-helper");
+        (sibling.is_absolute() && sibling.is_file()).then_some(sibling)
+    }
+
+    fn resolve_media_helper_path() -> Option<PathBuf> {
+        Self::resolve_media_helper_path_with(None, std::env::current_exe().ok().as_deref())
     }
 
     pub(super) fn open_picked_file_into_slot(
@@ -496,13 +500,11 @@ impl Host {
 
         if !self.media_stats()?.helper_configured {
             let helper_path = Self::resolve_media_helper_path().ok_or(MediaError::Unavailable)?;
-            let abs_helper = if helper_path.is_absolute() {
-                helper_path
-            } else {
-                std::fs::canonicalize(helper_path).map_err(|_| MediaError::InvalidConfig)?
-            };
+            if !helper_path.is_absolute() {
+                return Err(MediaError::InvalidConfig);
+            }
             self.configure_media_helper(
-                abs_helper,
+                helper_path,
                 MEDIA_FIXTURE_HELPER_TIMEOUT,
                 MEDIA_FIXTURE_HELPER_MAX_PAYLOAD,
             )?;

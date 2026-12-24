@@ -4,12 +4,23 @@ use super::input::HostClipboardBridge;
 use super::media::HostMediaAbiBridge;
 use super::net::{HostFetchBridge, HostWsBridge};
 use super::storage::HostStorageAbiBridge;
-use super::{Host, InstanceNavBinding};
+use super::{Host, InstanceNavBinding, TurnActivation};
+use std::cell::RefCell;
 use wasos_protocol::{
     AbiError, AbiEvent, AbiFrameReport, AbiInstanceId, AudioBridge, BlockError, ClipboardBridge,
     DuplicateProvider, FetchBridge, FsBridge, GpuBridge, MediaAbiBridge, NavGeneration, Provider,
     ResourceBridge, SessionId, StorageAbiBridge, SurfaceError, SurfaceId, VerifiedOrigin, WsBridge,
 };
+
+struct TurnActivationGuard<'a>(&'a RefCell<TurnActivation>);
+
+impl Drop for TurnActivationGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut act) = self.0.try_borrow_mut() {
+            act.clear();
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AbiStats {
@@ -52,6 +63,7 @@ pub(crate) trait AbiBackend {
         clipboard: Option<&mut dyn ClipboardBridge>,
         media: Option<&mut dyn MediaAbiBridge>,
         storage: Option<&mut dyn StorageAbiBridge>,
+        activation: &RefCell<TurnActivation>,
     ) -> Result<AbiFrameReport, AbiError>;
     #[allow(clippy::too_many_arguments)]
     fn destroy(
@@ -228,6 +240,7 @@ impl Host {
         let default_ws_transport = self.https_ws_transport();
         let has_net = self.net.borrow().is_some();
         let has_media = self.media.borrow().is_some();
+        self.turn_activation.borrow_mut().clear();
         let res = {
             let mut abi = self.abi.borrow_mut();
             let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
@@ -263,12 +276,14 @@ impl Host {
                 instance: None,
                 fs: b.as_mut(),
                 picker: &self.fs_picker,
+                activation: &self.turn_activation,
             });
             let fs_bridge = fs_holder.as_mut().map(|f| f as &mut dyn FsBridge);
             let mut input = self.input.borrow_mut();
-            let mut clipboard_holder = input
-                .as_mut()
-                .map(|(_, b)| HostClipboardBridge { input: b.as_mut() });
+            let mut clipboard_holder = input.as_mut().map(|(_, b)| HostClipboardBridge {
+                input: b.as_mut(),
+                activation: &self.turn_activation,
+            });
             let clipboard_bridge = clipboard_holder
                 .as_mut()
                 .map(|c| c as &mut dyn ClipboardBridge);
@@ -315,7 +330,12 @@ impl Host {
         if has_media {
             self.sync_session_media_playbacks(caller);
         }
-        let res = {
+        let focused = self.session_has_activation_focus(caller);
+        self.turn_activation
+            .borrow_mut()
+            .arm(caller, focused, &events);
+        let _activation_guard = TurnActivationGuard(&self.turn_activation);
+        let mut res = {
             let mut abi = self.abi.borrow_mut();
             let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
             let mut gpu = self.gpu.borrow_mut();
@@ -350,12 +370,14 @@ impl Host {
                 instance: Some(id),
                 fs: b.as_mut(),
                 picker: &self.fs_picker,
+                activation: &self.turn_activation,
             });
             let fs_bridge = fs_holder.as_mut().map(|f| f as &mut dyn FsBridge);
             let mut input = self.input.borrow_mut();
-            let mut clipboard_holder = input
-                .as_mut()
-                .map(|(_, b)| HostClipboardBridge { input: b.as_mut() });
+            let mut clipboard_holder = input.as_mut().map(|(_, b)| HostClipboardBridge {
+                input: b.as_mut(),
+                activation: &self.turn_activation,
+            });
             let clipboard_bridge = clipboard_holder
                 .as_mut()
                 .map(|c| c as &mut dyn ClipboardBridge);
@@ -394,8 +416,15 @@ impl Host {
                 clipboard_bridge,
                 media_bridge,
                 storage_bridge,
+                &self.turn_activation,
             )
         };
+        if let Ok(ref mut report) = res
+            && report.nav_request.is_some()
+            && !self.turn_activation.borrow_mut().consume(caller)
+        {
+            report.nav_request = None;
+        }
         self.drain_media_abi_dirty();
         res
     }
@@ -434,6 +463,7 @@ impl Host {
                 instance: Some(id),
                 fs: b.as_mut(),
                 picker: &self.fs_picker,
+                activation: &self.turn_activation,
             });
             let fs_bridge = fs_holder.as_mut().map(|f| f as &mut dyn FsBridge);
             let mut media_pb = self.media_playback.borrow_mut();
@@ -455,7 +485,8 @@ impl Host {
             )
         };
         self.drain_media_abi_dirty();
-        if res.is_ok() {
+        let caller_known = self.sessions.borrow().contains_key(&caller.0);
+        if res.is_ok() || (caller_known && res == Err(AbiError::InstanceNotFound)) {
             self.fs_picker.borrow_mut().cancel_instance_pick(caller, id);
             self.nav_instances
                 .borrow_mut()
@@ -540,7 +571,12 @@ impl Host {
         if has_media {
             self.sync_session_media_playbacks(session);
         }
-        let report = {
+        let focused = self.session_has_activation_focus(session);
+        self.turn_activation
+            .borrow_mut()
+            .arm(session, focused, &events);
+        let _activation_guard = TurnActivationGuard(&self.turn_activation);
+        let mut report = {
             let mut abi = self.abi.borrow_mut();
             let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
             let mut gpu = self.gpu.borrow_mut();
@@ -575,12 +611,14 @@ impl Host {
                 instance: Some(instance),
                 fs: b.as_mut(),
                 picker: &self.fs_picker,
+                activation: &self.turn_activation,
             });
             let fs_bridge = fs_holder.as_mut().map(|f| f as &mut dyn FsBridge);
             let mut input = self.input.borrow_mut();
-            let mut clipboard_holder = input
-                .as_mut()
-                .map(|(_, b)| HostClipboardBridge { input: b.as_mut() });
+            let mut clipboard_holder = input.as_mut().map(|(_, b)| HostClipboardBridge {
+                input: b.as_mut(),
+                activation: &self.turn_activation,
+            });
             let clipboard_bridge = clipboard_holder
                 .as_mut()
                 .map(|c| c as &mut dyn ClipboardBridge);
@@ -619,8 +657,12 @@ impl Host {
                 clipboard_bridge,
                 media_bridge,
                 storage_bridge,
+                &self.turn_activation,
             )?
         };
+        if report.nav_request.is_some() && !self.turn_activation.borrow_mut().consume(session) {
+            report.nav_request = None;
+        }
         self.drain_media_abi_dirty();
 
         if let Some((width, height, ref rgba)) = report.presented {
@@ -651,6 +693,7 @@ impl Host {
     }
 
     pub fn remove_abi(&self) -> bool {
+        self.turn_activation.borrow_mut().clear();
         let Some((id, mut backend)) = self.abi.take() else {
             return false;
         };

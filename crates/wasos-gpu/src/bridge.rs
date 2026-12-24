@@ -153,8 +153,13 @@ impl GpuBridge for GpuService {
         if wgsl.len() > self.limits.max_shader_bytes {
             return Err(GpuError::QuotaExceeded);
         }
-        let cur_shaders = self.session_counts.get(&session.0).map_or(0, |c| c.shaders);
-        if cur_shaders >= self.limits.max_shaders_per_session {
+        let cur_counts = self.session_counts.get(&session.0);
+        let cur_shaders = cur_counts.map_or(0, |c| c.shaders);
+        let cur_compiles = cur_counts.map_or(0, |c| c.shader_compiles);
+        if cur_shaders >= self.limits.max_shaders_per_session
+            || cur_compiles >= self.budget.max_shader_compiles_per_session
+            || self.total_shader_compiles >= self.budget.max_shader_compiles_global
+        {
             return Err(GpuError::QuotaExceeded);
         }
 
@@ -180,7 +185,10 @@ impl GpuBridge for GpuService {
                 module,
             },
         );
-        self.session_counts.entry(session.0).or_default().shaders += 1;
+        let counts = self.session_counts.entry(session.0).or_default();
+        counts.shaders += 1;
+        counts.shader_compiles += 1;
+        self.total_shader_compiles += 1;
         Ok(handle)
     }
 
@@ -193,6 +201,15 @@ impl GpuBridge for GpuService {
     }
 
     fn submit_commands(&mut self, session: SessionId, cmd_bytes: &[u8]) -> Result<(), GpuError> {
+        let cur_counts = self.session_counts.get(&session.0);
+        let cur_submissions = cur_counts.map_or(0, |c| c.command_submissions);
+        let cur_inflight = cur_counts.map_or(0, |c| c.inflight_work);
+        if cur_submissions >= self.budget.max_command_submissions_per_session
+            || cur_inflight >= self.budget.max_inflight_per_session
+            || self.total_inflight_work >= self.budget.max_inflight_global
+        {
+            return Err(GpuError::QuotaExceeded);
+        }
         let cmds = decode_gpu_commands(cmd_bytes, &self.limits)?;
         self.ensure_device()?;
         let state = self.state.as_ref().ok_or(GpuError::DeviceUnavailable)?;
@@ -292,6 +309,11 @@ impl GpuBridge for GpuService {
         }
 
         self.pending_frames.insert(session.0, cmds);
+        let counts = self.session_counts.entry(session.0).or_default();
+        counts.command_submissions += 1;
+        counts.inflight_work += 1;
+        self.total_command_submissions += 1;
+        self.total_inflight_work += 1;
         Ok(())
     }
 

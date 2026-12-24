@@ -560,7 +560,10 @@ impl WindowPresenter {
         if chrome_rgba.len() != expected_chrome {
             return Err(GpuError::InvalidArgument);
         }
-        if let Some((ow, oh, orgba, _)) = overlay {
+        if let Some(rect) = scene_dst {
+            validate_present_rect(win_w, win_h, chrome_h, rect)?;
+        }
+        if let Some((ow, oh, orgba, dst)) = overlay {
             let expected_overlay = (ow as usize)
                 .checked_mul(oh as usize)
                 .and_then(|p| p.checked_mul(4))
@@ -568,6 +571,7 @@ impl WindowPresenter {
             if ow == 0 || oh == 0 || orgba.len() != expected_overlay {
                 return Err(GpuError::InvalidArgument);
             }
+            validate_present_rect(win_w, win_h, chrome_h, dst)?;
         }
 
         self.ensure_swapchain_size(&state.device, win_w, win_h);
@@ -576,9 +580,7 @@ impl WindowPresenter {
         };
 
         let content_h = (win_h - chrome_h).max(1);
-        let (sx, sy, sw, sh) = scene_dst.map_or((0, chrome_h, win_w, content_h), |(x, y, w, h)| {
-            (x, y.max(chrome_h), w.max(1), h.max(1))
-        });
+        let (sx, sy, sw, sh) = scene_dst.unwrap_or((0, chrome_h, win_w, content_h));
         self.upload_chrome(&state.device, &state.queue, win_w, chrome_h, chrome_rgba);
         self.ensure_scene_targets(&state.device, sw, sh);
 
@@ -607,12 +609,11 @@ impl WindowPresenter {
 
         if let Some((ow, oh, orgba, (dx, dy, dw, dh))) = overlay {
             self.upload_sw2d(&state.device, &state.queue, ow, oh, orgba);
-            let clamped_y = dy.max(chrome_h);
             let overlay_ndc = to_ndc_rect(
                 dx as f32,
-                clamped_y as f32,
-                dw.max(1) as f32,
-                dh.max(1) as f32,
+                dy as f32,
+                dw as f32,
+                dh as f32,
                 win_w as f32,
                 win_h as f32,
             );
@@ -719,6 +720,7 @@ impl WindowPresenter {
         {
             return Err(GpuError::InvalidArgument);
         }
+        validate_present_rect(win_w, win_h, chrome_h, dst_rect)?;
 
         self.ensure_swapchain_size(&state.device, win_w, win_h);
         let Some(frame) = self.acquire_frame(&state.device)? else {
@@ -737,12 +739,11 @@ impl WindowPresenter {
             win_h as f32,
         );
         let (dx, dy, dw, dh) = dst_rect;
-        let clamped_y = dy.max(chrome_h);
         let content_ndc = to_ndc_rect(
             dx as f32,
-            clamped_y as f32,
-            dw.max(1) as f32,
-            dh.max(1) as f32,
+            dy as f32,
+            dw as f32,
+            dh as f32,
             win_w as f32,
             win_h as f32,
         );
@@ -798,6 +799,25 @@ impl WindowPresenter {
         state.queue.present(frame);
         Ok(())
     }
+}
+
+fn validate_present_rect(
+    win_w: u32,
+    win_h: u32,
+    chrome_h: u32,
+    rect: (u32, u32, u32, u32),
+) -> Result<(), GpuError> {
+    let (x, y, w, h) = rect;
+    if win_w == 0 || win_h < 2 || chrome_h == 0 || chrome_h >= win_h {
+        return Err(GpuError::InvalidArgument);
+    }
+    if w == 0 || h == 0 || y < chrome_h {
+        return Err(GpuError::InvalidArgument);
+    }
+    if x.checked_add(w).is_none_or(|r| r > win_w) || y.checked_add(h).is_none_or(|b| b > win_h) {
+        return Err(GpuError::InvalidArgument);
+    }
+    Ok(())
 }
 
 fn to_ndc_rect(px: f32, py: f32, pw: f32, ph: f32, win_w: f32, win_h: f32) -> [f32; 4] {

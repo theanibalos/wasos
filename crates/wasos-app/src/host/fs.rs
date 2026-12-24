@@ -42,6 +42,7 @@ pub(super) struct FsPickerState {
     pending_picks: BTreeMap<(u64, u64), PendingPickEntry>,
     next_request_id: u64,
     guest_grants: BTreeMap<u64, Vec<(Option<NavGeneration>, FileHandle)>>,
+    pub(super) revoked_files: Vec<FileHandle>,
 }
 
 impl FsPickerState {
@@ -53,14 +54,20 @@ impl FsPickerState {
         self.pending_choices.remove(&session.0);
         self.async_enabled.remove(&session.0);
         self.pending_picks.retain(|(sid, _), _| *sid != session.0);
-        self.guest_grants.remove(&session.0);
+        if let Some(entries) = self.guest_grants.remove(&session.0) {
+            self.revoked_files
+                .extend(entries.into_iter().map(|(_, h)| h));
+        }
     }
 
     pub(super) fn clear_all(&mut self) {
         self.pending_choices.clear();
         self.async_enabled.clear();
         self.pending_picks.clear();
-        self.guest_grants.clear();
+        for (_, entries) in std::mem::take(&mut self.guest_grants) {
+            self.revoked_files
+                .extend(entries.into_iter().map(|(_, h)| h));
+        }
     }
 
     fn alloc_request_id(&mut self) -> Result<FilePickRequestId, FileError> {
@@ -78,6 +85,7 @@ pub(super) struct HostFsBridge<'a> {
     pub(super) instance: Option<AbiInstanceId>,
     pub(super) fs: &'a mut dyn FsBackend,
     pub(super) picker: &'a RefCell<FsPickerState>,
+    pub(super) activation: &'a RefCell<super::TurnActivation>,
 }
 
 impl HostFsBridge<'_> {
@@ -111,6 +119,9 @@ impl FsBridge for HostFsBridge<'_> {
         session: SessionId,
         rights: FileRights,
     ) -> Result<FileHandle, FileError> {
+        if !self.activation.borrow_mut().consume(session) {
+            return Err(FileError::PermissionDenied);
+        }
         let nav_gen = match self.binding.as_ref() {
             Ok((_, current_gen)) => Some(*current_gen),
             Err(BlockError::Unavailable) => None,
@@ -147,6 +158,9 @@ impl FsBridge for HostFsBridge<'_> {
         session: SessionId,
         rights: FileRights,
     ) -> Result<FilePickPoll, FileError> {
+        if !self.activation.borrow_mut().consume(session) {
+            return Err(FileError::PermissionDenied);
+        }
         let nav_gen = match self.binding.as_ref() {
             Ok((_, current_gen)) => Some(*current_gen),
             Err(BlockError::Unavailable) => None,
@@ -324,6 +338,7 @@ impl FsBridge for HostFsBridge<'_> {
             true
         };
         if removed {
+            self.picker.borrow_mut().revoked_files.push(handle);
             self.fs.revoke(handle)
         } else {
             Err(FileError::Revoked)
@@ -496,7 +511,12 @@ impl Host {
     pub fn revoke_file(&self, handle: FileHandle) -> Result<(), FileError> {
         let mut fs = self.fs.borrow_mut();
         let (_, backend) = fs.as_mut().ok_or(FileError::Unavailable)?;
-        backend.revoke(handle)
+        let res = backend.revoke(handle);
+        drop(fs);
+        if res.is_ok() {
+            self.revoke_media_for_file(handle);
+        }
+        res
     }
 
     pub fn queue_picked_file(

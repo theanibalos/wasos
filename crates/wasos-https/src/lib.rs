@@ -1,4 +1,4 @@
-//! Cliente HTTP/1.1 sobre TLS real (`rustls` + `ring`) para WasOS.
+//! Cliente HTTP/1.1 sobre TLS real (`rustls` + `aws-lc-rs`) para WasOS.
 mod ranges;
 pub use ranges::{OwnedRangeTransport, PinnedRangeTransport};
 pub mod ws;
@@ -24,6 +24,12 @@ use wasos_protocol::{
 
 pub const HTTPS_PROVIDER_ID: u64 = 11;
 
+pub(crate) fn tls_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    static PROVIDER: std::sync::OnceLock<Arc<rustls::crypto::CryptoProvider>> =
+        std::sync::OnceLock::new();
+    Arc::clone(PROVIDER.get_or_init(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider())))
+}
+
 /// Cliente HTTPS síncrono con validación X.509/SNI, presupuesto previo de tamaño
 /// y comprobación estricta de descarga completa.
 pub struct HttpsClient {
@@ -47,12 +53,11 @@ impl HttpsClient {
                 .add(CertificateDer::from((*der).to_vec()))
                 .map_err(|_| HttpsError::InvalidCertificate)?;
         }
-        let config =
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .map_err(|_| HttpsError::TransportFailed)?
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+        let config = ClientConfig::builder_with_provider(tls_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|_| HttpsError::TransportFailed)?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         Ok(Self {
             config: Arc::new(config),
             limits: validated,

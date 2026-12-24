@@ -1,0 +1,494 @@
+//! Slots de memoria compartida (`memfd` sellados) para transporte de frames RGBA (FB02/FB03).
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+use std::io;
+
+pub const ABI_SHM_SLOT0_FD: i32 = 3;
+pub const ABI_SHM_SLOT1_FD: i32 = 4;
+pub const ABI_SHM_FORMAT_RGBA8: u8 = 1;
+pub const DEFAULT_SHM_SLOT_BYTES: usize = 16 * 1024 * 1024;
+pub const SHARED_FRAME_DESC_BYTES: usize = 30;
+
+/// Descriptor compacto enviado en el canal de control (`0` bytes RGBA en pipe).
+/// Layout little-endian (30 bytes):
+/// - `slot: u8`
+/// - `format: u8`
+/// - `width: u32`
+/// - `height: u32`
+/// - `stride: u32`
+/// - `offset: u32`
+/// - `seq: u64`
+/// - `gen: u32`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SharedFrameDesc {
+    pub slot: u8,
+    pub format: u8,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub offset: u32,
+    pub seq: u64,
+    pub generation: u32,
+}
+
+impl SharedFrameDesc {
+    pub fn encode(self) -> [u8; SHARED_FRAME_DESC_BYTES] {
+        let mut out = [0u8; SHARED_FRAME_DESC_BYTES];
+        out[0] = self.slot;
+        out[1] = self.format;
+        out[2..6].copy_from_slice(&self.width.to_le_bytes());
+        out[6..10].copy_from_slice(&self.height.to_le_bytes());
+        out[10..14].copy_from_slice(&self.stride.to_le_bytes());
+        out[14..18].copy_from_slice(&self.offset.to_le_bytes());
+        out[18..26].copy_from_slice(&self.seq.to_le_bytes());
+        out[26..30].copy_from_slice(&self.generation.to_le_bytes());
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != SHARED_FRAME_DESC_BYTES {
+            return None;
+        }
+        Some(Self {
+            slot: bytes[0],
+            format: bytes[1],
+            width: u32::from_le_bytes(bytes[2..6].try_into().ok()?),
+            height: u32::from_le_bytes(bytes[6..10].try_into().ok()?),
+            stride: u32::from_le_bytes(bytes[10..14].try_into().ok()?),
+            offset: u32::from_le_bytes(bytes[14..18].try_into().ok()?),
+            seq: u64::from_le_bytes(bytes[18..26].try_into().ok()?),
+            generation: u32::from_le_bytes(bytes[26..30].try_into().ok()?),
+        })
+    }
+
+    pub fn validate_against(
+        self,
+        expected_slot: u8,
+        expected_seq: u64,
+        expected_gen: u32,
+        slot_bytes: usize,
+    ) -> Result<(usize, usize, usize), &'static str> {
+        if self.slot > 1 || self.slot != expected_slot {
+            return Err("slot compartido inválido o fuera de turno");
+        }
+        if self.format != ABI_SHM_FORMAT_RGBA8 {
+            return Err("formato de frame compartido inválido");
+        }
+        if self.seq != expected_seq {
+            return Err("secuencia de frame compartido inválida");
+        }
+        if self.generation != expected_gen {
+            return Err("generación de frame compartido obsoleta");
+        }
+        if self.width == 0 || self.height == 0 {
+            return Err("dimensiones compartidas nulas");
+        }
+        let row_bytes = (self.width as usize)
+            .checked_mul(4)
+            .ok_or("overflow en row_bytes")?;
+        let stride = self.stride as usize;
+        if stride < row_bytes || !stride.is_multiple_of(4) {
+            return Err("stride de frame compartido inválido");
+        }
+        let offset = self.offset as usize;
+        if !offset.is_multiple_of(4) {
+            return Err("offset de frame compartido no alineado");
+        }
+        let total = (self.height as usize)
+            .checked_mul(stride)
+            .ok_or("overflow en tamaño de frame compartido")?;
+        let end = offset
+            .checked_add(total)
+            .ok_or("overflow en offset+tamaño de frame compartido")?;
+        if end > slot_bytes {
+            return Err("frame compartido excede capacidad del slot");
+        }
+        Ok((offset, stride, row_bytes))
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod linux {
+    use super::{ABI_SHM_SLOT0_FD, ABI_SHM_SLOT1_FD};
+    use std::{
+        ffi::CStr,
+        io,
+        os::unix::io::{AsRawFd, FromRawFd, OwnedFd},
+        ptr,
+    };
+
+    const REQUIRED_SEALS: libc::c_int = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+
+    struct MappedRegion {
+        fd: Option<OwnedFd>,
+        ptr: *mut libc::c_void,
+        len: usize,
+    }
+
+    // SAFETY: el puntero solo se lee con `read_volatile` (padre) o se escribe desde el único hilo
+    // dueño (hijo) mientras `MappedRegion` está vivo.
+    unsafe impl Send for MappedRegion {}
+
+    impl MappedRegion {
+        fn create_sealed(name: &CStr, len: usize) -> io::Result<Self> {
+            if len == 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "len == 0"));
+            }
+            // SAFETY: `name` es un literal C válido terminado en NUL.
+            let raw_fd = unsafe {
+                libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING)
+            };
+            if raw_fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: `raw_fd` es un descriptor propio recién creado.
+            let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+            // SAFETY: `fd` es válido y `len > 0`.
+            if unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: `fd` admite sellos porque se creó con `MFD_ALLOW_SEALING`.
+            if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, REQUIRED_SEALS) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: mapeo `PROT_READ` de longitud exacta sellada contra shrink/grow.
+            let ptr = unsafe {
+                libc::mmap(
+                    ptr::null_mut(),
+                    len,
+                    libc::PROT_READ,
+                    libc::MAP_SHARED,
+                    fd.as_raw_fd(),
+                    0,
+                )
+            };
+            if ptr == libc::MAP_FAILED {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self {
+                fd: Some(fd),
+                ptr,
+                len,
+            })
+        }
+
+        fn map_inherited_rw(raw_fd: i32) -> io::Result<Self> {
+            // SAFETY: verifica que el descriptor heredado es un memfd sellado antes de mapear.
+            let seals = unsafe { libc::fcntl(raw_fd, libc::F_GET_SEALS) };
+            if seals < 0 || (seals & REQUIRED_SEALS) != REQUIRED_SEALS {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "slot compartido sin sellos requeridos",
+                ));
+            }
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstat(raw_fd, &mut st) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if st.st_size <= 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "slot compartido vacío",
+                ));
+            }
+            let len = st.st_size as usize;
+            let ptr = unsafe {
+                libc::mmap(
+                    ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    raw_fd,
+                    0,
+                )
+            };
+            if ptr == libc::MAP_FAILED {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self { fd: None, ptr, len })
+        }
+
+        fn raw_fd(&self) -> Option<i32> {
+            self.fd.as_ref().map(AsRawFd::as_raw_fd)
+        }
+
+        /// Copia volátil segura frente a escritura concurrente de un proceso hijo hostil.
+        fn read_volatile_into(&self, offset: usize, dst: &mut [u8]) -> io::Result<()> {
+            let end = offset
+                .checked_add(dst.len())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "overflow"))?;
+            if end > self.len {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "lectura fuera de rango",
+                ));
+            }
+            // SAFETY: `ptr..ptr+len` es un mapeo `PROT_READ` válido y `offset + dst.len() <= len`.
+            // Usamos `read_unaligned` / `read_volatile` sin crear referencias `&[u8]` sobre memoria
+            // compartida mutable por el hijo, evitando UB por data race en referencias Rust.
+            unsafe {
+                let mut src = self.ptr.cast::<u8>().add(offset);
+                let mut out = dst.as_mut_ptr();
+                let mut rem = dst.len();
+                while rem >= 8 {
+                    let word = ptr::read_volatile(src.cast::<u64>());
+                    ptr::write_unaligned(out.cast::<u64>(), word);
+                    src = src.add(8);
+                    out = out.add(8);
+                    rem -= 8;
+                }
+                while rem > 0 {
+                    ptr::write(out, ptr::read_volatile(src));
+                    src = src.add(1);
+                    out = out.add(1);
+                    rem -= 1;
+                }
+            }
+            Ok(())
+        }
+
+        fn write_bytes(&mut self, offset: usize, src: &[u8]) -> io::Result<()> {
+            let end = offset
+                .checked_add(src.len())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "overflow"))?;
+            if end > self.len {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "escritura fuera de rango",
+                ));
+            }
+            // SAFETY: en el hijo, `ptr..ptr+len` está mapeado `PROT_READ | PROT_WRITE`.
+            unsafe {
+                let mut dst = self.ptr.cast::<u8>().add(offset);
+                let mut inp = src.as_ptr();
+                let mut rem = src.len();
+                while rem >= 8 {
+                    let word = ptr::read_unaligned(inp.cast::<u64>());
+                    ptr::write_volatile(dst.cast::<u64>(), word);
+                    dst = dst.add(8);
+                    inp = inp.add(8);
+                    rem -= 8;
+                }
+                while rem > 0 {
+                    ptr::write_volatile(dst, ptr::read(inp));
+                    dst = dst.add(1);
+                    inp = inp.add(1);
+                    rem -= 1;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for MappedRegion {
+        fn drop(&mut self) {
+            if !self.ptr.is_null() && self.len > 0 {
+                // SAFETY: `ptr` y `len` proceden de `mmap` en este struct.
+                unsafe {
+                    let _ = libc::munmap(self.ptr, self.len);
+                }
+                self.ptr = ptr::null_mut();
+                self.len = 0;
+            }
+        }
+    }
+
+    pub struct ParentSharedSlots {
+        slots: [MappedRegion; 2],
+        slot_bytes: usize,
+    }
+
+    impl ParentSharedSlots {
+        pub fn create(slot_bytes: usize) -> io::Result<Self> {
+            let s0 = MappedRegion::create_sealed(c"wasos-abi-frame-0", slot_bytes)?;
+            let s1 = MappedRegion::create_sealed(c"wasos-abi-frame-1", slot_bytes)?;
+            Ok(Self {
+                slots: [s0, s1],
+                slot_bytes,
+            })
+        }
+
+        pub fn slot_bytes(&self) -> usize {
+            self.slot_bytes
+        }
+
+        pub fn extra_fds(&self) -> [(i32, i32); 2] {
+            [
+                (self.slots[0].raw_fd().unwrap_or(-1), ABI_SHM_SLOT0_FD),
+                (self.slots[1].raw_fd().unwrap_or(-1), ABI_SHM_SLOT1_FD),
+            ]
+        }
+
+        pub fn raw_fd(&self, slot: usize) -> Option<i32> {
+            self.slots.get(slot)?.raw_fd()
+        }
+
+        pub fn read_frame_copy(
+            &self,
+            slot: usize,
+            offset: usize,
+            height: usize,
+            stride: usize,
+            row_bytes: usize,
+        ) -> io::Result<Vec<u8>> {
+            let region = self
+                .slots
+                .get(slot)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "slot inválido"))?;
+            let packed_len = height
+                .checked_mul(row_bytes)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "overflow"))?;
+            let mut out = vec![0u8; packed_len];
+            if stride == row_bytes {
+                region.read_volatile_into(offset, &mut out)?;
+            } else {
+                for y in 0..height {
+                    let src_off = offset
+                        .checked_add(y.checked_mul(stride).ok_or_else(|| {
+                            io::Error::new(io::ErrorKind::InvalidInput, "overflow")
+                        })?)
+                        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "overflow"))?;
+                    let dst_off = y * row_bytes;
+                    region.read_volatile_into(src_off, &mut out[dst_off..dst_off + row_bytes])?;
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    pub struct ChildSharedSlots {
+        slots: [MappedRegion; 2],
+        slot_bytes: usize,
+    }
+
+    impl ChildSharedSlots {
+        pub fn from_inherited_fds() -> io::Result<Self> {
+            let s0 = MappedRegion::map_inherited_rw(ABI_SHM_SLOT0_FD)?;
+            let s1 = MappedRegion::map_inherited_rw(ABI_SHM_SLOT1_FD)?;
+            if s0.len != s1.len {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "tamaños de slot compartido distintos",
+                ));
+            }
+            let slot_bytes = s0.len;
+            Ok(Self {
+                slots: [s0, s1],
+                slot_bytes,
+            })
+        }
+
+        pub fn slot_bytes(&self) -> usize {
+            self.slot_bytes
+        }
+
+        pub fn write_slot(&mut self, slot: usize, rgba: &[u8]) -> io::Result<()> {
+            let region = self
+                .slots
+                .get_mut(slot)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "slot inválido"))?;
+            region.write_bytes(0, rgba)
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use linux::{ChildSharedSlots, ParentSharedSlots};
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub struct ParentSharedSlots;
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+impl ParentSharedSlots {
+    pub fn create(_slot_bytes: usize) -> io::Result<Self> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "memfd solo disponible en Linux x86_64",
+        ))
+    }
+
+    pub fn slot_bytes(&self) -> usize {
+        0
+    }
+
+    pub fn raw_fd(&self, _slot: usize) -> Option<i32> {
+        None
+    }
+
+    pub fn read_frame_copy(
+        &self,
+        _slot: usize,
+        _offset: usize,
+        _height: usize,
+        _stride: usize,
+        _row_bytes: usize,
+    ) -> io::Result<Vec<u8>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "memfd solo disponible en Linux x86_64",
+        ))
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub struct ChildSharedSlots;
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+impl ChildSharedSlots {
+    pub fn from_inherited_fds() -> io::Result<Self> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "memfd solo disponible en Linux x86_64",
+        ))
+    }
+
+    pub fn slot_bytes(&self) -> usize {
+        0
+    }
+
+    pub fn write_slot(&mut self, _slot: usize, _rgba: &[u8]) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "memfd solo disponible en Linux x86_64",
+        ))
+    }
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_frame_desc_roundtrip_and_bounds() {
+        let desc = SharedFrameDesc {
+            slot: 0,
+            format: ABI_SHM_FORMAT_RGBA8,
+            width: 64,
+            height: 32,
+            stride: 256,
+            offset: 0,
+            seq: 7,
+            generation: 2,
+        };
+        let decoded = SharedFrameDesc::decode(&desc.encode()).unwrap();
+        assert_eq!(decoded, desc);
+        assert_eq!(
+            decoded.validate_against(0, 7, 2, 16 * 1024),
+            Ok((0, 256, 256))
+        );
+        assert!(decoded.validate_against(1, 7, 2, 16 * 1024).is_err());
+        assert!(decoded.validate_against(0, 6, 2, 16 * 1024).is_err());
+        assert!(decoded.validate_against(0, 7, 1, 16 * 1024).is_err());
+        assert!(decoded.validate_against(0, 7, 2, 1024).is_err());
+    }
+
+    #[test]
+    fn sealed_memfd_rejects_truncate() {
+        let slots = ParentSharedSlots::create(4096).unwrap();
+        let fd = slots.raw_fd(0).unwrap();
+        let rc = unsafe { libc::ftruncate(fd, 0) };
+        assert_eq!(rc, -1);
+        let err = std::io::Error::last_os_error();
+        assert_eq!(err.raw_os_error(), Some(libc::EPERM));
+    }
+}

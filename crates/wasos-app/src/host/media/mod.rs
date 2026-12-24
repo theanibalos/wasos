@@ -149,6 +149,7 @@ pub(super) struct MediaPlaybackSlot {
     pub(super) guest_lease: Option<(MediaFrameLeaseId, MediaGeneration)>,
     pub(super) last_leased_pts_ms: Option<u64>,
     pub(super) next_guest_lease_id: u64,
+    pub(super) source_file: Option<wasos_protocol::FileHandle>,
 }
 
 impl MediaPlaybackSlot {
@@ -199,6 +200,12 @@ pub(in crate::host) struct MediaPlaybackState {
     pub(super) dirty_seeks: Vec<u64>,
     pub(super) dirty_pauses: Vec<(u64, bool)>,
     pub(super) dirty_preview_releases: Vec<(SessionId, [GpuHandle; 3])>,
+    pub(super) async_media_open: bool,
+    pub(super) pending_async_opens: Vec<(
+        u64,
+        SessionId,
+        std::sync::mpsc::Receiver<Result<(), MediaError>>,
+    )>,
 }
 
 impl Default for MediaPlaybackState {
@@ -215,6 +222,8 @@ impl Default for MediaPlaybackState {
             dirty_seeks: Vec::new(),
             dirty_pauses: Vec::new(),
             dirty_preview_releases: Vec::new(),
+            async_media_open: false,
+            pending_async_opens: Vec::new(),
         }
     }
 }
@@ -360,6 +369,10 @@ impl Host {
         self.kernel.borrow_mut().register(provider)?;
         self.media.replace(Some((id, backend)));
         Ok(())
+    }
+
+    pub fn set_async_media_open(&self, enabled: bool) {
+        self.media_playback.borrow_mut().async_media_open = enabled;
     }
 
     pub fn has_media_backend(&self) -> bool {

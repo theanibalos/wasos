@@ -7,8 +7,19 @@ fn main() -> ExitCode {
         if arg == "--worker-child" && args.next().is_none() {
             return wasos_app::run_child();
         }
-        if arg == "--abi-child" && args.next().is_none() {
-            return wasos_app::run_abi_child();
+        if arg == "--gpu-child" && args.next().is_none() {
+            return wasos_app::run_gpu_child();
+        }
+        if arg == "--abi-child" {
+            let next = args.next();
+            if next.is_none() {
+                return wasos_app::run_abi_child();
+            }
+            if next.as_deref() == Some(std::ffi::OsStr::new("--shm-slots")) && args.next().is_none()
+            {
+                return wasos_app::run_abi_child_shm();
+            }
+            return ExitCode::FAILURE;
         }
         if arg == "--desktop" {
             let mut path: Option<PathBuf> = None;

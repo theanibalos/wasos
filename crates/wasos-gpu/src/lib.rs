@@ -4,9 +4,11 @@ mod bridge;
 mod commands;
 mod pipeline;
 mod present;
+mod process;
 mod texture;
 
 pub(crate) use commands::encode_session_pass;
+pub use process::{GPU_PROCESS_PROVIDER_ID, ProcessGpuService, run_gpu_child_stdio};
 #[cfg(test)]
 mod texture_tests;
 
@@ -18,8 +20,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 use wasos_protocol::{
-    GpuBufferUsage, GpuCommand, GpuError, GpuHandle, GpuLimits, GpuPipelineDesc, GpuVertexLayout,
-    NativeWindowHandle, Provider, SessionId,
+    GpuBufferUsage, GpuCommand, GpuError, GpuExecutionBudget, GpuHandle, GpuLimits,
+    GpuPipelineDesc, GpuVertexLayout, NativeWindowHandle, Provider, SessionId,
 };
 
 pub const GPU_PROVIDER_ID: u64 = 17;
@@ -84,15 +86,32 @@ struct SessionCounts {
     buffers: usize,
     shaders: usize,
     pipelines: usize,
+    shader_compiles: usize,
+    command_submissions: usize,
+    inflight_work: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuBudgetSnapshot {
+    pub shader_compiles: usize,
+    pub command_submissions: usize,
+    pub inflight_work: usize,
+    pub total_vram_bytes: usize,
+    pub child_pid: Option<u32>,
+    pub host_vulkan_initialized: bool,
 }
 
 pub struct GpuService {
     limits: GpuLimits,
+    budget: GpuExecutionBudget,
     next_handle: u32,
     presenter: Option<WindowPresenter>,
     state: Option<GpuDeviceState>,
     session_counts: BTreeMap<u64, SessionCounts>,
     total_vram_bytes: usize,
+    total_shader_compiles: usize,
+    total_command_submissions: usize,
+    total_inflight_work: usize,
     pending_frames: BTreeMap<u64, Vec<GpuCommand>>,
 }
 
@@ -116,16 +135,27 @@ impl GpuService {
     pub fn new() -> Self {
         Self {
             limits: GpuLimits::default(),
+            budget: GpuExecutionBudget::default(),
             next_handle: 1,
             state: None,
             presenter: None,
             session_counts: BTreeMap::new(),
             total_vram_bytes: 0,
+            total_shader_compiles: 0,
+            total_command_submissions: 0,
+            total_inflight_work: 0,
             pending_frames: BTreeMap::new(),
         }
     }
 
     pub fn with_limits(limits: GpuLimits) -> Result<Self, GpuError> {
+        Self::with_limits_and_budget(limits, GpuExecutionBudget::default())
+    }
+
+    pub fn with_limits_and_budget(
+        limits: GpuLimits,
+        budget: GpuExecutionBudget,
+    ) -> Result<Self, GpuError> {
         let validated = GpuLimits::new(
             limits.max_buffer_bytes,
             limits.max_session_vram_bytes,
@@ -138,15 +168,53 @@ impl GpuService {
             limits.max_draw_calls_per_frame,
             limits.max_vertices_per_frame,
         )?;
+        let validated_budget = GpuExecutionBudget::new(
+            budget.max_shader_compiles_per_session,
+            budget.max_shader_compiles_global,
+            budget.max_command_submissions_per_session,
+            budget.max_inflight_per_session,
+            budget.max_inflight_global,
+            budget.watchdog_timeout_ms,
+        )?;
         Ok(Self {
             limits: validated,
+            budget: validated_budget,
             next_handle: 1,
             state: None,
             presenter: None,
             session_counts: BTreeMap::new(),
             total_vram_bytes: 0,
+            total_shader_compiles: 0,
+            total_command_submissions: 0,
+            total_inflight_work: 0,
             pending_frames: BTreeMap::new(),
         })
+    }
+
+    pub fn host_vulkan_initialized(&self) -> bool {
+        self.state.is_some()
+    }
+
+    pub fn budget_stats(&self) -> GpuBudgetSnapshot {
+        GpuBudgetSnapshot {
+            shader_compiles: self.total_shader_compiles,
+            command_submissions: self.total_command_submissions,
+            inflight_work: self.total_inflight_work,
+            total_vram_bytes: self.total_vram_bytes,
+            child_pid: None,
+            host_vulkan_initialized: self.state.is_some(),
+        }
+    }
+
+    pub(crate) fn complete_session_inflight(&mut self, session: SessionId) {
+        if let Some(counts) = self.session_counts.get_mut(&session.0)
+            && counts.inflight_work > 0
+        {
+            self.total_inflight_work = self
+                .total_inflight_work
+                .saturating_sub(counts.inflight_work);
+            counts.inflight_work = 0;
+        }
     }
 
     pub fn total_vram_bytes(&self) -> usize {
@@ -178,7 +246,16 @@ impl GpuService {
     pub fn close_session(&mut self, session: SessionId) {
         self.pending_frames.remove(&session.0);
         if let Some(counts) = self.session_counts.remove(&session.0) {
-            self.total_vram_bytes -= counts.vram_bytes;
+            self.total_vram_bytes = self.total_vram_bytes.saturating_sub(counts.vram_bytes);
+            self.total_shader_compiles = self
+                .total_shader_compiles
+                .saturating_sub(counts.shader_compiles);
+            self.total_command_submissions = self
+                .total_command_submissions
+                .saturating_sub(counts.command_submissions);
+            self.total_inflight_work = self
+                .total_inflight_work
+                .saturating_sub(counts.inflight_work);
         }
         let Some(state) = self.state.as_mut() else {
             return;
@@ -193,6 +270,9 @@ impl GpuService {
         self.pending_frames.clear();
         self.session_counts.clear();
         self.total_vram_bytes = 0;
+        self.total_shader_compiles = 0;
+        self.total_command_submissions = 0;
+        self.total_inflight_work = 0;
         if let Some(state) = self.state.as_mut() {
             state.buffers.clear();
             state.textures.clear();
@@ -422,6 +502,7 @@ impl GpuService {
         }
         drop(mapped);
         readback_buf.unmap();
+        self.complete_session_inflight(session);
         Ok(pixels)
     }
 

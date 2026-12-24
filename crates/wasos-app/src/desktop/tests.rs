@@ -1,5 +1,6 @@
 use super::*;
 
+use crate::boot;
 use wasos_protocol::Rect;
 
 #[test]
@@ -77,6 +78,7 @@ fn desktop_step_marks_error_and_clears_confirm() {
         session,
         surface,
         instance: Some(loaded.instance),
+        frame_gen: 0,
         origin,
         label: "Local".to_owned(),
         url: "trap.wasm".to_owned(),
@@ -130,4 +132,175 @@ fn desktop_step_marks_error_and_clears_confirm() {
     assert!(tab.instance.is_some());
     assert_eq!(tab.badge, "LOCAL");
     assert!(tab.alert.is_none());
+}
+
+#[test]
+fn desktop_pending_frame_progress() {
+    let host = boot().unwrap();
+    let origin = VerifiedOrigin::local("index.wasm").unwrap();
+
+    let tab_a_id = host.open_tab(origin.clone()).unwrap();
+    let s_a = host.tab_session(tab_a_id).unwrap();
+    let surf_a = host
+        .create_tab_surface(tab_a_id, Rect::new(0, 56, 160, 100).unwrap())
+        .unwrap();
+    let loaded_a = host
+        .load_local_wasm(
+            s_a,
+            origin.clone(),
+            include_bytes!("../../../../www/index.wasm"),
+            160,
+            100,
+            None,
+        )
+        .unwrap();
+    let tab_a = DesktopTab {
+        tab: tab_a_id,
+        session: s_a,
+        surface: surf_a,
+        instance: Some(loaded_a.instance),
+        frame_gen: 1,
+        origin: origin.clone(),
+        label: "A".to_owned(),
+        url: "a.wasm".to_owned(),
+        badge: "LOCAL".to_owned(),
+        alert: None,
+        pending_resize: None,
+    };
+
+    let tab_b_id = host.open_tab(origin.clone()).unwrap();
+    let s_b = host.tab_session(tab_b_id).unwrap();
+    let surf_b = host
+        .create_tab_surface(tab_b_id, Rect::new(0, 56, 160, 100).unwrap())
+        .unwrap();
+    let loaded_b = host
+        .load_local_wasm(
+            s_b,
+            origin.clone(),
+            include_bytes!("../../../../www/index.wasm"),
+            160,
+            100,
+            None,
+        )
+        .unwrap();
+    let mut tab_b = DesktopTab {
+        tab: tab_b_id,
+        session: s_b,
+        surface: surf_b,
+        instance: Some(loaded_b.instance),
+        frame_gen: 1,
+        origin,
+        label: "B".to_owned(),
+        url: "b.wasm".to_owned(),
+        badge: "LOCAL".to_owned(),
+        alert: None,
+        pending_resize: None,
+    };
+
+    let mut queue = TabFrameQueue::default();
+    let (_tx_a, rx_a) = std::sync::mpsc::channel();
+    let ticket_a = PendingFrameTicket {
+        tab: tab_a_id,
+        session: s_a,
+        instance: loaded_a.instance,
+        frame_gen: 1,
+    };
+    assert!(queue.submit(ticket_a, rx_a));
+    // Cola acotada a 1 frame pendiente por pestaña.
+    let (_tx_dup, rx_dup) = std::sync::mpsc::channel();
+    assert!(!queue.submit(ticket_a, rx_dup));
+    assert!(queue.is_pending(tab_a_id));
+    assert!(queue.has_pending());
+    assert!(queue.poll_for_tab(&tab_a).is_none());
+
+    // Mientras A está pendiente, cambiar a B y avanzar B no se bloquea.
+    let mut pending_confirm = None;
+    match step_active_tab_frame(&host, &mut tab_b, 16, 100, &mut pending_confirm) {
+        TabFrameOutcome::Stepped { report, .. } => assert!(report.presented.is_some()),
+        _ => panic!("tab_b debe avanzar sin bloquearse por tab_a"),
+    }
+
+    // Cerrar A cancela su entrada pendiente sin afectar a B.
+    queue.cancel(tab_a_id);
+    assert!(!queue.is_pending(tab_a_id));
+    assert!(!queue.has_pending());
+    host.close_tab(tab_a_id).unwrap();
+    host.close_tab(tab_b_id).unwrap();
+}
+
+#[test]
+fn desktop_late_frame_attack() {
+    let host = boot().unwrap();
+    let origin = VerifiedOrigin::local("index.wasm").unwrap();
+    let tab_id = host.open_tab(origin.clone()).unwrap();
+    let session = host.tab_session(tab_id).unwrap();
+    let surface = host
+        .create_tab_surface(tab_id, Rect::new(0, 56, 4, 4).unwrap())
+        .unwrap();
+    let old_loaded = host
+        .load_local_wasm(
+            session,
+            origin.clone(),
+            include_bytes!("../../../../www/index.wasm"),
+            4,
+            4,
+            None,
+        )
+        .unwrap();
+    let mut queue = TabFrameQueue::default();
+    let (tx_old, rx_old) = std::sync::mpsc::channel();
+    assert!(queue.submit(
+        PendingFrameTicket {
+            tab: tab_id,
+            session,
+            instance: old_loaded.instance,
+            frame_gen: 1,
+        },
+        rx_old,
+    ));
+
+    // Reemplazar instancia (navegación / recarga) incrementando frame_gen.
+    let new_loaded = host
+        .load_local_wasm(
+            session,
+            origin.clone(),
+            include_bytes!("../../../../www/index.wasm"),
+            4,
+            4,
+            None,
+        )
+        .unwrap();
+    let tab = DesktopTab {
+        tab: tab_id,
+        session,
+        surface,
+        instance: Some(new_loaded.instance),
+        frame_gen: 2,
+        origin,
+        label: "Reemplazada".to_owned(),
+        url: "new.wasm".to_owned(),
+        badge: "LOCAL".to_owned(),
+        alert: None,
+        pending_resize: None,
+    };
+
+    // Inyectar frame tardío de la instancia previa con navegación forjada y píxeles.
+    tx_old
+        .send(Ok(AbiFrameReport {
+            presented: Some((4, 4, vec![0xAA; 4 * 4 * 4])),
+            events_consumed: 0,
+            logs: vec!["forged".to_owned()],
+            nav_request: Some(wasos_protocol::AbiNavRequest::SameOrigin {
+                route: wasos_protocol::AppRoute::parse("/forged").unwrap(),
+                mode: wasos_protocol::NavMode::Push,
+            }),
+            gpu_submitted: false,
+            on_demand: false,
+        }))
+        .unwrap();
+
+    // El resultado tardío se descarta silenciosamente y limpia la ranura.
+    assert!(queue.poll_for_tab(&tab).is_none());
+    assert!(!queue.is_pending(tab_id));
+    host.close_tab(tab_id).unwrap();
 }

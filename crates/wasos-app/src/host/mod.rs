@@ -21,7 +21,10 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::Receiver;
 use wasos_kernel::{Kernel, Port};
-use wasos_protocol::{Executor, NavGeneration, Provider, SessionId, VerifiedOrigin, WorkerError};
+use wasos_protocol::{
+    AbiEvent, AbiEventKind, Executor, NavGeneration, Provider, SessionId, VerifiedOrigin,
+    WorkerError,
+};
 
 pub use abi::AbiStats;
 pub use audio::AudioStats;
@@ -31,7 +34,7 @@ pub use cache::CacheStats;
 pub use data::DataPlaneStats;
 pub use display::DisplayStats;
 pub use fs::FsStats;
-pub use gpu::GpuStats;
+pub use gpu::{GpuBudgetStats, GpuStats};
 pub use https::HttpsStats;
 pub use input::InputStats;
 pub use media::{
@@ -112,6 +115,35 @@ impl NavInstanceState {
     }
 }
 
+/// Activación de usuario (ratón o teclado) controlada por el padre, consumible una vez
+/// por frame y sesión y compartida entre navegación, selector de archivos y portapapeles.
+#[derive(Default)]
+pub(crate) struct TurnActivation {
+    armed_session: Option<SessionId>,
+}
+
+impl TurnActivation {
+    pub(crate) fn arm(&mut self, session: SessionId, focused: bool, events: &[AbiEvent]) {
+        let has_gesture = events
+            .iter()
+            .any(|ev| matches!(ev.kind, AbiEventKind::MouseDown | AbiEventKind::KeyDown));
+        self.armed_session = (focused && has_gesture).then_some(session);
+    }
+
+    pub(crate) fn consume(&mut self, session: SessionId) -> bool {
+        if self.armed_session == Some(session) {
+            self.armed_session = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.armed_session = None;
+    }
+}
+
 #[derive(Default)]
 pub struct Host {
     pub(crate) kernel: RefCell<Kernel>,
@@ -120,6 +152,7 @@ pub struct Host {
     data_plane: RefCell<Option<(u64, Box<dyn DataBackend>)>>,
     surface: RefCell<Option<(u64, Box<dyn SurfaceBackend>)>>,
     input: RefCell<Option<(u64, Box<dyn InputBackend>)>>,
+    turn_activation: RefCell<TurnActivation>,
     fs: RefCell<Option<(u64, Box<dyn FsBackend>)>>,
     fs_picker: RefCell<fs::FsPickerState>,
     nav_instances: RefCell<NavInstanceState>,
@@ -243,6 +276,9 @@ impl Host {
         {
             backend.clear_all();
         }
+        if let Ok(mut activation) = self.turn_activation.try_borrow_mut() {
+            activation.clear();
+        }
         if let Ok(mut nav_instances) = self.nav_instances.try_borrow_mut() {
             nav_instances.clear_all();
         }
@@ -322,6 +358,9 @@ impl Host {
         }
         if let Some((_, backend)) = self.input.borrow_mut().as_mut() {
             backend.close_session(sid);
+        }
+        if let Ok(mut activation) = self.turn_activation.try_borrow_mut() {
+            activation.clear();
         }
         if let Ok(mut eph) = self.ephemeral_storage.try_borrow_mut() {
             eph.remove(&sid.0);

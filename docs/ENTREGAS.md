@@ -189,3 +189,130 @@ En `A/tests/media.rs` ejecutar el mismo módulo con auxiliar presente, ausente e
 **Relevo** · Escribir en `docs/evidence/ID.md` el fallo inicial, archivos, entorno, comandos, resultados por nombre, qué se observó en la ventana si procede, contadores tras cerrar, limitación y siguiente ID. Enlazar la evidencia en la fila y actualizar [SECURITY.md](../SECURITY.md#registro-por-componente). Ante la discrepancia local de filtros seccomp, consultar [la revisión](REVISION_M25_M26.md). No reducir aserciones, omitir pruebas ni cambiar de máquina. Si falla la puerta, el ID queda abierto.
 
 M31–M34 son fases posteriores. Antes de activarlas, concretar solo la siguiente ficha con la plantilla del checklist y los resultados de uso obtenidos hasta entonces.
+
+## M31
+
+### IPC01
+
+- **ID y objetivo observable** · `IPC01` (prerrequisito: `M30`, `ABI04`). Definir el enmarcado RPC v1 padre↔hijo de `wasos-worker` con versión, clase (`Control` vs `BulkData`), tipo (`HostCommand`, `HostReply`, `BridgeCall`, `BridgeReply`), operación, flags, correlación y longitud de payload, más errores tipados y rechazo previo a reservar memoria.
+- **Alcance y contrato** · Exclusivamente `crates/wasos-worker/` (`src/abi_ipc.rs`, `src/abi_child.rs`, `src/lib.rs` y `tests/abi_ipc.rs`). Cabecera fija little-endian de 20 bytes: `[0..2]=version (u16=1)`, `[2]=class (u8: 1=Control, 2=BulkData)`, `[3]=kind (u8: 1=HostCommand, 2=HostReply, 3=BridgeCall, 4=BridgeReply)`, `[4..6]=op (u16)`, `[6..8]=flags (u16=0)`, `[8..16]=correlation_id (u64!=0)`, `[16..20]=payload_len (u32)`. Sin dependencias externas nuevas.
+- **Autoridad y presupuesto** · Tope exterior de `8 MiB` (`MAX_ABI_IPC_BYTES`, cabecera incluida). `Control` acotado a `64 KiB` (`MAX_ABI_CONTROL_PAYLOAD_BYTES`); `BulkData` hasta `8 MiB - 20 B` (`MAX_ABI_BULK_PAYLOAD_BYTES`). Aritmética comprobada (`checked_add`). El padre valida clase, tipo y correlación en cada respuesta.
+- **Cancelación y retirada** · Ante cabecera inválida, EOF parcial o error de E/S el transporte falla de forma explícita y `ProcessAbiManager` mata y recoge al hijo. Retirada: `remove_abi` en `crates/wasos-app/tests/removal.rs`.
+- **Seguridad por componente** · Amenaza: reserva desproporcionada por longitud maliciosa, versión/clase/tipo inválidos, correlación nula o respuesta desajustada, truncado y bytes sobrantes. Defensa: `AbiRpcHeader::decode` valida todos los campos y límites antes de leer o asignar el payload. Riesgo residual cubierto por `IPC02–04`, `BR01–09`, `UI01–02` y `LX00–03`.
+- **Pruebas y evidencia** · `./dev --remote case wasos-worker abi_rpc_roundtrip --test abi_ipc`, `./dev --remote case wasos-worker abi_rpc_malformed_attack --test abi_ipc`, `./dev --remote case wasos-worker abi_child`, `./dev --remote case wasos-app abi_process --test abi_process --all-features`, `./dev --remote case wasos-app remove_abi --test removal --all-features`, `python3 scripts/gen-ai-context.py --check` y `./dev --remote gate`. Evidencia en `docs/evidence/IPC01.md`.
+
+### IPC02
+
+- **ID y objetivo observable** · `IPC02` (prerrequisito: `IPC01`). Cubrir escritura, lectura y cierre del canal IPC padre↔hijo con un plazo absoluto único (`Instant`), eliminando el hilo lector bloqueante por instancia para evitar bloqueos en `write_frame` y fugas de hilos.
+- **Alcance y contrato** · Exclusivamente `crates/wasos-worker/` (`src/abi_child.rs` y `tests/abi_ipc.rs`). Tuberías `stdin`/`stdout` en modo `O_NONBLOCK` con `libc::poll` acotado por el tiempo restante de `deadline` (reintento en `EINTR`, error inmediato ante EOF o `POLLNVAL`, error en `POLLOUT` ante `POLLERR | POLLHUP`).
+- **Autoridad y presupuesto** · Un único `deadline = Instant::now() + timeout` cubre escritura y lectura en `exchange` y envío de `OP_DESTROY` + espera de salida en `shutdown_graceful` (con `kill()` + `wait()` garantizado al vencer el plazo).
+- **Cancelación y retirada** · Ante timeout, fragmento incompleto, EOF inesperado o error de E/S, el padre cierra `stdin`/`stdout`, mata y recoge al hijo y retira solo la instancia afectada manteniendo operativas las demás. Retirada: `remove_abi`.
+- **Seguridad por componente** · Amenaza: hijo hostil que deja de leer (`pipe` lleno > `64 KiB`), envía cabecera parcial y duerme, o ignora `OP_DESTROY`. Defensa: E/S no bloqueante bajo plazo absoluto sin hilo lector dedicado por hijo. Riesgo residual cubierto por `IPC03–04`, `BR01–09`, `UI01–02` y `LX00–03`.
+- **Pruebas y evidencia** · `./dev --remote case wasos-worker abi_rpc_deadline_progress --test abi_ipc`, `./dev --remote case wasos-worker abi_rpc_stalled_pipe_attack --test abi_ipc`, `./dev --remote case wasos-worker abi_rpc_roundtrip --test abi_ipc`, `./dev --remote case wasos-worker abi_rpc_malformed_attack --test abi_ipc`, `./dev --remote case wasos-worker abi_child --lib`, `./dev --remote case wasos-app abi_process --test abi_process --all-features`, `./dev --remote case wasos-app remove_abi --test removal --all-features`, `python3 scripts/gen-ai-context.py --check` y `./dev --remote gate`. Evidencia en `docs/evidence/IPC02.md`.
+
+### IPC03
+
+- **ID y objetivo observable** · `IPC03` (prerrequisito: `IPC02`). Despachar llamadas correlacionadas `BridgeCall`/`BridgeReply` durante `spawn` y `step` bajo el mismo plazo absoluto, conectando un `AbiRpcDispatcher` en `ProcessAbiManager` y `ProcessAbiAdapter` con ausencia tipada (`Unavailable`) por defecto y limpieza ante caída.
+- **Alcance y contrato** · `crates/wasos-worker/src/{abi_ipc,abi_child}.rs`, `crates/wasos-worker/tests/abi_ipc.rs`, `crates/wasos-app/src/{host,wiring}/abi.rs`. Tipos: `AbiRpcTurnLimits`, `AbiBridgeOutcome`, `AbiRpcDispatcher`, códigos `BRIDGE_STATUS_*` y `OP_BRIDGE_*`.
+- **Autoridad y presupuesto** · El padre deriva el `SessionId` del dueño de la instancia; nunca confía en identificadores enviados por el hijo. Exige `correlation_id` estrictamente creciente (y distinto del `HostCommand` activo) y acota `max_calls_per_turn` y `max_bytes_per_turn` (entrada + salida) sin reiniciar `deadline`.
+- **Cancelación y retirada** · Ante replay, correlación ajena, exceso de llamadas/bytes o timeout, el padre mata y recoge al hijo y retira la instancia. `destroy_abi_app` limpia `fs_picker` y `nav_instances` si la sesión es válida y el hijo ya fue retirado (`InstanceNotFound`). Retirada: `remove_abi`.
+- **Seguridad por componente** · Amenaza: replay de llamadas, respuestas falsificadas de otra instancia, inundación por turno o goteo lento intentando extender el plazo. Defensa: contador de correlación monotónico por hijo, límites acumulados por turno comprobados antes de despachar/escribir y `deadline` absoluto inmutable. Riesgo residual cubierto por `IPC04`, `BR01–09`, `UI01–02` y `LX00–03`.
+- **Pruebas y evidencia** · `./dev --remote case wasos-worker abi_rpc_init_frame_destroy --test abi_ipc`, `./dev --remote case wasos-worker abi_rpc_replay_flood_attack --test abi_ipc`, `./dev --remote case wasos-worker abi_rpc --test abi_ipc`, `./dev --remote case wasos-worker abi_child --lib`, `./dev --remote case wasos-app abi_process --test abi_process --all-features`, `./dev --remote case wasos-app remove_abi --test removal --all-features`, `python3 scripts/gen-ai-context.py --check` y `./dev --remote gate`. Evidencia en `docs/evidence/IPC03.md`.
+
+### IPC04
+
+- **ID y objetivo observable** · `IPC04` (prerrequisito: `IPC03`). Consumir en el padre una activación de ratón o teclado por frame y sesión, compartida entre navegación (`nav_request`), selector de archivos (`fs_pick_open`) y portapapeles (`clipboard_read`/`clipboard_write`). `abi_parent_activation_once` observa exactamente un efecto por frame y turno; `abi_child_forged_gesture_attack` verifica cero efectos cuando un hijo inventa gesto, reutiliza turno o pierde foco.
+- **Alcance y contrato** · `crates/wasos-worker/src/{abi_ipc,abi_child}.rs`, `crates/wasos-worker/src/abi/{mod,surface,fs}.rs`, `crates/wasos-app/src/host/{mod,abi,fs,input}.rs`, `crates/wasos-app/src/wiring/abi.rs`, `crates/wasos-app/tests/{abi_process,fs_abi}.rs`. Añade `OP_BRIDGE_ACTIVATION_PROBE = 0x0102`, `AbiTurnActivation` en `wasos-worker` y `TurnActivation` en `Host`.
+- **Autoridad y presupuesto** · Solo el padre arma la activación para `(session, frame)` cuando la sesión tiene foco (`FocusTarget::Session(session)`) y los eventos entregados por el padre contienen `MouseDown` o `KeyDown`. Cualquier consumo (`fs_pick_open`, `clipboard_read`, `clipboard_write`, `nav_request` o `OP_BRIDGE_ACTIVATION_PROBE`) agota esa única activación compartida para todo el turno. Un `nav_request` devuelto por el hijo sin activación válida del padre se descarta (`None`).
+- **Cancelación y retirada** · La guarda RAII `TurnActivationGuard` limpia la activación al salir del turno (incluidos errores). Cambiar foco, limpiar foco, entrar/salir de diálogo de host, cerrar sesión, `remove_input`, `remove_abi` y `shutdown` limpian `TurnActivation`. Retirada: `remove_abi`.
+- **Seguridad por componente** · Amenaza: hijo hostil que inventa gestos sin eventos del padre, reutiliza un gesto en varios puentes o turnos, o actúa tras perder foco / con diálogo del host activo. Defensa: autoridad única en el padre ligada al foco real y a eventos `MouseDown`/`KeyDown` entregados en ese turno, más `activation_used_in_frame` en el worker local. Riesgo residual cubierto por `BR01–09`, `UI01–02` y `LX00–03`.
+- **Pruebas y evidencia** · `./dev --remote case wasos-app abi_parent_activation_once --test abi_process --all-features`, `./dev --remote case wasos-app abi_child_forged_gesture_attack --test abi_process --all-features`, `./dev --remote case wasos-app abi_process --test abi_process --all-features`, `./dev --remote case wasos-app fs_abi --test fs_abi --all-features`, `./dev --remote case wasos-worker abi_rpc --test abi_ipc`, `./dev --remote case wasos-app remove_abi --test removal --all-features`, `python3 scripts/gen-ai-context.py --check` y `./dev --remote gate`. Evidencia en `docs/evidence/IPC04.md`.
+
+### DEP01
+
+- **ID y objetivo observable** · `DEP01` (prerrequisito: `IPC04`). Inventariar `Cargo.lock` y dependencias nativas (`SDL3`, `ALSA`, `Vulkan`, `libavformat`, `libavcodec`, `libavutil`, `libswresample`, `libc`), fijar frecuencia (en cada cambio de dependencias y semanal), responsable (`seguridad-wasos`) y caducidad de excepciones (`max_exception_days = 30`). `audit_clean_lock` genera un informe JSON fechado; `audit_stale_or_flagged_fixture` bloquea base caducada, aviso pendiente sin excepción o excepción caducada.
+- **Alcance y contrato** · `scripts/audit-deps.py`, `scripts/deps-audit-policy.json`, `scripts/deps-advisories.json`, `scripts/test-deps-audit.py`, `scripts/build-workflow.sh`, `.github/workflows/deps-audit.yml` y `SECURITY.md`. Solo biblioteca estándar de Python 3 (`tomllib`, `hashlib`, `json`, `datetime`, `subprocess`, `argparse`). Sin nuevas dependencias de Rust ni cambios en binarios de producción.
+- **Autoridad y presupuesto** · Política explícita con `owner` obligatorio, `cadence` (`on_dependency_change = true` y cron semanal `0 6 * * 1`), `max_db_age_days = 14` y `max_exception_days = 30`. Cada excepción requiere `id`, `advisory_id`, `crate`, `owner`, `reason` y `expires_on`.
+- **Cancelación y retirada** · Retirada física del control (`scripts/audit-deps.py`, `scripts/deps-*.json`, `.github/workflows/deps-audit.yml`) sin afectar `Cargo.toml`, `Cargo.lock` ni `cargo metadata --locked --offline --no-deps --format-version 1`.
+- **Seguridad por componente** · Amenaza: dependencias Rust o nativas vulnerables sin inventario, base de avisos obsoleta o excepciones permanentes sin responsable. Defensa: auditoría determinista en cada cambio de dependencias y semanal que falla cerrado (`exit 1`, `status = "BLOCKED"`) ante `STALE_DB`, `FLAGGED` o `EXPIRED_EXCEPTION`. Riesgo residual: la base `scripts/deps-advisories.json` es local/offline y requiere sincronización periódica externa (p. ej. RustSec / avisos de distribución) en CI y `REL01`.
+- **Pruebas y evidencia** · `python3 scripts/test-deps-audit.py -v`, `python3 scripts/audit-deps.py --out <tmp>/report.json`, `python3 scripts/gen-ai-context.py --check`, `./dev --remote check` y `./dev --remote gate`. Evidencia en `docs/evidence/DEP01.md`.
+
+### TLS01
+
+- **ID y objetivo observable** · `TLS01` (prerrequisito: `DEP01`). Resolver los cuatro usos obsoletos de `rustls::crypto::ring::default_provider` en `wasos-https` (cliente, servidor local, soporte de tests y WS) sin silenciar warnings (`#[allow(deprecated)]`), migrando al proveedor por defecto `aws_lc_rs` con `prefer-post-quantum`. Exigir compilación limpia de esos avisos.
+- **Alcance y contrato** · `crates/wasos-https/Cargo.toml`, `crates/wasos-https/src/{lib,ws,local_server,test_support}.rs`, `crates/wasos-https/tests/ws.rs`, `Cargo.lock` y `scripts/deps-audit-policy.json` (sustituir `"ring"` por `"aws-lc-rs"` en `critical_crates`). Helper interno reutilizable `tls_crypto_provider()` en `wasos-https/src/lib.rs` con `OnceLock<Arc<rustls::crypto::CryptoProvider>>`.
+- **Autoridad y presupuesto** · Mismas garantías TLS (X.509/SNI, `Content-Length`, `HttpsLimits`, SSRF `is_public_ip`, `WsLimits`). El proveedor `aws_lc_rs` habilita algoritmos post-cuánticos recomendados por `rustls 0.23.49` sin cambiar las firmas públicas de `wasos-https` ni de `wasos-protocol`.
+- **Cancelación y retirada** · Sin cambios en las rutas de cancelación ni en el registro del proveedor (`HTTPS_PROVIDER_ID = 11`). Retirada verificada con `remove_https` en `crates/wasos-app/tests/removal.rs`.
+- **Seguridad por componente** · Amenaza: dependencia de un proveedor criptográfico marcado como obsoleto sin soporte post-cuántico, certificado no confiable/SAN incorrecto, respuestas truncadas o gigantes y frames WS inválidos. Defensa: `rustls::crypto::aws_lc_rs::default_provider()` compartido mediante `tls_crypto_provider()` y pruebas `https_tls_reject`, `ws_rfc6455_invalid_frames_rejected` y `ws_tls_provider_handshake_and_masking`.
+- **Pruebas y evidencia** · `./dev --remote case wasos-https https_tls_download --test tls`, `./dev --remote case wasos-https https_tls_reject --test tls`, `./dev --remote case wasos-https ws_tls_provider_handshake_and_masking --test ws`, `./dev --remote case wasos-https ws_rfc6455_invalid_frames_rejected --test ws`, `./dev --remote case wasos-app remove_https --test removal --all-features`, `./dev --remote check`, `python3 scripts/test-deps-audit.py -v`, `python3 scripts/gen-ai-context.py --check` y `./dev --remote gate`. Evidencia en `docs/evidence/TLS01.md`.
+
+### FZ01
+
+- **ID y objetivo observable** · `FZ01` (prerrequisito: `TLS01`). Arnés de fuzzing externo a producción con corpus mínimo para IPC, ABI, manifiesto, URLs, WS, MP4, H.264 y AAC. Prueba corta en cada cambio y campaña nocturna acotada con artefactos reproducibles. `fuzz_seed_replay` reproduce las semillas de los 8 objetivos; `fuzz_failure_capture` detecta un fallo sintético, minimiza la entrada, conserva `input.bin` + `repro.json` y permite reproducir y convertir el hallazgo en regresión.
+- **Alcance y contrato** · `scripts/fuzz/Cargo.toml`, `scripts/fuzz/src/main.rs`, `scripts/fuzz/corpus/<target>/*`, `scripts/run-fuzz.py`, `scripts/test-fuzz.py`, `.github/workflows/fuzz.yml` y `scripts/build-workflow.sh` (enganchar `python3 scripts/test-fuzz.py -v` en `check_workspace()`). Cero cambios en `Cargo.toml`, `Cargo.lock` raíz ni en crates de producción. `scripts/run-fuzz.py` prepara el crate en `<CARGO_TARGET_DIR>/fuzz-stage/` copiando el `Cargo.lock` raíz para no generar lockfiles sueltos ni alterar el árbol Git.
+- **Autoridad y presupuesto** · Solo lectura sobre el corpus y escritura acotada de informes/artefactos en el directorio elegido (`target/fuzz-artifacts/`). Modo `short` acotado (`128` iteraciones/objetivo, `seed = 1`, `max-seconds = 30`); modo `nightly` acotado (`10_000` iteraciones/objetivo, `max-seconds = 180`, `timeout-minutes: 15` en CI). Mutaciones acotadas a `64 KiB` y minimización determinista en dos fases (eliminación de bloques y recorte de extremos).
+- **Cancelación y retirada** · Retirada física de `scripts/fuzz/`, `scripts/run-fuzz.py`, `scripts/test-fuzz.py` y `.github/workflows/fuzz.yml` sin modificar `Cargo.toml`, `Cargo.lock` raíz, `cargo metadata` ni los binarios de producción.
+- **Seguridad por componente** · Amenaza: pánicos, reservas desproporcionadas, desbordamientos o lecturas fuera de rango en parsers expuestos (IPC, ABI, manifiesto, URLs, WS, MP4, H.264 y AAC). Defensa: arnés determinista externo en Rust que invoca los parsers reales bajo `catch_unwind`, minimiza cualquier fallo y produce artefactos reproducibles (`input.bin`, `repro.json` con `sha256` y comando de replay) para convertir cada hallazgo en prueba de regresión. Riesgo residual: fuzzing basado en mutación dirigida sin cobertura LLVM/libFuzzer; las campañas nocturnas y `REL01` pueden ampliarse con sanitizers o `cargo-fuzz` en entorno aislado.
+- **Pruebas y evidencia** · `python3 scripts/test-fuzz.py -v`, `python3 scripts/run-fuzz.py --mode short --report <tmp>/short-report.json`, `./dev --remote check`, `python3 scripts/gen-ai-context.py --check` y `./dev --remote gate`. Evidencia en `docs/evidence/FZ01.md`.
+
+### BR01
+
+- **ID y objetivo observable** · `BR01` (prerrequisito: `FZ01`). Paridad del puente `resources` (`ResourceBridge`: `resource_info`, `resource_read_start`, `resource_read_poll`, `resource_read_cancel`) en el proceso hijo aislado (proveedor `20`) respecto al proveedor local de referencia (`15`). `child_verified_resource_read` monta y lee un rango verificado con el mismo módulo `progressive_v0.wasm` en ambos proveedores y comprueba el fallback `Unavailable` sin `blocks`. `child_resource_stale_attack` comprueba cancelación, rechazo de bloque/raíz alterada (`HashMismatch`), petición antigua tras navegación (`WrongOwner` / `NotFound`), cuotas (`QuotaExceeded`), y limpieza tras trap (`unreachable`), cierre y caída (`SIGKILL`).
+- **Alcance y contrato** · `crates/wasos-worker/src/abi_ipc.rs`, `crates/wasos-worker/src/abi_child.rs`, `crates/wasos-app/src/wiring/abi.rs`, `crates/wasos-app/tests/abi_process.rs`, `SECURITY.md`, `ROADMAP_CHECKLIST.md`, `docs/ENTREGAS.md` y `docs/evidence/BR01.md`. Nuevos opcodes RPC v1 (`0x0200..=0x0203`) sobre `BridgeCall`/`BridgeReply` con codificación tipada de los 12 errores de `BlockError`, sin cambiar firmas públicas de `wasos-protocol`.
+- **Autoridad y presupuesto** · `SessionId`, `VerifiedOrigin` y `NavGeneration` derivados exclusivamente por el padre en `HostResourceBridge`. `ProcessAbiAdapter` rastrea los `ReadRequestId` abiertos por instancia para cancelarlos en fallo de `spawn`, `destroy`, caída del hijo (`SIGKILL`) o cierre. Se conservan `MAX_ABI_IPC_BYTES` (`8 MiB`), `AbiRpcTurnLimits` y `AsyncBlockLimits`.
+- **Cancelación y retirada** · `resource_read_cancel`, cambio de generación de navegación, trap Wasm, caída del hijo y retirada física (`remove_abi` y `remove_blocks`) cancelan y liberan lecturas en vuelo y memoria reservada sin afectar otras pestañas.
+- **Seguridad por componente** · Amenaza: hijo hostil que solicita lecturas de otra sesión o generación, manipula tamaños de buffer en `poll_read`, agota lecturas concurrentes, deja lecturas huérfanas tras `SIGKILL` o lee datos corruptos. Defensa: validación estricta de longitudes de payload en padre/hijo, tope `max_len` acotado a `MAX_ABI_BULK_PAYLOAD_BYTES - 2`, vínculo de sesión/origen/generación en `HostResourceBridge`, verificación criptográfica BLAKE3 en `wasos-blocks` y cancelación de `owned_reads` ante cualquier terminación.
+- **Pruebas y evidencia** · `./dev --remote case wasos-app child_verified_resource_read --features abi,shell,surface,input,blocks,nav`, `./dev --remote case wasos-app child_resource_stale_attack --features abi,shell,surface,input,blocks,nav`, `./dev --remote case wasos-app remove_abi --all-features`, `./dev --remote case wasos-app remove_blocks --all-features`, `./dev --remote check`, `python3 scripts/gen-ai-context.py --check` y `./dev --remote gate`. Evidencia en `docs/evidence/BR01.md`.
+
+### BR02
+
+- **ID y objetivo observable** · `BR02` (prerrequisito: `BR01`). Paridad del puente `audio` (`AudioBridge`: `audio_open`, `audio_write_pcm`, `audio_clock_ms`, `audio_close`) en el proceso hijo aislado (proveedor `20`) frente al local (`15`). `child_pcm_clock_mute` comprueba PCM, reloj y silencio por pestaña; `child_pcm_overflow_attack` prueba saturación (`BufferFull`), stream ajeno (`WrongOwner`), PCM desalineado y limpieza ante trap y `SIGKILL`.
+- **Alcance y contrato** · `crates/wasos-worker/src/abi_ipc.rs`, `crates/wasos-worker/src/abi_child.rs`, `crates/wasos-app/src/wiring/abi.rs`, `crates/wasos-app/tests/abi_process.rs`. Opcodes `0x0300..=0x0303` y codecs de `AudioError`.
+- **Pruebas y evidencia** · `child_pcm_clock_mute`, `child_pcm_overflow_attack`, `remove_abi`, `remove_audio` (lote final M31).
+
+### BR03
+
+- **ID y objetivo observable** · `BR03` (prerrequisito: `BR02`). Paridad del puente `fetch` (`FetchBridge`: `resolve_url`, `fetch_start`, `fetch_poll`, `fetch_cancel`) en el proceso hijo aislado (`20`) frente al local (`15`). `child_fetch_granted` cubre inicio, sondeo y cancelación; `child_fetch_destination_attack` bloquea destino privado, concesión revocada y respuesta tardía tras navegación o `SIGKILL`.
+- **Alcance y contrato** · `crates/wasos-worker/src/abi_ipc.rs`, `crates/wasos-worker/src/abi_child.rs`, `crates/wasos-app/src/wiring/abi.rs`, `crates/wasos-app/tests/abi_process.rs`. Opcodes `0x0400..=0x0403` y codecs de `FetchError`.
+- **Pruebas y evidencia** · `child_fetch_granted`, `child_fetch_destination_attack`, `remove_abi`, `remove_net`, `remove_https` (lote final M31).
+
+### BR04
+
+- **ID y objetivo observable** · `BR04` (prerrequisito: `BR03`). Paridad del puente `ws` (`WsBridge`: `resolve_url`, `ws_open`, `ws_send`, `ws_recv`, `ws_close`) en el proceso hijo aislado (`20`) frente al local (`15`). `child_ws_echo_close` prueba intercambio y cierre; `child_ws_queue_attack` comprueba límites RX/TX (`QueueFull`), canal ajeno (`WrongOwner`) y liberación al navegar, trap o `SIGKILL`.
+- **Alcance y contrato** · `crates/wasos-worker/src/abi_ipc.rs`, `crates/wasos-worker/src/abi_child.rs`, `crates/wasos-app/src/wiring/abi.rs`, `crates/wasos-app/tests/abi_process.rs`. Opcodes `0x0500..=0x0504` y codecs de `WsError`.
+- **Pruebas y evidencia** · `child_ws_echo_close`, `child_ws_queue_attack`, `remove_abi`, `remove_net`, `remove_https` (lote final M31).
+
+### BR05
+
+- **ID y objetivo observable** · `BR05` (prerrequisito: `BR04`). Paridad del puente `fs` (`FsBridge`: `start_pick_file`, `poll_pick_file`, `cancel_pick_file`, `read_file_range`, `write_file`, `export_file`, `revoke_file`) en el proceso hijo aislado (`20`) frente al local (`15`).
+- **Alcance y contrato** · `crates/wasos-worker/src/abi_ipc.rs`, `crates/wasos-worker/src/abi_child.rs`, `crates/wasos-app/src/wiring/abi.rs`, `crates/wasos-app/tests/abi_process.rs`. Opcodes `0x0600..=0x0606` y codecs de `FileError`.
+
+### BR06
+
+- **ID y objetivo observable** · `BR06` (prerrequisito: `BR05`). Paridad del puente `clipboard` (`ClipboardBridge`: `read_text`, `write_text`) en el proceso hijo aislado (`20`) frente al local (`15`), con foco y activación única en el padre.
+- **Alcance y contrato** · `crates/wasos-worker/src/abi_ipc.rs`, `crates/wasos-worker/src/abi_child.rs`, `crates/wasos-app/src/wiring/abi.rs`, `crates/wasos-app/tests/abi_process.rs`. Opcodes `0x0700..=0x0701` y codecs de `InputError`.
+
+### UI01
+
+- **ID y objetivo observable** · `UI01` (prerrequisito: `BR09`). Cola acotada de frames pendientes por pestaña (`TabFrameQueue`, máx. `1` por `TabId`) con descarte de resultados tardíos por `(session, instance, frame_gen)` y bandera `set_async_media_open(true)` para desacoplar la apertura/probe de `wasos-media-helper` del hilo SDL.
+- **Alcance y contrato** · `crates/wasos-app/src/desktop/mod.rs`, `crates/wasos-app/src/desktop/tests.rs`, `crates/wasos-app/src/host/media/{mod,playback}.rs`.
+
+### UI02
+
+- **ID y objetivo observable** · `UI02` (prerrequisito: `UI01`). `boot_desktop()` instala proveedor `20` (`install_abi_process`) por defecto en el escritorio, reservando proveedor `15` exclusivamente a pruebas o `WASOS_ABI_LOCAL=1` explícito, sin fallback automático ante fallo de arranque o caída del hijo.
+- **Alcance y contrato** · `crates/wasos-app/src/wiring/mod.rs`, `crates/wasos-app/src/desktop/mod.rs`, `crates/wasos-app/tests/abi_process.rs`.
+
+### BR07
+
+- **ID y objetivo observable** · `BR07` (prerrequisito: `BR06`). Paridad del puente `gpu` (`GpuBridge`, solo laboratorio; Vulkan permanece en el host hasta M33) en el proceso hijo aislado (`20`) frente al local (`15`).
+- **Alcance y contrato** · `crates/wasos-worker/src/abi_ipc.rs`, `crates/wasos-worker/src/abi_child.rs`, `crates/wasos-app/src/wiring/abi.rs`, `crates/wasos-app/tests/abi_process.rs`. Opcodes `0x0800..=0x0808` y codecs de `GpuError`.
+
+### BR08
+
+- **ID y objetivo observable** · `BR08` (prerrequisito: `BR07`). Paridad del puente `media` (`MediaAbiBridge`) en el proceso hijo aislado (`20`) frente al local (`15`), más cuota por sesión/global en `open_file`/`dirty_opens` y revocación automática del playback al revocar el `FileHandle` (`fs_close` / `Host::revoke_file`).
+- **Alcance y contrato** · `crates/wasos-worker/src/abi_ipc.rs`, `crates/wasos-worker/src/abi_child.rs`, `crates/wasos-app/src/wiring/abi.rs`, `crates/wasos-app/src/host/{mod,fs}.rs`, `crates/wasos-app/src/host/media/{mod,bridge,playback}.rs`, `crates/wasos-app/tests/abi_process.rs`. Opcodes `0x0900..=0x0909` y codecs de `MediaError`.
+
+### BR09
+
+- **ID y objetivo observable** · `BR09` (prerrequisito: `BR08`). Exponer `KV01` (`StorageAbiBridge`: `get`, `set`, `delete`) en el proceso hijo aislado (`20`) con origen derivado exclusivamente por el padre.
+- **Alcance y contrato** · `crates/wasos-worker/src/abi_ipc.rs`, `crates/wasos-worker/src/abi_child.rs`, `crates/wasos-app/src/wiring/abi.rs`, `crates/wasos-app/tests/abi_process.rs`. Opcodes `0x0A00..=0x0A02` y codecs de `StorageError`.

@@ -11,6 +11,16 @@ pub struct GpuStats {
     pub total_vram_bytes: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuBudgetStats {
+    pub shader_compiles: usize,
+    pub command_submissions: usize,
+    pub inflight_work: usize,
+    pub total_vram_bytes: usize,
+    pub child_pid: Option<u32>,
+    pub host_vulkan_initialized: bool,
+}
+
 #[allow(dead_code)]
 pub(crate) trait GpuBackend: GpuBridge {
     fn as_bridge_mut(&mut self) -> &mut dyn GpuBridge;
@@ -51,6 +61,10 @@ pub(crate) trait GpuBackend: GpuBridge {
         dst_rect: (u32, u32, u32, u32),
     ) -> Result<(), GpuError>;
     fn stats(&self) -> GpuStats;
+    fn budget_stats(&self) -> GpuBudgetStats;
+    fn kill_gpu_child(&mut self) -> bool {
+        false
+    }
     fn close_session(&mut self, session: SessionId);
     fn clear_all(&mut self);
 }
@@ -79,6 +93,26 @@ impl Host {
         let gpu = self.gpu.borrow();
         let (_, backend) = gpu.as_ref().ok_or(GpuError::Unavailable)?;
         Ok(backend.stats())
+    }
+
+    pub fn gpu_budget_stats(&self) -> Result<GpuBudgetStats, GpuError> {
+        let gpu = self.gpu.borrow();
+        let (_, backend) = gpu.as_ref().ok_or(GpuError::Unavailable)?;
+        Ok(backend.budget_stats())
+    }
+
+    pub fn gpu_child_pid(&self) -> Option<u32> {
+        self.gpu
+            .borrow()
+            .as_ref()
+            .and_then(|(_, backend)| backend.budget_stats().child_pid)
+    }
+
+    pub fn kill_gpu_child(&self) -> bool {
+        self.gpu
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|(_, backend)| backend.kill_gpu_child())
     }
 
     pub fn attach_gpu_window(
@@ -120,6 +154,12 @@ impl Host {
         scene_dst: Option<(u32, u32, u32, u32)>,
         overlay: Option<(u32, u32, &[u8], (u32, u32, u32, u32))>,
     ) -> Result<(), GpuError> {
+        if let Some(rect) = scene_dst {
+            validate_present_rect(win_w, win_h, chrome_h, rect)?;
+        }
+        if let Some((_, _, _, rect)) = overlay {
+            validate_present_rect(win_w, win_h, chrome_h, rect)?;
+        }
         let mut gpu = self.gpu.borrow_mut();
         let (_, backend) = gpu.as_mut().ok_or(GpuError::Unavailable)?;
         backend.present_window_3d(
@@ -145,6 +185,7 @@ impl Host {
         fb_rgba: &[u8],
         dst_rect: (u32, u32, u32, u32),
     ) -> Result<(), GpuError> {
+        validate_present_rect(win_w, win_h, chrome_h, dst_rect)?;
         let mut gpu = self.gpu.borrow_mut();
         let (_, backend) = gpu.as_mut().ok_or(GpuError::Unavailable)?;
         backend.present_window_2d(
@@ -167,4 +208,23 @@ impl Host {
         backend.clear_all();
         self.kernel.borrow_mut().unregister(id)
     }
+}
+
+fn validate_present_rect(
+    win_w: u32,
+    win_h: u32,
+    chrome_h: u32,
+    rect: (u32, u32, u32, u32),
+) -> Result<(), GpuError> {
+    let (x, y, w, h) = rect;
+    if win_w == 0 || win_h < 2 || chrome_h == 0 || chrome_h >= win_h {
+        return Err(GpuError::InvalidArgument);
+    }
+    if w == 0 || h == 0 || y < chrome_h {
+        return Err(GpuError::InvalidArgument);
+    }
+    if x.checked_add(w).is_none_or(|r| r > win_w) || y.checked_add(h).is_none_or(|b| b > win_h) {
+        return Err(GpuError::InvalidArgument);
+    }
+    Ok(())
 }

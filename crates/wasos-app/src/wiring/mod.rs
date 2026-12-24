@@ -95,6 +95,59 @@ pub fn boot() -> Result<Host, DuplicateProvider> {
     Ok(host)
 }
 
+/// Arranque por defecto del escritorio: aísla cada instancia `wasos_v0` en un proceso hijo
+/// (proveedor `20`) y reserva el proveedor local (`15`) a pruebas o diagnóstico explícito
+/// mediante `WASOS_ABI_LOCAL=1`. No aplica fallback automático ante fallo del hijo.
+pub fn boot_desktop() -> Result<Host, DuplicateProvider> {
+    let host = base()?;
+    #[cfg(feature = "worker-process")]
+    host.install_process()?;
+    #[cfg(all(feature = "worker-local", not(feature = "worker-process")))]
+    host.install_local()?;
+    #[cfg(feature = "shell")]
+    host.install_shell()?;
+    #[cfg(feature = "data-plane")]
+    host.install_data_plane()?;
+    #[cfg(feature = "surface")]
+    host.install_surface()?;
+    #[cfg(feature = "input")]
+    host.install_input()?;
+    #[cfg(feature = "fs")]
+    host.install_fs()?;
+    #[cfg(feature = "net")]
+    host.install_net()?;
+    #[cfg(feature = "https")]
+    host.install_https()?;
+    #[cfg(feature = "nav")]
+    host.install_nav()?;
+    #[cfg(feature = "cache")]
+    host.install_cache()?;
+    #[cfg(feature = "blocks")]
+    host.install_blocks()?;
+    #[cfg(feature = "abi")]
+    {
+        if std::env::var_os("WASOS_ABI_LOCAL").is_some_and(|v| v == "1") {
+            host.install_abi()?;
+        } else {
+            host.install_abi_process()?;
+        }
+    }
+    #[cfg(feature = "display")]
+    host.install_display()?;
+    #[cfg(feature = "gpu")]
+    host.install_gpu()?;
+    #[cfg(feature = "audio")]
+    host.install_audio()?;
+    #[cfg(feature = "storage")]
+    host.install_storage()?;
+    #[cfg(feature = "media")]
+    {
+        host.install_media()?;
+        host.set_async_media_open(true);
+    }
+    Ok(host)
+}
+
 pub fn boot_with_worker<W: Executor + Provider + Clone + 'static>(
     create: impl Fn() -> W + 'static,
 ) -> Result<Host, DuplicateProvider> {
@@ -161,6 +214,20 @@ pub fn run_child() -> std::process::ExitCode {
 pub fn run_abi_child() -> std::process::ExitCode {
     #[cfg(feature = "abi")]
     return abi::run_abi_child_stdio();
+    #[allow(unreachable_code)]
+    std::process::ExitCode::FAILURE
+}
+
+pub fn run_abi_child_shm() -> std::process::ExitCode {
+    #[cfg(feature = "abi")]
+    return abi::run_abi_child_shm_stdio();
+    #[allow(unreachable_code)]
+    std::process::ExitCode::FAILURE
+}
+
+pub fn run_gpu_child() -> std::process::ExitCode {
+    #[cfg(feature = "gpu")]
+    return gpu::run_gpu_child_stdio();
     #[allow(unreachable_code)]
     std::process::ExitCode::FAILURE
 }

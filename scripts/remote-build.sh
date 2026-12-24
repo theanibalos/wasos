@@ -26,7 +26,7 @@ flock -n 9 || { echo "Ya hay un trabajo remoto en curso" >&2; exit 1; }
 rsync -a --checksum --safe-links --delete -e "$transport" \
     --include='/.cargo/' --include='/.cargo/config.toml' --include='/Cargo.toml' --include='/Cargo.lock' --include='/dev' \
     --include='/crates/***' --include='/fixtures/***' --include='/www/***' \
-    --include='/examples/***' --include='/scripts/***' --include='/*.md' --exclude='*' \
+    --include='/examples/***' --include='/scripts/***' --include='/docs/***' --include='/*.md' --exclude='*' \
     ./ "$remote:wasos/src/"
 jobs=10
 threads=2

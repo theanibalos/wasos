@@ -11,6 +11,9 @@ check_workspace() {
     cargo check --workspace --locked
     python3 scripts/check-build-profiles.py -v
     python3 scripts/test-dev.py -v
+    python3 scripts/test-deps-audit.py -v
+    python3 scripts/test-fuzz.py -v
+    python3 scripts/check-release-gate.py --quiet
     python3 scripts/gen-ai-context.py --check
 }
 test_browser() {
