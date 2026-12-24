@@ -132,7 +132,7 @@ cp app.wasm www/
    - Memoria lineal: hasta `8 MiB` (`8_388_608` B) por defecto.
    - Fuel por frame: `20_000_000`.
 4. **Recursos grandes (opcional):** si tu app necesita datos externos mayores, publícalos mediante manifiesto `.wasman` con bloques verificados por SHA-256.
-5. **Estado del SDK:** el adaptador `examples/egui_demo/egui_wasos.rs` muestra cómo encapsular `wasos_v0` en Rust; el crate independiente `wasos-sdk` (wrappers seguros sin `extern "C"` ni `unsafe`) está planificado fuera del repositorio del host tras M34.
+5. **SDK oficial (`wasos-sdk`):** usa [sdk/README.md](../sdk/README.md) y la plantilla [sdk/template/](../sdk/template/src/lib.rs) para escribir apps en Rust `#![no_std]` sin `extern "C"` ni `unsafe`. Para UI basada en `egui`, tienes además la referencia `examples/egui_demo/egui_wasos.rs`.
 
 ---
 

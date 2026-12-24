@@ -16,10 +16,9 @@ La compilación local es la predeterminada. Usa `./dev up` para compilar y abrir
 
 ## 2. Herramientas para crear y publicar apps `.wasm` (Guest / Ecosistema)
 
-- **Rutas:** [examples/](examples/README.md) (apps `.wasm` de referencia en `wasm32-unknown-unknown`) y `www/` (binarios compilados servidos en el laboratorio).
-- **Documentación:** [Guía para crear y publicar apps `.wasm`](docs/GUIA_APPS.md) · [Índice de ejemplos](examples/README.md)
-- **Estado del SDK:** hoy existe el adaptador prototipo `examples/egui_demo/egui_wasos.rs` (`SDK01`). El crate independiente `wasos-sdk` (wrappers seguros sin `extern "C"` ni `unsafe`) está planificado como pieza posterior a M34 en [ROADMAP_CHECKLIST.md](ROADMAP_CHECKLIST.md).
-- **Sin acoplamiento:** cualquier lenguaje que compile a `wasm32` (Rust `no_std`, C, Zig, AssemblyScript, WAT) puede publicar un `.wasm` compatible con `wasos_v0` sin WASI ni SDK obligatorio.
+- **Rutas:** [sdk/](sdk/README.md) (workspace independiente `wasos-sdk` + plantilla `template` sin `extern "C"` ni `unsafe`), [examples/](examples/README.md) (apps `.wasm` de referencia en `wasm32-unknown-unknown`) y `www/` (binarios compilados servidos en el laboratorio).
+- **Documentación:** [Guía para crear y publicar apps `.wasm`](docs/GUIA_APPS.md) · [SDK independiente (`wasos-sdk`)](sdk/README.md) · [Índice de ejemplos](examples/README.md)
+- **Sin acoplamiento:** cualquier lenguaje que compile a `wasm32` (Rust `no_std`, C, Zig, AssemblyScript, WAT) puede publicar un `.wasm` compatible con `wasos_v0` sin WASI ni dependencias del host.
 
 ## Laboratorio local
 

@@ -31,7 +31,7 @@ Los binarios resultantes se depositan en `www/` para probarlos con `./dev lab` o
 
 También puedes compilar tu propia app **fuera de este repositorio** usando `rustc`, `clang` o `zig` directamente (ver comandos en [docs/GUIA_APPS.md](../docs/GUIA_APPS.md)).
 
-## Estado del SDK
+## SDK disponible
 
-- **Hoy:** cada ejemplo llama directamente a `wasos_v0` (y `examples/egui_demo/egui_wasos.rs` sirve como referencia de adaptador de UI).
-- **Siguiente paso planificado:** extraer `wasos-sdk` como crate independiente fuera del host para escribir apps sin `extern "C"` ni `unsafe`.
+- **SDK independiente (`sdk/wasos-sdk`):** workspace separado del navegador con wrappers seguros para los 47 imports de `wasos_v0` y la plantilla mínima `sdk/template` (sin `extern "C"` ni `unsafe`). Ver [sdk/README.md](../sdk/README.md).
+- **Adaptador `egui` (`SDK01`):** `examples/egui_demo/egui_wasos.rs` sirve como referencia adicional de UI.
