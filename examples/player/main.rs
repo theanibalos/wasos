@@ -45,6 +45,7 @@ unsafe extern "C" {
     fn media_open(source_handle: i64) -> i64;
     fn media_info(handle: i64, out_ptr: i32, out_cap: i32) -> i32;
     fn media_set_paused(handle: i64, paused: i32) -> i32;
+    fn media_set_volume(handle: i64, volume_pct: i32) -> i32;
     fn media_seek(handle: i64, position_ms: i64) -> i32;
     fn media_poll_frame(handle: i64, out_meta_ptr: i32, out_meta_cap: i32) -> i32;
     fn media_release_frame(handle: i64, lease_id: i64, generation: i64) -> i32;
@@ -87,12 +88,9 @@ const MEDIA_STATE_OPENING: u32 = 1;
 const MEDIA_STATE_FAILED: u32 = 9;
 const MEDIA_DURATION_UNKNOWN: u64 = u64::MAX;
 
-const UI_W: usize = 480;
-const UI_H: usize = 270;
-const BAR_Y: usize = 208;
-const TRACK_X: usize = 60;
-const TRACK_Y: usize = 221;
-const TRACK_W: usize = 360;
+const MAX_UI_W: usize = 1024;
+const MAX_UI_H: usize = 768;
+const BAR_H: usize = 64;
 const OSD_TIMEOUT_MS: u32 = 3000;
 
 const ORANGE: u32 = rgba(255, 136, 0, 255);
@@ -111,13 +109,52 @@ const QUAD_VERTS: [f32; 18] = [
     -1.0, 3.0, 0.0, 0.0, 0.0, 0.0, //
 ];
 
+static GLYPH_MAP: &[u8] = b"ABCDEFGHILMNOPRSTUVWY0123456789:-/.";
+static GLYPH_ROWS: &[[u8; 7]] = &[
+    [0x18, 0x24, 0x42, 0x42, 0x7E, 0x42, 0x42],
+    [0x7C, 0x42, 0x42, 0x7C, 0x42, 0x42, 0x7C],
+    [0x3C, 0x42, 0x40, 0x40, 0x40, 0x42, 0x3C],
+    [0x78, 0x44, 0x42, 0x42, 0x42, 0x44, 0x78],
+    [0x7E, 0x40, 0x40, 0x7C, 0x40, 0x40, 0x7E],
+    [0x7E, 0x40, 0x40, 0x7C, 0x40, 0x40, 0x40],
+    [0x3C, 0x42, 0x40, 0x4E, 0x42, 0x42, 0x3C],
+    [0x42, 0x42, 0x42, 0x7E, 0x42, 0x42, 0x42],
+    [0x3E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x3E],
+    [0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x7E],
+    [0x42, 0x66, 0x5A, 0x42, 0x42, 0x42, 0x42],
+    [0x42, 0x62, 0x52, 0x4A, 0x46, 0x42, 0x42],
+    [0x3C, 0x42, 0x42, 0x42, 0x42, 0x42, 0x3C],
+    [0x7C, 0x42, 0x42, 0x7C, 0x40, 0x40, 0x40],
+    [0x7C, 0x42, 0x42, 0x7C, 0x48, 0x44, 0x42],
+    [0x3C, 0x42, 0x40, 0x3C, 0x02, 0x42, 0x3C],
+    [0x7F, 0x08, 0x08, 0x08, 0x08, 0x08, 0x08],
+    [0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x3C],
+    [0x42, 0x42, 0x42, 0x42, 0x24, 0x24, 0x18],
+    [0x42, 0x42, 0x42, 0x42, 0x5A, 0x66, 0x42],
+    [0x41, 0x22, 0x14, 0x08, 0x08, 0x08, 0x08],
+    [0x3C, 0x46, 0x4A, 0x52, 0x62, 0x42, 0x3C],
+    [0x08, 0x18, 0x28, 0x08, 0x08, 0x08, 0x3E],
+    [0x3C, 0x42, 0x02, 0x0C, 0x30, 0x40, 0x7E],
+    [0x3C, 0x42, 0x02, 0x1C, 0x02, 0x42, 0x3C],
+    [0x04, 0x0C, 0x14, 0x24, 0x7E, 0x04, 0x04],
+    [0x7E, 0x40, 0x7C, 0x02, 0x02, 0x42, 0x3C],
+    [0x1C, 0x20, 0x40, 0x7C, 0x42, 0x42, 0x3C],
+    [0x7E, 0x02, 0x04, 0x08, 0x10, 0x20, 0x20],
+    [0x3C, 0x42, 0x42, 0x3C, 0x42, 0x42, 0x3C],
+    [0x3C, 0x42, 0x42, 0x3E, 0x02, 0x04, 0x38],
+    [0x00, 0x18, 0x18, 0x00, 0x18, 0x18, 0x00],
+    [0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00],
+    [0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x00],
+    [0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18],
+];
+
 #[repr(transparent)]
 struct Cell<T>(UnsafeCell<T>);
 unsafe impl<T> Sync for Cell<T> {}
 
 static HDR_BUF: Cell<[u8; HDR_LEN]> = Cell(UnsafeCell::new([0; HDR_LEN]));
 static FRAME_BUF: Cell<[u8; MAX_FRAME_BYTES]> = Cell(UnsafeCell::new([0; MAX_FRAME_BYTES]));
-static UI_FB: Cell<[u32; UI_W * UI_H]> = Cell(UnsafeCell::new([0; UI_W * UI_H]));
+static UI_FB: Cell<[u32; MAX_UI_W * MAX_UI_H]> = Cell(UnsafeCell::new([0; MAX_UI_W * MAX_UI_H]));
 
 struct State {
     phase: u8,
@@ -155,10 +192,15 @@ struct State {
     media_has_video: bool,
     media_eof: bool,
     media_opening: bool,
+    ui_w: usize,
+    ui_h: usize,
     mouse_x: usize,
     mouse_y: usize,
     seeking: bool,
     seek_preview_ms: u64,
+    volume_pct: u8,
+    saved_vol: u8,
+    vol_dragging: bool,
     osd_timer_ms: u32,
     osd_was_visible: bool,
     last_ui_tick: u64,
@@ -203,10 +245,15 @@ static STATE: Cell<State> = Cell(UnsafeCell::new(State {
     media_has_video: false,
     media_eof: false,
     media_opening: false,
+    ui_w: 480,
+    ui_h: 270,
     mouse_x: 0,
     mouse_y: 0,
     seeking: false,
     seek_preview_ms: 0,
+    volume_pct: 100,
+    saved_vol: 100,
+    vol_dragging: false,
     osd_timer_ms: OSD_TIMEOUT_MS,
     osd_was_visible: true,
     last_ui_tick: u64::MAX,
@@ -272,74 +319,49 @@ fn log_str(s: &[u8]) {
     }
 }
 
-static GLYPH_MAP: &[u8] = b"ABCDEFGHILMNOPRSTUVWY0123456789:-/.";
-static GLYPH_ROWS: &[[u8; 7]] = &[
-    [0x18, 0x24, 0x42, 0x42, 0x7E, 0x42, 0x42], // A
-    [0x7C, 0x42, 0x42, 0x7C, 0x42, 0x42, 0x7C], // B
-    [0x3C, 0x42, 0x40, 0x40, 0x40, 0x42, 0x3C], // C
-    [0x78, 0x44, 0x42, 0x42, 0x42, 0x44, 0x78], // D
-    [0x7E, 0x40, 0x40, 0x7C, 0x40, 0x40, 0x7E], // E
-    [0x7E, 0x40, 0x40, 0x7C, 0x40, 0x40, 0x40], // F
-    [0x3C, 0x42, 0x40, 0x4E, 0x42, 0x42, 0x3C], // G
-    [0x42, 0x42, 0x42, 0x7E, 0x42, 0x42, 0x42], // H
-    [0x3E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x3E], // I
-    [0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x7E], // L
-    [0x42, 0x66, 0x5A, 0x42, 0x42, 0x42, 0x42], // M
-    [0x42, 0x62, 0x52, 0x4A, 0x46, 0x42, 0x42], // N
-    [0x3C, 0x42, 0x42, 0x42, 0x42, 0x42, 0x3C], // O
-    [0x7C, 0x42, 0x42, 0x7C, 0x40, 0x40, 0x40], // P
-    [0x7C, 0x42, 0x42, 0x7C, 0x48, 0x44, 0x42], // R
-    [0x3C, 0x42, 0x40, 0x3C, 0x02, 0x42, 0x3C], // S
-    [0x7F, 0x08, 0x08, 0x08, 0x08, 0x08, 0x08], // T
-    [0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x3C], // U
-    [0x42, 0x42, 0x42, 0x42, 0x24, 0x24, 0x18], // V
-    [0x42, 0x42, 0x42, 0x42, 0x5A, 0x66, 0x42], // W
-    [0x41, 0x22, 0x14, 0x08, 0x08, 0x08, 0x08], // Y
-    [0x3C, 0x46, 0x4A, 0x52, 0x62, 0x42, 0x3C], // 0
-    [0x08, 0x18, 0x28, 0x08, 0x08, 0x08, 0x3E], // 1
-    [0x3C, 0x42, 0x02, 0x0C, 0x30, 0x40, 0x7E], // 2
-    [0x3C, 0x42, 0x02, 0x1C, 0x02, 0x42, 0x3C], // 3
-    [0x04, 0x0C, 0x14, 0x24, 0x7E, 0x04, 0x04], // 4
-    [0x7E, 0x40, 0x7C, 0x02, 0x02, 0x42, 0x3C], // 5
-    [0x1C, 0x20, 0x40, 0x7C, 0x42, 0x42, 0x3C], // 6
-    [0x7E, 0x02, 0x04, 0x08, 0x10, 0x20, 0x20], // 7
-    [0x3C, 0x42, 0x42, 0x3C, 0x42, 0x42, 0x3C], // 8
-    [0x3C, 0x42, 0x42, 0x3E, 0x02, 0x04, 0x38], // 9
-    [0x00, 0x18, 0x18, 0x00, 0x18, 0x18, 0x00], // :
-    [0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00], // -
-    [0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x00], // /
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18], // .
-];
-
 fn glyph_for(ch: u8) -> &'static [u8; 7] {
     let mut i = 0usize;
+    let mp = GLYPH_MAP.as_ptr();
+    let rp = GLYPH_ROWS.as_ptr();
     while i < GLYPH_MAP.len() {
-        if GLYPH_MAP[i] == ch {
-            return &GLYPH_ROWS[i];
+        if unsafe { *mp.add(i) } == ch {
+            return unsafe { &*rp.add(i) };
         }
         i += 1;
     }
     &[0; 7]
 }
 
-fn fill_fb(fb: &mut [u32; UI_W * UI_H], color: u32) {
+#[inline(always)]
+fn dims() -> (usize, usize) {
+    let st = unsafe { &*STATE.0.get() };
+    (st.ui_w, st.ui_h)
+}
+
+#[inline(never)]
+fn fill_fb(color: u32) {
+    let (w, h) = dims();
+    let p = unsafe { (*UI_FB.0.get()).as_mut_ptr() };
+    let n = (w * h).min(MAX_UI_W * MAX_UI_H);
     let mut i = 0usize;
-    while i < fb.len() {
-        fb[i] = color;
+    while i < n {
+        unsafe { *p.add(i) = color };
         i += 1;
     }
 }
 
 #[inline(never)]
-fn fill_rect(fb: &mut [u32; UI_W * UI_H], x: usize, y: usize, w: usize, h: usize, color: u32) {
-    let y_end = (y + h).min(UI_H);
-    let x_end = (x + w).min(UI_W);
+fn fill_rect(x: usize, y: usize, rw: usize, rh: usize, color: u32) {
+    let (w, h) = dims();
+    let p = unsafe { (*UI_FB.0.get()).as_mut_ptr() };
+    let y_end = (y + rh).min(h);
+    let x_end = (x + rw).min(w);
     let mut py = y;
     while py < y_end {
-        let row = py * UI_W;
+        let row = py * w;
         let mut px = x;
         while px < x_end {
-            fb[row + px] = color;
+            unsafe { *p.add(row + px) = color };
             px += 1;
         }
         py += 1;
@@ -347,29 +369,31 @@ fn fill_rect(fb: &mut [u32; UI_W * UI_H], x: usize, y: usize, w: usize, h: usize
 }
 
 #[inline(never)]
-fn draw_border(fb: &mut [u32; UI_W * UI_H], x: usize, y: usize, w: usize, h: usize, color: u32) {
-    if w == 0 || h == 0 {
+fn draw_border(x: usize, y: usize, rw: usize, rh: usize, color: u32) {
+    if rw == 0 || rh == 0 {
         return;
     }
-    fill_rect(fb, x, y, w, 1, color);
-    fill_rect(fb, x, y + h - 1, w, 1, color);
-    fill_rect(fb, x, y, 1, h, color);
-    fill_rect(fb, x + w - 1, y, 1, h, color);
+    fill_rect(x, y, rw, 1, color);
+    fill_rect(x, y + rh - 1, rw, 1, color);
+    fill_rect(x, y, 1, rh, color);
+    fill_rect(x + rw - 1, y, 1, rh, color);
 }
 
 #[inline(never)]
-fn draw_text(fb: &mut [u32; UI_W * UI_H], x: usize, y: usize, text: &[u8], color: u32, scale: usize) {
+fn draw_text(x: usize, y: usize, text: &[u8], color: u32, scale: usize) {
     let mut cx = x;
     let mut i = 0usize;
+    let tp = text.as_ptr();
     while i < text.len() {
-        let g = glyph_for(text[i]);
+        let g = glyph_for(unsafe { *tp.add(i) });
+        let gp = g.as_ptr();
         let mut r = 0usize;
         while r < 7 {
-            let bits = g[r];
+            let bits = unsafe { *gp.add(r) };
             let mut c = 0usize;
             while c < 8 {
                 if (bits & (0x80 >> c)) != 0 {
-                    fill_rect(fb, cx + c * scale, y + r * scale, scale, scale, color);
+                    fill_rect(cx + c * scale, y + r * scale, scale, scale, color);
                 }
                 c += 1;
             }
@@ -381,20 +405,27 @@ fn draw_text(fb: &mut [u32; UI_W * UI_H], x: usize, y: usize, text: &[u8], color
 }
 
 #[inline(never)]
-fn draw_centered(fb: &mut [u32; UI_W * UI_H], y: usize, text: &[u8], color: u32, scale: usize) {
+fn draw_centered(y: usize, text: &[u8], color: u32, scale: usize) {
+    let (w, _) = dims();
     let tw = text.len() * 8 * scale;
-    draw_text(fb, UI_W.saturating_sub(tw) / 2, y, text, color, scale);
+    draw_text(w.saturating_sub(tw) / 2, y, text, color, scale);
 }
 
-fn in_rect(px: usize, py: usize, x: usize, y: usize, w: usize, h: usize) -> bool {
-    px >= x && px < x + w && py >= y && py < y + h
+#[inline(never)]
+fn draw_btn_box(x: usize, y: usize, rw: usize, rh: usize, bg: u32, border: u32) {
+    fill_rect(x, y, rw, rh, bg);
+    draw_border(x, y, rw, rh, border);
 }
 
-fn draw_cone(fb: &mut [u32; UI_W * UI_H], cx: usize, top: usize) {
-    // Base oscura
-    fill_rect(fb, cx - 22, top + 34, 44, 6, rgba(16, 18, 22, 255));
-    fill_rect(fb, cx - 20, top + 32, 40, 4, rgba(200, 96, 0, 255));
-    // Cuerpo del cono con dos franjas blancas estilo VLC
+#[inline(never)]
+fn in_rect(px: usize, py: usize, x: usize, y: usize, rw: usize, rh: usize) -> bool {
+    px >= x && px < x + rw && py >= y && py < y + rh
+}
+
+#[inline(never)]
+fn draw_cone(cx: usize, top: usize) {
+    fill_rect(cx.saturating_sub(22), top + 34, 44, 6, rgba(16, 18, 22, 255));
+    fill_rect(cx.saturating_sub(20), top + 32, 40, 4, rgba(200, 96, 0, 255));
     let mut r = 0usize;
     while r < 32 {
         let hw = 3 + (r * 13) / 32;
@@ -403,39 +434,77 @@ fn draw_cone(fb: &mut [u32; UI_W * UI_H], cx: usize, top: usize) {
         } else {
             ORANGE
         };
-        fill_rect(fb, cx - hw, top + r, hw * 2, 1, col);
+        fill_rect(cx.saturating_sub(hw), top + r, hw * 2, 1, col);
         r += 1;
     }
 }
 
-fn draw_tri(
-    fb: &mut [u32; UI_W * UI_H],
-    x: usize,
-    cy: usize,
-    half: usize,
-    left: bool,
-    color: u32,
-) {
+#[inline(never)]
+fn draw_tri(x: usize, cy: usize, half: usize, left: bool, color: u32) {
     let mut i = 0usize;
     while i < half {
         let hh = if left { i + 1 } else { half - i };
-        fill_rect(fb, x + i, cy - hh, 1, hh * 2, color);
+        fill_rect(x + i, cy.saturating_sub(hh), 1, hh * 2, color);
         i += 1;
     }
 }
 
 #[inline(never)]
-fn draw_btn_box(
-    fb: &mut [u32; UI_W * UI_H],
-    x: usize,
-    y: usize,
+fn draw_speaker(x: usize, cy: usize, vol: u8, active: bool) {
+    let col = if !active { MUTED } else { WHITE };
+    fill_rect(x, cy.saturating_sub(3), 4, 6, col);
+    draw_tri(x + 4, cy, 6, true, col);
+    if vol == 0 {
+        // Silencio: marca roja
+        let r = rgba(248, 113, 113, 255);
+        fill_rect(x + 12, cy - 3, 2, 2, r);
+        fill_rect(x + 14, cy - 1, 2, 2, r);
+        fill_rect(x + 16, cy + 1, 2, 2, r);
+        fill_rect(x + 16, cy - 3, 2, 2, r);
+        fill_rect(x + 12, cy + 1, 2, 2, r);
+    } else {
+        fill_rect(x + 12, cy - 2, 1, 4, if active { ORANGE } else { MUTED });
+        if vol > 40 {
+            fill_rect(x + 15, cy - 4, 1, 8, if active { ORANGE } else { MUTED });
+        }
+    }
+}
+
+struct Layout {
     w: usize,
     h: usize,
-    bg: u32,
-    border: u32,
-) {
-    fill_rect(fb, x, y, w, h, bg);
-    draw_border(fb, x, y, w, h, border);
+    bar_y: usize,
+    by: usize,
+    track_x: usize,
+    track_y: usize,
+    track_w: usize,
+    open_x: usize,
+    vol_x: usize,
+    vol_w: usize,
+    mute_x: usize,
+}
+
+#[inline(never)]
+fn layout(w: usize, h: usize) -> Layout {
+    let bar_y = h.saturating_sub(BAR_H);
+    let by = bar_y + 28;
+    let open_x = w.saturating_sub(74);
+    let vol_w = if w >= 420 { 68 } else { 44 };
+    let vol_x = open_x.saturating_sub(vol_w + 8);
+    let mute_x = vol_x.saturating_sub(26);
+    Layout {
+        w,
+        h,
+        bar_y,
+        by,
+        track_x: 60,
+        track_y: bar_y + 13,
+        track_w: w.saturating_sub(120),
+        open_x,
+        vol_x,
+        vol_w,
+        mute_x,
+    }
 }
 
 fn format_mm_ss(sec: u64, out: &mut [u8; 5]) {
@@ -452,14 +521,27 @@ fn has_duration(st: &State) -> bool {
     st.media_duration_ms > 0 && st.media_duration_ms != MEDIA_DURATION_UNKNOWN
 }
 
-fn x_to_ms(px: usize, duration_ms: u64) -> u64 {
-    let rel = px.saturating_sub(TRACK_X).min(TRACK_W) as u64;
-    (rel.saturating_mul(duration_ms)) / (TRACK_W as u64)
+fn x_to_ms(px: usize, l: &Layout, duration_ms: u64) -> u64 {
+    if l.track_w == 0 {
+        return 0;
+    }
+    let rel = px.saturating_sub(l.track_x).min(l.track_w) as u64;
+    (rel.saturating_mul(duration_ms)) / (l.track_w as u64)
 }
 
-fn draw_transport_bar(fb: &mut [u32; UI_W * UI_H], st: &State, active: bool) {
-    fill_rect(fb, 0, BAR_Y, UI_W, UI_H - BAR_Y, rgba(16, 18, 24, 226));
-    fill_rect(fb, 0, BAR_Y, UI_W, 1, rgba(255, 255, 255, 42));
+fn x_to_vol(px: usize, l: &Layout) -> u8 {
+    if l.vol_w == 0 {
+        return 0;
+    }
+    let rel = px.saturating_sub(l.vol_x).min(l.vol_w);
+    ((rel * 100) / l.vol_w).min(100) as u8
+}
+
+#[inline(never)]
+fn draw_transport_bar(st: &State, active: bool) {
+    let l = layout(st.ui_w, st.ui_h);
+    fill_rect(0, l.bar_y, l.w, BAR_H, rgba(16, 18, 24, 226));
+    fill_rect(0, l.bar_y, l.w, 1, rgba(255, 255, 255, 42));
 
     let cur_ms = if st.seeking {
         st.seek_preview_ms
@@ -474,37 +556,42 @@ fn draw_transport_bar(fb: &mut [u32; UI_W * UI_H], st: &State, active: bool) {
             format_mm_ss(st.media_duration_ms / 1000, &mut t_dur);
         }
     }
-    draw_text(fb, 10, 220, &t_cur, if active { WHITE } else { MUTED }, 1);
-    draw_text(fb, 428, 220, &t_dur, MUTED, 1);
+    draw_text(10, l.track_y - 1, &t_cur, if active { WHITE } else { MUTED }, 1);
+    draw_text(
+        l.w.saturating_sub(50),
+        l.track_y - 1,
+        &t_dur,
+        MUTED,
+        1,
+    );
 
-    // Barra de progreso estilo VLC
-    fill_rect(fb, TRACK_X, TRACK_Y, TRACK_W, 6, rgba(58, 62, 72, 255));
-    let hover_bar = in_rect(st.mouse_x, st.mouse_y, TRACK_X, 212, TRACK_W, 22);
-    if active {
+    fill_rect(l.track_x, l.track_y, l.track_w, 6, rgba(58, 62, 72, 255));
+    let hover_bar = in_rect(st.mouse_x, st.mouse_y, l.track_x, l.bar_y + 4, l.track_w, 22);
+    if active && l.track_w > 0 {
         let filled = if has_duration(st) {
-            let p = ((cur_ms.min(st.media_duration_ms)).saturating_mul(TRACK_W as u64))
-                / st.media_duration_ms;
-            p as usize
+            ((cur_ms.min(st.media_duration_ms)).saturating_mul(l.track_w as u64)
+                / st.media_duration_ms) as usize
         } else if st.media_opening || st.media_eof {
             0
         } else {
-            (((cur_ms / 1000) % 10) as usize + 1) * (TRACK_W / 10)
+            (((cur_ms / 1000) % 10) as usize + 1) * (l.track_w / 10)
         };
-        let fill_w = filled.min(TRACK_W);
-        if fill_w > 0 {
-            fill_rect(fb, TRACK_X, TRACK_Y, fill_w, 6, ORANGE);
+        let fw = filled.min(l.track_w);
+        if fw > 0 {
+            fill_rect(l.track_x, l.track_y, fw, 6, ORANGE);
         }
-        let thumb_h = if hover_bar || st.seeking { 14 } else { 10 };
-        let thumb_w = if hover_bar || st.seeking { 10 } else { 8 };
-        let tx = (TRACK_X + fill_w).saturating_sub(thumb_w / 2).min(TRACK_X + TRACK_W - thumb_w);
-        fill_rect(fb, tx, TRACK_Y + 3 - thumb_h / 2, thumb_w, thumb_h, WHITE);
-        draw_border(fb, tx, TRACK_Y + 3 - thumb_h / 2, thumb_w, thumb_h, ORANGE);
+        let th = if hover_bar || st.seeking { 14 } else { 10 };
+        let tw = if hover_bar || st.seeking { 10 } else { 8 };
+        let tx = (l.track_x + fw)
+            .saturating_sub(tw / 2)
+            .min(l.track_x + l.track_w.saturating_sub(tw));
+        fill_rect(tx, l.track_y + 3 - th / 2, tw, th, WHITE);
+        draw_border(tx, l.track_y + 3 - th / 2, tw, th, ORANGE);
     }
 
-    // Fila de botones: Play/Pause, -5s, Stop, +5s, estado, Abrir
-    let by = 236usize;
+    let by = l.by;
     let bh = 26usize;
-    let play_hov = in_rect(st.mouse_x, st.mouse_y, 16, by, 34, bh);
+    let play_hov = in_rect(st.mouse_x, st.mouse_y, 12, by, 34, bh);
     let play_bg = if active && (st.paused || st.media_eof || play_hov) {
         ORANGE
     } else if play_hov {
@@ -512,161 +599,251 @@ fn draw_transport_bar(fb: &mut [u32; UI_W * UI_H], st: &State, active: bool) {
     } else {
         BTN_BG
     };
-    draw_btn_box(fb, 16, by, 34, bh, play_bg, if play_hov { WHITE } else { rgba(80, 86, 98, 255) });
+    draw_btn_box(
+        12,
+        by,
+        34,
+        bh,
+        play_bg,
+        if play_hov { WHITE } else { rgba(80, 86, 98, 255) },
+    );
     if !active || st.paused || st.media_eof {
-        draw_tri(fb, 29, by + 13, 6, false, WHITE);
+        draw_tri(25, by + 13, 6, false, WHITE);
     } else {
-        fill_rect(fb, 28, by + 7, 3, 12, WHITE);
-        fill_rect(fb, 35, by + 7, 3, 12, WHITE);
+        fill_rect(24, by + 7, 3, 12, WHITE);
+        fill_rect(31, by + 7, 3, 12, WHITE);
     }
 
-    let rw_hov = in_rect(st.mouse_x, st.mouse_y, 56, by, 30, bh);
-    draw_btn_box(fb, 56, by, 30, bh, if rw_hov { BTN_HI } else { BTN_BG }, rgba(80, 86, 98, 255));
-    draw_tri(fb, 64, by + 13, 5, true, if active { WHITE } else { MUTED });
-    draw_tri(fb, 71, by + 13, 5, true, if active { WHITE } else { MUTED });
-
-    let st_hov = in_rect(st.mouse_x, st.mouse_y, 92, by, 30, bh);
-    draw_btn_box(fb, 92, by, 30, bh, if st_hov { rgba(140, 38, 38, 255) } else { BTN_BG }, rgba(80, 86, 98, 255));
-    fill_rect(fb, 102, by + 8, 10, 10, if active { WHITE } else { MUTED });
-
-    let ff_hov = in_rect(st.mouse_x, st.mouse_y, 128, by, 30, bh);
-    draw_btn_box(fb, 128, by, 30, bh, if ff_hov { BTN_HI } else { BTN_BG }, rgba(80, 86, 98, 255));
-    draw_tri(fb, 137, by + 13, 5, false, if active { WHITE } else { MUTED });
-    draw_tri(fb, 144, by + 13, 5, false, if active { WHITE } else { MUTED });
-
-    let badge: &[u8] = if !active {
-        b"WASOS PLAYER"
-    } else if st.media_opening {
-        b"CARGANDO"
-    } else if st.media_eof {
-        b"FIN"
-    } else if st.paused {
-        b"PAUSA"
-    } else if st.media_has_video {
-        b"VIDEO"
-    } else {
-        b"AUDIO"
-    };
-    draw_text(fb, 174, by + 9, badge, MUTED, 1);
-
-    let op_hov = in_rect(st.mouse_x, st.mouse_y, 396, by, 68, bh);
+    let rw_hov = in_rect(st.mouse_x, st.mouse_y, 50, by, 28, bh);
     draw_btn_box(
-        fb,
-        396,
+        50,
         by,
-        68,
+        28,
+        bh,
+        if rw_hov { BTN_HI } else { BTN_BG },
+        rgba(80, 86, 98, 255),
+    );
+    let tc = if active { WHITE } else { MUTED };
+    draw_tri(58, by + 13, 5, true, tc);
+    draw_tri(64, by + 13, 5, true, tc);
+
+    let st_hov = in_rect(st.mouse_x, st.mouse_y, 82, by, 28, bh);
+    draw_btn_box(
+        82,
+        by,
+        28,
+        bh,
+        if st_hov { rgba(140, 38, 38, 255) } else { BTN_BG },
+        rgba(80, 86, 98, 255),
+    );
+    fill_rect(91, by + 8, 10, 10, tc);
+
+    let ff_hov = in_rect(st.mouse_x, st.mouse_y, 114, by, 28, bh);
+    draw_btn_box(
+        114,
+        by,
+        28,
+        bh,
+        if ff_hov { BTN_HI } else { BTN_BG },
+        rgba(80, 86, 98, 255),
+    );
+    draw_tri(122, by + 13, 5, false, tc);
+    draw_tri(128, by + 13, 5, false, tc);
+
+    if l.mute_x > 210 {
+        let badge: &[u8] = if !active {
+            b"WASOS"
+        } else if st.media_opening {
+            b"CARGANDO"
+        } else if st.media_eof {
+            b"FIN"
+        } else if st.paused {
+            b"PAUSA"
+        } else if st.media_has_video {
+            b"VIDEO"
+        } else {
+            b"AUDIO"
+        };
+        draw_text(154, by + 9, badge, MUTED, 1);
+    }
+
+    // Control de volumen y silencio (anclado a la derecha)
+    draw_speaker(l.mute_x + 2, by + 13, st.volume_pct, active);
+    let vy = by + 10;
+    fill_rect(l.vol_x, vy, l.vol_w, 6, rgba(58, 62, 72, 255));
+    let vfill = (l.vol_w * st.volume_pct as usize) / 100;
+    if vfill > 0 {
+        fill_rect(l.vol_x, vy, vfill, 6, if active { ORANGE } else { MUTED });
+    }
+    let vtx = (l.vol_x + vfill)
+        .saturating_sub(3)
+        .min(l.vol_x + l.vol_w.saturating_sub(6));
+    fill_rect(vtx, vy - 2, 6, 10, WHITE);
+
+    let op_hov = in_rect(st.mouse_x, st.mouse_y, l.open_x, by, 64, bh);
+    draw_btn_box(
+        l.open_x,
+        by,
+        64,
         bh,
         if op_hov { ORANGE_HI } else { BTN_BG },
         if op_hov { WHITE } else { ORANGE },
     );
-    // Icono eject + texto ABRIR
     let mut r = 0usize;
     while r < 4 {
-        fill_rect(fb, 405 - r, by + 8 + r, r * 2 + 1, 1, WHITE);
+        fill_rect(l.open_x + 9 - r, by + 8 + r, r * 2 + 1, 1, WHITE);
         r += 1;
     }
-    fill_rect(fb, 402, by + 14, 7, 2, WHITE);
-    draw_text(fb, 414, by + 9, b"ABRIR", WHITE, 1);
+    fill_rect(l.open_x + 6, by + 14, 7, 2, WHITE);
+    draw_text(l.open_x + 18, by + 9, b"ABRIR", WHITE, 1);
 }
 
 unsafe fn present_ui() {
+    let st = unsafe { &*STATE.0.get() };
     let fb = unsafe { &*UI_FB.0.get() };
-    let _ = unsafe { surface_present(fb.as_ptr() as i32, UI_W as i32, UI_H as i32) };
+    let _ = unsafe { surface_present(fb.as_ptr() as i32, st.ui_w as i32, st.ui_h as i32) };
 }
 
 unsafe fn present_solid(color: [u8; 4]) {
-    let fb = unsafe { &mut *UI_FB.0.get() };
-    fill_fb(fb, rgba(color[0], color[1], color[2], color[3]));
+    fill_fb(rgba(color[0], color[1], color[2], color[3]));
     unsafe { present_ui() };
 }
 
+#[inline(never)]
 fn render_home_ui(st: &State) {
-    let fb = unsafe { &mut *UI_FB.0.get() };
-    fill_fb(fb, BG_DARK);
-    draw_cone(fb, UI_W / 2, 24);
-    draw_centered(fb, 76, b"WASOS MEDIA PLAYER", WHITE, 2);
-    draw_centered(fb, 102, b"MP4 / WEBM / M4A / MP3", MUTED, 1);
+    let l = layout(st.ui_w, st.ui_h);
+    let scale = if l.w >= 420 { 2 } else { 1 };
+    let top = l.bar_y.saturating_sub(152) / 2;
+    fill_fb(BG_DARK);
+    draw_cone(l.w / 2, top);
+    draw_centered(top + 48, b"WASOS MEDIA PLAYER", WHITE, scale);
+    draw_centered(top + 72, b"MP4 / WEBM / M4A / MP3", MUTED, 1);
 
-    let hov = in_rect(st.mouse_x, st.mouse_y, 160, 126, 160, 32);
-    draw_btn_box(
-        fb,
-        160,
-        126,
-        160,
-        32,
-        if hov { ORANGE_HI } else { ORANGE },
-        WHITE,
-    );
-    draw_centered(fb, 138, b"ABRIR ARCHIVO", WHITE, 1);
+    let bx = l.w.saturating_sub(160) / 2;
+    let by = top + 92;
+    let hov = in_rect(st.mouse_x, st.mouse_y, bx, by, 160, 32);
+    draw_btn_box(bx, by, 160, 32, if hov { ORANGE_HI } else { ORANGE }, WHITE);
+    draw_centered(by + 12, b"ABRIR ARCHIVO", WHITE, 1);
 
     let (status_txt, status_col) = match st.pick_status {
         1 => (&b"ABRIENDO SELECTOR..."[..], ORANGE_HI),
         2 => (&b"CANCELADO O DENEGADO"[..], rgba(248, 113, 113, 255)),
         _ => (&b"ELIGE UN ARCHIVO LOCAL"[..], MUTED),
     };
-    draw_centered(fb, 174, status_txt, status_col, 1);
-    draw_transport_bar(fb, st, false);
+    draw_centered(by + 42, status_txt, status_col, 1);
+    draw_transport_bar(st, false);
     // Conserva el píxel marcador comprobado por `progressive_av_sync_playback`.
-    fb[0] = rgba(28, 86, 122, 255);
+    unsafe {
+        (*UI_FB.0.get())[0] = rgba(28, 86, 122, 255);
+    }
 }
 
+#[inline(never)]
 fn render_audio_ui(st: &State) {
-    let fb = unsafe { &mut *UI_FB.0.get() };
-    fill_fb(fb, BG_DARK);
-    draw_cone(fb, UI_W / 2, 22);
+    let l = layout(st.ui_w, st.ui_h);
+    let scale = if l.w >= 420 { 2 } else { 1 };
+    let top = l.bar_y.saturating_sub(148) / 2;
+    fill_fb(BG_DARK);
+    draw_cone(l.w / 2, top);
 
-    // Ecualizador simple de 6 barras naranjas
+    let eq_x = l.w.saturating_sub(90) / 2;
     let tick = (st.media_pos_ms / 120) as usize;
     let mut b = 0usize;
     while b < 6 {
-        let h = if st.media_opening || st.media_eof || st.paused {
+        let eh = if st.media_opening || st.media_eof || st.paused {
             6
         } else {
             8 + ((tick.wrapping_mul(7) + b.wrapping_mul(11)) % 28)
         };
-        fill_rect(fb, 196 + b * 16, 108 - h, 10, h, ORANGE);
+        fill_rect(eq_x + b * 16, top + 84 - eh, 10, eh, ORANGE);
         b += 1;
     }
 
     let mut ts = [0u8; 5];
     format_mm_ss(st.media_pos_ms / 1000, &mut ts);
-    draw_centered(fb, 122, &ts, WHITE, 2);
-
+    draw_centered(top + 96, &ts, WHITE, scale);
     let status_txt = if st.media_opening {
-        &b"CARGANDO ARCHIVO..."[..]
+        &b"CARGANDO..."[..]
     } else if st.media_eof {
         &b"FINALIZADO"[..]
     } else if st.paused {
         &b"EN PAUSA"[..]
     } else {
-        &b"REPRODUCIENDO AUDIO"[..]
+        &b"AUDIO"[..]
     };
-    draw_centered(fb, 152, status_txt, MUTED, 1);
-    draw_transport_bar(fb, st, true);
+    draw_centered(top + 122, status_txt, MUTED, 1);
+    draw_transport_bar(st, true);
 }
 
+#[inline(never)]
 fn render_video_overlay(st: &State) {
-    let fb = unsafe { &mut *UI_FB.0.get() };
-    fill_fb(fb, rgba(0, 0, 0, 0));
+    let l = layout(st.ui_w, st.ui_h);
+    fill_fb(rgba(0, 0, 0, 0));
+    let cy = l.bar_y / 2;
     if st.media_opening {
-        draw_btn_box(fb, 180, 118, 120, 30, rgba(16, 18, 24, 210), ORANGE);
-        draw_centered(fb, 129, b"CARGANDO...", WHITE, 1);
+        draw_btn_box(
+            l.w.saturating_sub(120) / 2,
+            cy.saturating_sub(15),
+            120,
+            30,
+            rgba(16, 18, 24, 210),
+            ORANGE,
+        );
+        draw_centered(cy.saturating_sub(4), b"CARGANDO...", WHITE, 1);
     } else if st.paused && !st.media_eof {
-        draw_btn_box(fb, 214, 102, 52, 46, rgba(16, 18, 24, 190), ORANGE);
-        draw_tri(fb, 232, 125, 11, false, WHITE);
+        draw_btn_box(
+            l.w.saturating_sub(52) / 2,
+            cy.saturating_sub(23),
+            52,
+            46,
+            rgba(16, 18, 24, 190),
+            ORANGE,
+        );
+        draw_tri(l.w / 2 - 6, cy, 11, false, WHITE);
     }
-    draw_transport_bar(fb, st, true);
+    draw_transport_bar(st, true);
 }
 
-fn render_error_ui() {
-    let fb = unsafe { &mut *UI_FB.0.get() };
+#[inline(never)]
+fn render_error_ui(st: &State) {
+    let (w, h) = (st.ui_w, st.ui_h);
+    let scale = if w >= 420 { 2 } else { 1 };
+    let cy = h / 2;
     // Mantiene el píxel (0, 0) en [120, 24, 24, 255] para `wait_for_error_frame`.
-    fill_fb(fb, rgba(120, 24, 24, 255));
-    draw_centered(fb, 66, b"ERROR AL REPRODUCIR", WHITE, 2);
-    draw_centered(fb, 96, b"ARCHIVO NO COMPATIBLE", rgba(240, 185, 185, 255), 1);
-    draw_btn_box(fb, 160, 128, 160, 34, rgba(60, 16, 16, 255), WHITE);
-    draw_centered(fb, 141, b"ABRIR ARCHIVO", WHITE, 1);
-    draw_centered(fb, 184, b"O: ELEGIR OTRO", rgba(240, 196, 196, 255), 1);
+    fill_fb(rgba(120, 24, 24, 255));
+    draw_centered(cy.saturating_sub(62), b"ERROR AL REPRODUCIR", WHITE, scale);
+    draw_centered(
+        cy.saturating_sub(32),
+        b"ARCHIVO NO COMPATIBLE",
+        rgba(240, 185, 185, 255),
+        1,
+    );
+    draw_btn_box(w.saturating_sub(160) / 2, cy, 160, 34, rgba(60, 16, 16, 255), WHITE);
+    draw_centered(cy + 13, b"ABRIR ARCHIVO", WHITE, 1);
+    draw_centered(cy + 50, b"O: ELEGIR OTRO", rgba(240, 196, 196, 255), 1);
+}
+
+unsafe fn apply_volume(st: &mut State, pct: u8) {
+    let clamped = pct.min(100);
+    st.volume_pct = clamped;
+    if clamped > 0 {
+        st.saved_vol = clamped;
+    }
+    if st.media_handle > 0 {
+        let _ = unsafe { media_set_volume(st.media_handle, clamped as i32) };
+    }
+    st.osd_timer_ms = OSD_TIMEOUT_MS;
+    st.ui_dirty = true;
+}
+
+unsafe fn toggle_mute(st: &mut State) {
+    if st.volume_pct == 0 {
+        let restore = if st.saved_vol > 0 { st.saved_vol } else { 50 };
+        unsafe { apply_volume(st, restore) };
+    } else {
+        st.saved_vol = st.volume_pct;
+        unsafe { apply_volume(st, 0) };
+    }
 }
 
 unsafe fn close_media_and_file(st: &mut State) {
@@ -687,6 +864,7 @@ unsafe fn close_media_and_file(st: &mut State) {
     st.media_opening = false;
     st.paused = false;
     st.seeking = false;
+    st.vol_dragging = false;
 }
 
 unsafe fn enter_error(st: &mut State) {
@@ -703,7 +881,7 @@ unsafe fn enter_error(st: &mut State) {
         st.phase = PHASE_ERROR;
         if !st.error_shown {
             st.error_shown = true;
-            render_error_ui();
+            render_error_ui(st);
             present_ui();
         }
     }
@@ -744,6 +922,7 @@ unsafe fn open_picked_file(st: &mut State, file_handle: i64) {
     if mh > 0 {
         st.file_handle = file_handle;
         st.media_handle = mh;
+        let _ = unsafe { media_set_volume(mh, st.volume_pct as i32) };
         st.media_pos_ms = 0;
         st.media_duration_ms = MEDIA_DURATION_UNKNOWN;
         st.media_has_video = false;
@@ -850,14 +1029,15 @@ unsafe fn upload_and_present(st: &mut State, buf: &[u8; MAX_FRAME_BYTES]) {
             }
             st.has_gpu = false;
         }
-        let l = buf[y_off] as i32;
-        let cb = buf[u_off] as i32 - 128;
-        let cr = buf[v_off] as i32 - 128;
-        let clamp_u8 = |v: i32| -> u8 { v.clamp(0, 255) as u8 };
+        let bp = buf.as_ptr();
+        let l = *bp.add(y_off) as i32;
+        let cb = *bp.add(u_off) as i32 - 128;
+        let cr = *bp.add(v_off) as i32 - 128;
+        let c = |v: i32| v.clamp(0, 255) as u8;
         present_solid([
-            clamp_u8(l + (359 * cr) / 256),
-            clamp_u8(l - (88 * cb + 183 * cr) / 256),
-            clamp_u8(l + (454 * cb) / 256),
+            c(l + (359 * cr) / 256),
+            c(l - (88 * cb + 183 * cr) / 256),
+            c(l + (454 * cb) / 256),
             255,
         ]);
     }
@@ -919,8 +1099,26 @@ unsafe fn seek_mp4_delta(st: &mut State, delta: i64) {
     unsafe { seek_mp4_to(st, target) };
 }
 
+#[inline(never)]
+fn fit_ui_size(width: usize, height: usize) -> (usize, usize) {
+    let mut w = width.max(1) as u64;
+    let mut h = height.max(1) as u64;
+    if w > MAX_UI_W as u64 {
+        h = (h * MAX_UI_W as u64) / w;
+        w = MAX_UI_W as u64;
+    }
+    if h > MAX_UI_H as u64 {
+        w = (w * MAX_UI_H as u64) / h;
+        h = MAX_UI_H as u64;
+    }
+    (
+        (w as usize).clamp(320, MAX_UI_W),
+        (h as usize).clamp(200, MAX_UI_H),
+    )
+}
+
 #[unsafe(no_mangle)]
-pub extern "C" fn wasos_init(_width: i32, _height: i32) {
+pub extern "C" fn wasos_init(width: i32, height: i32) {
     unsafe {
         let st = &mut *STATE.0.get();
         if st.inflight_req > 0 {
@@ -932,6 +1130,9 @@ pub extern "C" fn wasos_init(_width: i32, _height: i32) {
             st.stream_id = 0;
         }
         close_media_and_file(st);
+        let (nw, nh) = fit_ui_size(width.max(0) as usize, height.max(0) as usize);
+        st.ui_w = nw;
+        st.ui_h = nh;
         st.phase = PHASE_INIT;
         st.paused = false;
         st.has_gpu = false;
@@ -981,13 +1182,27 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
             let kind = ev[0];
             let a = ev[1];
             let b = ev[2];
+            if kind == 8 {
+                let (nw, nh) = fit_ui_size(a as usize, b as usize);
+                if nw != st.ui_w || nh != st.ui_h {
+                    st.ui_w = nw;
+                    st.ui_h = nh;
+                    st.ui_dirty = true;
+                    st.error_shown = false;
+                }
+                continue;
+            }
+            let l = layout(st.ui_w, st.ui_h);
             if kind == 3 || kind == 4 {
                 st.mouse_x = a as usize;
                 st.mouse_y = b as usize;
                 st.osd_timer_ms = OSD_TIMEOUT_MS;
                 if kind == 3 {
                     if st.seeking && has_duration(st) {
-                        st.seek_preview_ms = x_to_ms(st.mouse_x, st.media_duration_ms);
+                        st.seek_preview_ms = x_to_ms(st.mouse_x, &l, st.media_duration_ms);
+                    }
+                    if st.vol_dragging {
+                        apply_volume(st, x_to_vol(st.mouse_x, &l));
                     }
                     st.ui_dirty = true;
                 }
@@ -1009,14 +1224,25 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
             }
 
             if st.phase == PHASE_STANDALONE {
+                let top = l.bar_y.saturating_sub(152) / 2;
+                let bx = l.w.saturating_sub(160) / 2;
                 if kind == 4
-                    && (in_rect(st.mouse_x, st.mouse_y, 160, 126, 160, 32)
-                        || in_rect(st.mouse_x, st.mouse_y, 396, 236, 68, 26))
+                    && (in_rect(st.mouse_x, st.mouse_y, bx, top + 92, 160, 32)
+                        || in_rect(st.mouse_x, st.mouse_y, l.open_x, l.by, 64, 26))
                 {
                     start_pick_file(st);
                 }
             } else if st.phase == PHASE_ERROR {
-                if kind == 4 && in_rect(st.mouse_x, st.mouse_y, 160, 128, 160, 34) {
+                if kind == 4
+                    && in_rect(
+                        st.mouse_x,
+                        st.mouse_y,
+                        l.w.saturating_sub(160) / 2,
+                        l.h / 2,
+                        160,
+                        34,
+                    )
+                {
                     start_pick_file(st);
                 } else if is_close_key {
                     st.phase = PHASE_STANDALONE;
@@ -1052,53 +1278,72 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
                     st.ui_dirty = true;
                 } else if is_toggle_key {
                     toggle_mp4_pause(st);
-                } else if kind == 5 && st.seeking {
-                    st.seeking = false;
-                    let target = st.seek_preview_ms;
-                    seek_mp4_to(st, target);
+                } else if kind == 5 {
+                    if st.seeking {
+                        st.seeking = false;
+                        let target = st.seek_preview_ms;
+                        seek_mp4_to(st, target);
+                    }
+                    st.vol_dragging = false;
                 } else if kind == 7 {
                     let dy = if b as i32 != 0 { b as i32 } else { a as i32 };
                     if dy != 0 {
-                        seek_mp4_delta(st, if dy > 0 { 5_000 } else { -5_000 });
+                        if st.mouse_y >= l.bar_y
+                            && st.mouse_x >= l.mute_x
+                            && st.mouse_x < l.open_x
+                        {
+                            let nv = if dy > 0 {
+                                st.volume_pct.saturating_add(10)
+                            } else {
+                                st.volume_pct.saturating_sub(10)
+                            };
+                            apply_volume(st, nv);
+                        } else {
+                            seek_mp4_delta(st, if dy > 0 { 5_000 } else { -5_000 });
+                        }
                     }
                 } else if kind == 4 {
                     let px = st.mouse_x;
                     let py = st.mouse_y;
-                    if in_rect(px, py, TRACK_X, 212, TRACK_W, 22) {
+                    if in_rect(px, py, l.track_x, l.bar_y + 4, l.track_w, 22) {
                         if has_duration(st) {
-                            let target = x_to_ms(px, st.media_duration_ms);
+                            let target = x_to_ms(px, &l, st.media_duration_ms);
                             st.seeking = true;
                             st.seek_preview_ms = target;
                             seek_mp4_to(st, target);
                         }
-                    } else if in_rect(px, py, 16, 236, 34, 26) {
+                    } else if in_rect(px, py, 12, l.by, 34, 26) {
                         toggle_mp4_pause(st);
-                    } else if in_rect(px, py, 56, 236, 30, 26) {
+                    } else if in_rect(px, py, 50, l.by, 28, 26) {
                         seek_mp4_delta(st, -5_000);
-                    } else if in_rect(px, py, 92, 236, 30, 26) {
+                    } else if in_rect(px, py, 82, l.by, 28, 26) {
                         close_media_and_file(st);
                         st.phase = PHASE_STANDALONE;
                         st.pick_status = 0;
                         st.ui_dirty = true;
-                    } else if in_rect(px, py, 128, 236, 30, 26) {
+                    } else if in_rect(px, py, 114, l.by, 28, 26) {
                         seek_mp4_delta(st, 5_000);
-                    } else if in_rect(px, py, 396, 236, 68, 26) {
+                    } else if in_rect(px, py, l.mute_x, l.by, 22, 26) {
+                        toggle_mute(st);
+                    } else if in_rect(px, py, l.vol_x, l.by, l.vol_w, 26) {
+                        st.vol_dragging = true;
+                        apply_volume(st, x_to_vol(px, &l));
+                    } else if in_rect(px, py, l.open_x, l.by, 64, 26) {
                         start_pick_file(st);
-                    } else if py < BAR_Y {
+                    } else if py < l.bar_y {
                         toggle_mp4_pause(st);
                     }
                 } else if kind == 1 {
-                    let seek_delta: Option<i64> =
-                        if a == 2 || a == 0x4000_004f || a == b'd' as u32 || a == b'D' as u32 {
-                            Some(5_000)
-                        } else if a == 1 || a == 0x4000_0050 || a == b'a' as u32 || a == b'A' as u32
-                        {
-                            Some(-5_000)
-                        } else {
-                            None
-                        };
-                    if let Some(delta) = seek_delta {
-                        seek_mp4_delta(st, delta);
+                    if a == 2 || a == 0x4000_004f || a == b'd' as u32 || a == b'D' as u32 {
+                        seek_mp4_delta(st, 5_000);
+                    } else if a == 1 || a == 0x4000_0050 || a == b'a' as u32 || a == b'A' as u32 {
+                        seek_mp4_delta(st, -5_000);
+                    } else if a == b'm' as u32 || a == b'M' as u32 {
+                        toggle_mute(st);
+                    } else if a == 3 || a == 0x4000_0052 || a == b'+' as u32 || a == b'=' as u32 {
+                        apply_volume(st, st.volume_pct.saturating_add(10));
+                    } else if a == 4 || a == 0x4000_0051 || a == b'-' as u32 {
+                        apply_volume(st, st.volume_pct.saturating_sub(10));
                     }
                 }
             }
@@ -1107,7 +1352,7 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
         if st.phase == PHASE_ERROR {
             if !st.error_shown {
                 st.error_shown = true;
-                render_error_ui();
+                render_error_ui(st);
                 present_ui();
             }
             return;
@@ -1158,14 +1403,16 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
             };
 
             if st.media_has_video {
-                if !st.media_opening && !st.media_eof && !st.paused && !st.seeking {
+                if !st.media_opening && !st.media_eof && !st.paused && !st.seeking && !st.vol_dragging
+                {
                     st.osd_timer_ms = st.osd_timer_ms.saturating_sub(dt_ms.max(0) as u32);
                 }
                 let osd_vis = st.osd_timer_ms > 0
                     || st.paused
                     || st.media_opening
                     || st.media_eof
-                    || st.seeking;
+                    || st.seeking
+                    || st.vol_dragging;
                 let cur_tick = st.media_pos_ms / 1000;
                 if osd_vis {
                     if st.ui_dirty
@@ -1200,6 +1447,7 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
             let mh = media_open(1);
             if mh > 0 {
                 st.media_handle = mh;
+                let _ = media_set_volume(mh, st.volume_pct as i32);
                 st.phase = PHASE_MP4;
                 st.osd_timer_ms = OSD_TIMEOUT_MS;
                 st.osd_was_visible = false;
@@ -1251,7 +1499,7 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
             }
             let mut i = 0usize;
             while i < 8 {
-                if hdr[i] != MAGIC[i] {
+                if *hdr.as_ptr().add(i) != *MAGIC.as_ptr().add(i) {
                     enter_error(st);
                     return;
                 }

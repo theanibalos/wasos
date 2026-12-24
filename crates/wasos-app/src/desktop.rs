@@ -131,6 +131,14 @@ pub(super) fn run_desktop_window(
         raw.starts_with("https://") || raw.starts_with("http://")
     }
 
+    fn clamp_content_size(width: u32, height: u32) -> (u32, u32) {
+        let limits = wasos_protocol::SurfaceLimits::default();
+        (
+            width.clamp(1, limits.max_width),
+            height.clamp(1, limits.max_height),
+        )
+    }
+
     fn load_local_into_tab(
         host: &Host,
         content_size: (u32, u32),
@@ -150,10 +158,7 @@ pub(super) fn run_desktop_window(
             tab.alert = Some(format!("ERROR LEYENDO {}", file_path.display()));
             return;
         };
-        let (init_w, init_h) = (
-            content_size.0.clamp(160, 1024),
-            content_size.1.clamp(100, 768),
-        );
+        let (init_w, init_h) = clamp_content_size(content_size.0, content_size.1);
         let local_origin = file_path
             .file_name()
             .and_then(|n| n.to_str())
@@ -206,10 +211,7 @@ pub(super) fn run_desktop_window(
                 return;
             }
         };
-        let (init_w, init_h) = (
-            content_size.0.clamp(160, 1024),
-            content_size.1.clamp(100, 768),
-        );
+        let (init_w, init_h) = clamp_content_size(content_size.0, content_size.1);
         let res = if record_nav {
             host.navigate_and_load_wasm(
                 tab.session,
@@ -601,7 +603,7 @@ pub(super) fn run_desktop_window(
             match ev {
                 DisplayEvent::Quit => break 'desktop,
                 DisplayEvent::WindowResized { width, height } => {
-                    let target = (width.clamp(320, 1024), height.clamp(200, 768));
+                    let target = clamp_content_size(width, height);
                     for tab in &mut tabs {
                         tab.pending_resize = Some(target);
                     }
@@ -1154,6 +1156,24 @@ pub(super) fn run_desktop_window(
         if let Some(ref pixels) = chrome
             && (submitted || media_gpu)
         {
+            let scene_dst = if media_gpu && !submitted {
+                host.media_active_video_dimensions(active.session)
+                    .and_then(|(vw, vh)| {
+                        wasos_display::content_viewport(
+                            DisplayConfig {
+                                width: vw,
+                                height: vh,
+                                chrome_height: chrome_h,
+                                scale: 1,
+                            },
+                            w,
+                            h,
+                        )
+                    })
+                    .map(|v| (v.x, v.y, v.w, v.h))
+            } else {
+                None
+            };
             let overlay_buf = if presented_2d && active.instance.is_some() {
                 host.surface_framebuffer(active.session, active.surface)
                     .ok()
@@ -1180,7 +1200,9 @@ pub(super) fn run_desktop_window(
                 window.set_content_size(cw, ch);
                 None
             };
-            if let Err(err) = host.present_gpu_3d(active.session, w, h, chrome_h, pixels, overlay) {
+            if let Err(err) =
+                host.present_gpu_3d(active.session, w, h, chrome_h, pixels, scene_dst, overlay)
+            {
                 eprintln!("error presentando escena 3D: {err:?}");
                 return std::process::ExitCode::FAILURE;
             }

@@ -187,6 +187,9 @@ impl ValidatedAbiModule {
                 "media_set_paused" => {
                     sig.params() == [ValType::I64, ValType::I32] && sig.results() == [ValType::I32]
                 }
+                "media_set_volume" => {
+                    sig.params() == [ValType::I64, ValType::I32] && sig.results() == [ValType::I32]
+                }
                 "media_seek" => {
                     sig.params() == [ValType::I64, ValType::I64] && sig.results() == [ValType::I32]
                 }
@@ -2236,6 +2239,32 @@ impl AbiInstance {
                     // SAFETY: `HostBridgeScope` mantiene válido `media_bridge` durante la llamada al host.
                     match unsafe {
                         (&mut *bridge_ptr).set_paused(session, handle as u64, paused == 1)
+                    } {
+                        Ok(()) => MEDIA_ABI_OK,
+                        Err(err) => err.to_abi_code(),
+                    }
+                },
+            )
+            .map_err(|_| AbiError::ExecutionFailed)?;
+
+        linker
+            .func_wrap(
+                ABI_MODULE,
+                "media_set_volume",
+                |caller: Caller<'_, AbiHostState>, handle: i64, volume_pct: i32| -> i32 {
+                    if !(0..=100).contains(&volume_pct) {
+                        return MEDIA_ABI_ERR_INVALID_ARG;
+                    }
+                    if handle <= 0 || !caller.data().owned_media_handles.contains(&handle) {
+                        return MEDIA_ABI_ERR_BAD_HANDLE;
+                    }
+                    let Some(bridge_ptr) = caller.data().media_bridge else {
+                        return MEDIA_ABI_ERR_UNAVAILABLE;
+                    };
+                    let session = caller.data().session;
+                    // SAFETY: `HostBridgeScope` mantiene válido `media_bridge` durante la llamada al host.
+                    match unsafe {
+                        (&mut *bridge_ptr).set_volume(session, handle as u64, volume_pct as u8)
                     } {
                         Ok(()) => MEDIA_ABI_OK,
                         Err(err) => err.to_abi_code(),

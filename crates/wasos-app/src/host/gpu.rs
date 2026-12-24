@@ -35,6 +35,7 @@ pub(crate) trait GpuBackend: GpuBridge {
         win_h: u32,
         chrome_h: u32,
         chrome_rgba: &[u8],
+        scene_dst: Option<(u32, u32, u32, u32)>,
         overlay: Option<(u32, u32, &[u8], (u32, u32, u32, u32))>,
     ) -> Result<(), GpuError>;
     #[allow(clippy::too_many_arguments)]
@@ -116,11 +117,20 @@ impl Host {
         win_h: u32,
         chrome_h: u32,
         chrome_rgba: &[u8],
+        scene_dst: Option<(u32, u32, u32, u32)>,
         overlay: Option<(u32, u32, &[u8], (u32, u32, u32, u32))>,
     ) -> Result<(), GpuError> {
         let mut gpu = self.gpu.borrow_mut();
         let (_, backend) = gpu.as_mut().ok_or(GpuError::Unavailable)?;
-        backend.present_window_3d(session, win_w, win_h, chrome_h, chrome_rgba, overlay)
+        backend.present_window_3d(
+            session,
+            win_w,
+            win_h,
+            chrome_h,
+            chrome_rgba,
+            scene_dst,
+            overlay,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

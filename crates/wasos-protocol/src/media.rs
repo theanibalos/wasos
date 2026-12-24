@@ -14,6 +14,7 @@
 //! - `media_info(handle: i64, out_ptr: i32, out_cap: i32) -> i32`: escribe `MediaAbiInfo`
 //!   (`MEDIA_ABI_INFO_BYTES` = 48 bytes little-endian) y devuelve `MEDIA_ABI_OK` o error.
 //! - `media_set_paused(handle: i64, paused: i32) -> i32`: `0` reproduce, `1` pausa.
+//! - `media_set_volume(handle: i64, volume_pct: i32) -> i32`: volumen de `0` a `100`.
 //! - `media_seek(handle: i64, position_ms: i64) -> i32`: avanza la generación e invalida
 //!   frames y muestras pendientes de la posición anterior.
 //! - `media_poll_frame(handle: i64, out_meta_ptr: i32, out_meta_cap: i32) -> i32`: escribe
@@ -1531,6 +1532,14 @@ pub trait MediaAbiBridge {
         handle: u64,
         paused: bool,
     ) -> Result<(), MediaError>;
+    fn set_volume(
+        &mut self,
+        _session: SessionId,
+        _handle: u64,
+        _volume_pct: u8,
+    ) -> Result<(), MediaError> {
+        Err(MediaError::Unsupported)
+    }
     fn seek(
         &mut self,
         session: SessionId,

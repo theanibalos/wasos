@@ -538,6 +538,7 @@ impl WindowPresenter {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn present_3d(
         &mut self,
         state: &GpuDeviceState,
@@ -546,6 +547,7 @@ impl WindowPresenter {
         win_h: u32,
         chrome_h: u32,
         chrome_rgba: &[u8],
+        scene_dst: Option<(u32, u32, u32, u32)>,
         overlay: Option<(u32, u32, &[u8], (u32, u32, u32, u32))>,
     ) -> Result<(), GpuError> {
         let win_w = win_w.max(1);
@@ -574,8 +576,11 @@ impl WindowPresenter {
         };
 
         let content_h = (win_h - chrome_h).max(1);
+        let (sx, sy, sw, sh) = scene_dst.map_or((0, chrome_h, win_w, content_h), |(x, y, w, h)| {
+            (x, y.max(chrome_h), w.max(1), h.max(1))
+        });
         self.upload_chrome(&state.device, &state.queue, win_w, chrome_h, chrome_rgba);
-        self.ensure_scene_targets(&state.device, win_w, content_h);
+        self.ensure_scene_targets(&state.device, sw, sh);
 
         let chrome_ndc = to_ndc_rect(
             0.0,
@@ -586,10 +591,10 @@ impl WindowPresenter {
             win_h as f32,
         );
         let content_ndc = to_ndc_rect(
-            0.0,
-            chrome_h as f32,
-            win_w as f32,
-            content_h as f32,
+            sx as f32,
+            sy as f32,
+            sw as f32,
+            sh as f32,
             win_w as f32,
             win_h as f32,
         );

@@ -225,6 +225,7 @@ impl GpuService {
         self.presenter = None;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn present_window_3d(
         &mut self,
         session: SessionId,
@@ -232,6 +233,7 @@ impl GpuService {
         win_h: u32,
         chrome_h: u32,
         chrome_rgba: &[u8],
+        scene_dst: Option<(u32, u32, u32, u32)>,
         overlay: Option<(u32, u32, &[u8], (u32, u32, u32, u32))>,
     ) -> Result<(), GpuError> {
         let Some(state) = self.state.as_ref() else {
@@ -245,7 +247,16 @@ impl GpuService {
             .get(&session.0)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        presenter.present_3d(state, cmds, win_w, win_h, chrome_h, chrome_rgba, overlay)
+        presenter.present_3d(
+            state,
+            cmds,
+            win_w,
+            win_h,
+            chrome_h,
+            chrome_rgba,
+            scene_dst,
+            overlay,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

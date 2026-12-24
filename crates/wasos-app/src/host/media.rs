@@ -430,6 +430,25 @@ impl MediaAbiBridge for HostMediaAbiBridge<'_> {
         Ok(())
     }
 
+    fn set_volume(
+        &mut self,
+        session: SessionId,
+        handle: u64,
+        volume_pct: u8,
+    ) -> Result<(), MediaError> {
+        let pb_id = self.resolve_open(session, handle)?;
+        let slot = self
+            .playback
+            .slots
+            .get_mut(&pb_id)
+            .ok_or(MediaError::DecoderNotFound)?;
+        if slot.owner != session {
+            return Err(MediaError::WrongOwner);
+        }
+        slot.volume_pct = volume_pct.min(100);
+        Ok(())
+    }
+
     fn seek(
         &mut self,
         session: SessionId,
@@ -1576,6 +1595,17 @@ impl Host {
     pub fn media_has_active_gpu_playback(&self, session: SessionId) -> bool {
         self.media_playback.borrow().slots.values().any(|s| {
             s.owner == session && s.preview_handles.is_some() && s.last_presented_pts_ms.is_some()
+        })
+    }
+
+    pub fn media_active_video_dimensions(&self, session: SessionId) -> Option<(u32, u32)> {
+        self.media_playback.borrow().slots.values().find_map(|s| {
+            (s.owner == session
+                && s.preview_handles.is_some()
+                && s.last_presented_pts_ms.is_some()
+                && s.width > 0
+                && s.height > 0)
+                .then_some((s.width, s.height))
         })
     }
 
