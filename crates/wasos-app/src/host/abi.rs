@@ -66,6 +66,7 @@ pub(crate) trait AbiBackend {
         fs: Option<&mut dyn FsBridge>,
         media: Option<&mut dyn MediaAbiBridge>,
     ) -> Result<(), AbiError>;
+    fn limits(&self) -> wasos_protocol::AbiLimits;
     fn active_instances(&self) -> usize;
     fn session_instances(&self, owner: SessionId) -> usize;
     fn child_pid(&self, _caller: SessionId, _id: AbiInstanceId) -> Option<u32> {
@@ -89,6 +90,12 @@ impl Host {
         self.kernel.borrow_mut().register(provider)?;
         self.abi.replace(Some((id, backend)));
         Ok(())
+    }
+
+    pub fn abi_limits(&self) -> Result<wasos_protocol::AbiLimits, AbiError> {
+        let abi = self.abi.borrow();
+        let (_, backend) = abi.as_ref().ok_or(AbiError::Unavailable)?;
+        Ok(backend.limits())
     }
 
     pub fn abi_stats(&self) -> Result<AbiStats, AbiError> {

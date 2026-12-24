@@ -33,8 +33,10 @@ fn gpu_types() {
         vertex_layout: GpuVertexLayout::Pos3Normal3Color3,
         depth_test: true,
         cull_back: true,
+        alpha_blend: true,
+        line_list: false,
     };
-    assert!(desc.depth_test && desc.cull_back);
+    assert!(desc.depth_test && desc.cull_back && desc.alpha_blend && !desc.line_list);
 
     let cmds = [
         GpuCommand::Clear {
@@ -62,6 +64,12 @@ fn gpu_types() {
         GpuCommand::DrawIndexed {
             index_count: 12,
             first_index: 6,
+        },
+        GpuCommand::SetScissorRect {
+            x: 8,
+            y: 16,
+            width: 64,
+            height: 32,
         },
     ];
     let encoded = encode_gpu_commands(&cmds);

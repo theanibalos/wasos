@@ -1,0 +1,332 @@
+//! Carga de módulos Wasm locales/remotos, picker nativo y apertura de pestañas.
+
+use super::{ActiveNativePick, DesktopTab};
+use crate::Host;
+use std::collections::BTreeMap;
+use std::net::{SocketAddr, ToSocketAddrs};
+use wasos_protocol::{
+    AppRoute, ContentHash, DisplayConfig, LoadError, LoadSource, NetUrl, VerifiedOrigin,
+    is_public_ip,
+};
+
+pub(super) const MAX_DESKTOP_WASM_BYTES: u64 = 2 * 1024 * 1024;
+pub(super) const DEFAULT_DOCKER_INDEX: &str = "http://localhost:8080/index.wasm";
+pub(super) const EMBEDDED_WELCOME_WASM: &[u8] = include_bytes!("../../../../www/index.wasm");
+
+pub(super) fn short_hash(hash: &ContentHash) -> String {
+    let b = hash.0;
+    format!("{:02x}{:02x}{:02x}", b[0], b[1], b[2])
+}
+
+pub(super) fn char_to_byte(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map_or(s.len(), |(idx, _)| idx)
+}
+
+pub(super) fn format_entry_url(origin: &VerifiedOrigin, route: &AppRoute) -> String {
+    format!("{}{}", origin.as_str(), route.as_relative_url())
+}
+
+pub(super) fn resolve_target(url: &NetUrl) -> Result<SocketAddr, LoadError> {
+    if matches!(url.host(), "localhost" | "127.0.0.1") {
+        return Ok(SocketAddr::from(([127, 0, 0, 1], url.port())));
+    }
+    if url.is_plain_loopback() {
+        return Err(LoadError::ForbiddenDestination);
+    }
+    let Ok(addrs) = (url.host(), url.port()).to_socket_addrs() else {
+        return Err(LoadError::DnsFailed);
+    };
+    for addr in addrs {
+        if !is_public_ip(addr.ip()) {
+            return Err(LoadError::ForbiddenDestination);
+        }
+        return Ok(addr);
+    }
+    Err(LoadError::DnsFailed)
+}
+
+pub(super) fn is_web_url(raw: &str) -> bool {
+    raw.starts_with("https://") || raw.starts_with("http://")
+}
+
+pub(super) fn clamp_content_size(width: u32, height: u32) -> (u32, u32) {
+    let surf = wasos_protocol::SurfaceLimits::default();
+    let abi = wasos_protocol::AbiLimits::default();
+    let max_w = surf.max_width.min(abi.max_surface_width);
+    let max_h = surf.max_height.min(abi.max_surface_height);
+    (width.clamp(1, max_w), height.clamp(1, max_h))
+}
+
+pub(super) fn load_local_into_tab(
+    host: &Host,
+    content_size: (u32, u32),
+    tab: &mut DesktopTab,
+    raw_path: &str,
+) {
+    let file_path = std::path::Path::new(raw_path);
+    let Ok(meta) = std::fs::metadata(file_path) else {
+        tab.alert = Some(format!("NO SE PUDO LEER {}", file_path.display()));
+        return;
+    };
+    let max_wasm_bytes = host
+        .abi_limits()
+        .map_or(MAX_DESKTOP_WASM_BYTES, |l| l.max_module_bytes as u64);
+    if meta.len() > max_wasm_bytes {
+        let label = if max_wasm_bytes.is_multiple_of(1024 * 1024) {
+            format!("{} MiB", max_wasm_bytes / (1024 * 1024))
+        } else {
+            format!("{max_wasm_bytes} B")
+        };
+        tab.alert = Some(format!("BLOQUEADO: el modulo supera {label}"));
+        return;
+    }
+    let Ok(local_bytes) = std::fs::read(file_path) else {
+        tab.alert = Some(format!("ERROR LEYENDO {}", file_path.display()));
+        return;
+    };
+    let (init_w, init_h) = clamp_content_size(content_size.0, content_size.1);
+    let local_origin = file_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| VerifiedOrigin::local(n).ok())
+        .unwrap_or_else(|| VerifiedOrigin::local("app.wasm").unwrap());
+    match host.load_local_wasm(
+        tab.session,
+        local_origin,
+        &local_bytes,
+        init_w,
+        init_h,
+        tab.instance,
+    ) {
+        Ok(loaded) => {
+            tab.instance = Some(loaded.instance);
+            tab.origin = loaded.origin;
+            tab.label = "Local".to_owned();
+            tab.url = raw_path.to_owned();
+            tab.badge = if host.storage_is_persistent() {
+                format!("LOCAL·EFIMERO {}", short_hash(&loaded.hash))
+            } else {
+                format!("LOCAL {}", short_hash(&loaded.hash))
+            };
+            tab.alert = None;
+            tab.pending_resize = Some(content_size);
+        }
+        Err(err) => {
+            tab.alert = Some(format!("BLOQUEADO: {err:?}"));
+        }
+    }
+}
+
+pub(super) fn load_url_into_tab(
+    host: &Host,
+    content_size: (u32, u32),
+    tab: &mut DesktopTab,
+    url_hashes: &mut BTreeMap<String, ContentHash>,
+    raw_url: &str,
+    record_nav: bool,
+    known_hash: Option<ContentHash>,
+) {
+    let Ok(parsed) = NetUrl::parse_https_or_loopback_http(raw_url) else {
+        tab.alert = Some("BLOQUEADO: usa https:// o http://localhost".to_owned());
+        return;
+    };
+    let addr = match resolve_target(&parsed) {
+        Ok(a) => a,
+        Err(err) => {
+            tab.alert = Some(format!("BLOQUEADO: {err:?}"));
+            return;
+        }
+    };
+    let (init_w, init_h) = clamp_content_size(content_size.0, content_size.1);
+    let res = if record_nav {
+        host.navigate_and_load_wasm(
+            tab.session,
+            addr,
+            raw_url,
+            init_w,
+            init_h,
+            known_hash,
+            tab.instance,
+        )
+    } else {
+        host.load_wasm_without_nav(
+            tab.session,
+            addr,
+            raw_url,
+            init_w,
+            init_h,
+            known_hash,
+            tab.instance,
+        )
+    };
+    match res {
+        Ok(loaded) => {
+            let kind = if parsed.is_plain_loopback() {
+                "DEV"
+            } else {
+                "TLS"
+            };
+            let tag = match loaded.source {
+                LoadSource::Downloaded => "DL",
+                LoadSource::CacheHit => "HIT",
+            };
+            tab.instance = Some(loaded.instance);
+            tab.origin = loaded.origin;
+            if tab.label == "Nueva" {
+                tab.label = parsed.host().to_owned();
+            }
+            tab.url = raw_url.to_owned();
+            tab.badge = format!("{kind}·{tag} {}", short_hash(&loaded.hash));
+            tab.alert = None;
+            tab.pending_resize = Some(content_size);
+            url_hashes.insert(tab.url.clone(), loaded.hash);
+            if host.has_blocks_backend()
+                && let Ok(Some(entry)) = host.nav_current(tab.session)
+                && let Err(err) =
+                    host.auto_mount_manifest(tab.session, addr, &loaded.url, entry.generation)
+            {
+                tab.alert = Some(format!("MANIFIESTO BLOQUEADO: {err:?}"));
+            }
+        }
+        Err(err) => {
+            if !record_nav {
+                // La navegación ya avanzó en `NavManager`: destruir instancia vieja para
+                // nunca mostrar la identidad nueva sobre contenido anterior.
+                if let Some(prev) = tab.instance.take() {
+                    let _ = host.destroy_abi_app(tab.session, prev);
+                }
+                if let Ok(Some(entry)) = host.nav_current(tab.session) {
+                    tab.origin = entry.origin;
+                    tab.url = format_entry_url(&tab.origin, &entry.route);
+                }
+                tab.badge = "ERROR".to_owned();
+            }
+            tab.alert = Some(format!("SIN CONEXION / BLOQUEADO: {err:?}"));
+        }
+    }
+}
+
+pub(super) fn poll_active_native_pick(
+    host: &Host,
+    tabs: &mut [DesktopTab],
+    active_pick: &mut Option<ActiveNativePick>,
+    host_dialog: bool,
+    address_editing: bool,
+    pending_confirm: &Option<String>,
+) {
+    let Some(pick) = active_pick.take() else {
+        return;
+    };
+    let req = pick.request;
+    let owner_alive = tabs
+        .iter()
+        .any(|t| t.session == req.session && t.instance == Some(req.instance));
+    let request_still_pending = owner_alive
+        && host
+            .pending_pick_request(req.session, req.instance)
+            .is_some_and(|cur| cur.request_id == req.request_id);
+    let release_modal = |host: &Host| {
+        if !host_dialog && !address_editing && pending_confirm.is_none() {
+            let _ = host.leave_host_dialog();
+        }
+    };
+    if !request_still_pending {
+        let _ = host.cancel_picked_file(req.request_id, req.session, req.instance);
+        eprintln!(
+            "wasos-picker: solicitud #{} descartada (pestana o generacion cerrada)",
+            req.request_id.0
+        );
+        release_modal(host);
+        return;
+    }
+    match pick.dialog.try_poll() {
+        None => {
+            *active_pick = Some(pick);
+        }
+        Some(wasos_display::NativeDialogOutcome::Selected(selected_path)) => {
+            let nav_gen = req.nav_gen.unwrap_or(wasos_protocol::NavGeneration(0));
+            match host.complete_native_picked_file(
+                req.request_id,
+                req.session,
+                req.instance,
+                nav_gen,
+                &selected_path,
+                req.rights,
+            ) {
+                Ok(()) => {
+                    eprintln!("wasos-picker: solicitud #{} aceptada", req.request_id.0);
+                }
+                Err(err) => {
+                    let _ = host.cancel_picked_file(req.request_id, req.session, req.instance);
+                    if let Some(tab) = tabs.iter_mut().find(|t| t.session == req.session) {
+                        tab.alert = Some(format!("ARCHIVO RECHAZADO: {err:?}"));
+                    }
+                    eprintln!(
+                        "wasos-picker: solicitud #{} rechazada ({err:?})",
+                        req.request_id.0
+                    );
+                }
+            }
+            release_modal(host);
+        }
+        Some(wasos_display::NativeDialogOutcome::Cancelled) => {
+            let _ = host.cancel_picked_file(req.request_id, req.session, req.instance);
+            eprintln!("wasos-picker: solicitud #{} cancelada", req.request_id.0);
+            release_modal(host);
+        }
+        Some(wasos_display::NativeDialogOutcome::Error) => {
+            let _ = host.cancel_picked_file(req.request_id, req.session, req.instance);
+            if let Some(tab) = tabs.iter_mut().find(|t| t.session == req.session) {
+                tab.alert = Some("ERROR ABRIENDO SELECTOR NATIVO".to_owned());
+            }
+            eprintln!(
+                "wasos-picker: solicitud #{} error del selector",
+                req.request_id.0
+            );
+            release_modal(host);
+        }
+    }
+}
+
+pub(super) fn open_desktop_tab(
+    host: &Host,
+    cfg: DisplayConfig,
+    origin: VerifiedOrigin,
+    label: String,
+    url: String,
+) -> Result<DesktopTab, String> {
+    let tab = host
+        .open_tab(origin.clone())
+        .map_err(|err| format!("error abriendo pestaña: {err:?}"))?;
+    let session = host.tab_session(tab).map_err(|err| {
+        let _ = host.close_tab(tab);
+        format!("error consultando sesión de pestaña: {err:?}")
+    })?;
+    let _ = host.enable_async_picker(session, true);
+    let Some(bounds) = wasos_protocol::Rect::new(0, cfg.chrome_height, cfg.width, cfg.height)
+    else {
+        let _ = host.close_tab(tab);
+        return Err("rectángulo de superficie inválido".to_owned());
+    };
+    let surface = match host.create_tab_surface(tab, bounds) {
+        Ok(s) => s,
+        Err(err) => {
+            let _ = host.close_tab(tab);
+            return Err(format!("error creando superficie: {err:?}"));
+        }
+    };
+    Ok(DesktopTab {
+        tab,
+        session,
+        surface,
+        instance: None,
+        origin,
+        label,
+        url,
+        badge: "VACIO".to_owned(),
+        alert: None,
+        pending_resize: None,
+    })
+}

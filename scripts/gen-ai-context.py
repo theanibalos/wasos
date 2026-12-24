@@ -275,9 +275,14 @@ def check_boundaries(root: Path, members: list[dict]) -> list[str]:
 
 
 def parse_wasos_v0(root: Path) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """Extrae los imports y exports requeridos de `wasos_v0` en crates/wasos-worker/src/abi.rs."""
-    abi_path = root / "crates/wasos-worker/src/abi.rs"
-    if not abi_path.is_file():
+    """Extrae los imports y exports requeridos de `wasos_v0` en crates/wasos-worker/src/abi."""
+    candidates = [
+        root / "crates/wasos-worker/src/abi/validate.rs",
+        root / "crates/wasos-worker/src/abi/mod.rs",
+        root / "crates/wasos-worker/src/abi.rs",
+    ]
+    abi_path = next((p for p in candidates if p.is_file()), None)
+    if abi_path is None:
         return [], []
     text = abi_path.read_text(encoding="utf-8")
     imports: list[tuple[str, str]] = []
@@ -403,7 +408,12 @@ def render_context(root: Path, members: list[dict], providers: list[dict]) -> st
             if dom and (wiring_dir / f"{dom}.rs").is_file()
             else ("crates/wasos-app/src/wiring/mod.rs" if p["is_fixture"] else "—")
         )
-        host_path = f"crates/wasos-app/src/host/{dom}.rs" if dom and (host_dir / f"{dom}.rs").is_file() else "—"
+        if dom and (host_dir / f"{dom}.rs").is_file():
+            host_path = f"crates/wasos-app/src/host/{dom}.rs"
+        elif dom and (host_dir / dom / "mod.rs").is_file():
+            host_path = f"crates/wasos-app/src/host/{dom}/"
+        else:
+            host_path = "—"
         ext_deps = sorted(d for d in member_by_name[cname]["deps"] if d not in ws_names)
         ext_str = ", ".join(f"`{d}`" for d in ext_deps) if ext_deps else "—"
         proto_cell = f"`{proto_path}`" if proto_path != "—" else "—"
@@ -455,28 +465,44 @@ def render_context(root: Path, members: list[dict], providers: list[dict]) -> st
             for rs in sorted(wiring_dir.glob("*.rs"))
         ]
         lines.append(f"- `crates/wasos-app/src/wiring/`: {', '.join(w_items)}")
-    for extra in ("desktop.rs", "serve.rs", "main.rs"):
-        ep = root / "crates/wasos-app/src" / extra
-        if ep.is_file():
-            lines.append(f"- `crates/wasos-app/src/{extra}` ({count_lines(ep)} líneas)")
+    for extra in ("desktop", "serve", "main"):
+        ep_file = root / "crates/wasos-app/src" / f"{extra}.rs"
+        ep_dir = root / "crates/wasos-app/src" / extra
+        if ep_file.is_file():
+            lines.append(f"- `crates/wasos-app/src/{extra}.rs` ({count_lines(ep_file)} líneas)")
+        elif (ep_dir / "mod.rs").is_file():
+            total = sum(count_lines(rs) for rs in sorted(ep_dir.rglob("*.rs")))
+            lines.append(f"- `crates/wasos-app/src/{extra}/` ({total} líneas)")
     if host_dir.is_dir():
         lines.append("- `crates/wasos-app/src/host/`:")
+        entries: list[tuple[str, list[Path], str]] = []
         for rs in sorted(host_dir.glob("*.rs")):
-            text = rs.read_text(encoding="utf-8")
-            traits = list(dict.fromkeys(PUB_CRATE_TRAIT_RE.findall(text)))
-            fns = list(dict.fromkeys(PUB_HOST_FN_RE.findall(text)))
+            entries.append((rs.name, [rs], rs.name))
+        for sub in sorted(p for p in host_dir.iterdir() if p.is_dir() and (p / "mod.rs").is_file()):
+            entries.append((sub.name, sorted(sub.rglob("*.rs")), f"{sub.name}/"))
+        entries.sort(key=lambda item: item[0])
+        for _key, rs_files, label in entries:
+            total_lines = sum(count_lines(rs) for rs in rs_files)
+            combined = "\n".join(rs.read_text(encoding="utf-8") for rs in rs_files)
+            traits = list(dict.fromkeys(PUB_CRATE_TRAIT_RE.findall(combined)))
+            fns = list(dict.fromkeys(PUB_HOST_FN_RE.findall(combined)))
             trait_part = f"trait {', '.join(f'`{t}`' for t in traits)}; " if traits else ""
             fn_part = ", ".join(f"`{f}`" for f in fns[:6])
             if len(fns) > 6:
                 fn_part += f" (+{len(fns) - 6})"
             lines.append(
-                f"  - `{rs.name}` ({count_lines(rs)} líneas): {trait_part}pub fn {fn_part or '—'}"
+                f"  - `{label}` ({total_lines} líneas): {trait_part}pub fn {fn_part or '—'}"
             )
     lines.append("")
 
     # Contrato wasos_v0
     imports, exports = parse_wasos_v0(root)
-    lines.append("## Contrato guest `wasos_v0` (`crates/wasos-worker/src/abi.rs`)")
+    abi_label = (
+        "crates/wasos-worker/src/abi/"
+        if (root / "crates/wasos-worker/src/abi").is_dir()
+        else "crates/wasos-worker/src/abi.rs"
+    )
+    lines.append(f"## Contrato guest `wasos_v0` (`{abi_label}`)")
     lines.append("")
     if exports:
         exp_str = ", ".join(f"`{n}` `{sig}`" for n, sig in exports)

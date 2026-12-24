@@ -1,0 +1,737 @@
+//! Demux/decodificación vía helper para fixtures MP4 y archivos locales.
+
+use super::{
+    AudioFramePoll, MEDIA_PLAYBACK_AUDIO_RING_BYTES, MEDIA_PLAYBACK_MAX_PENDING_AUDIO_BYTES,
+    MEDIA_PLAYBACK_MAX_PENDING_VIDEO, MEDIA_PLAYBACK_MAX_PENDING_VIDEO_BYTES, VideoFramePoll,
+};
+use crate::host::Host;
+use std::cell::RefCell;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+use wasos_protocol::{
+    AudioFormat, AudioSampleFormat, GpuTextureDesc, GpuTextureFormat, MediaCodec, MediaError,
+    MediaStreamState, MediaTrackConfig, NavGeneration, SessionId,
+};
+
+const MEDIA_FIXTURE_HELPER_MAX_PAYLOAD: usize = 2 * 1024 * 1024;
+const MEDIA_FIXTURE_HELPER_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(super) struct MediaFixturePump {
+    pub(super) helper_handle: u64,
+    pub(super) file: Rc<RefCell<std::fs::File>>,
+    pub(super) file_len: u64,
+    pub(super) has_video: bool,
+    pub(super) has_audio: bool,
+    pub(super) video_eof: bool,
+    pub(super) audio_eof: bool,
+    pub(super) ended_notified: bool,
+    pub(super) skip_video_until_ms: Option<u64>,
+    pub(super) skip_audio_until_ms: Option<u64>,
+}
+
+fn read_fixture_range(
+    file: &Rc<RefCell<std::fs::File>>,
+    file_len: u64,
+    offset: u64,
+    len: usize,
+) -> Result<Vec<u8>, MediaError> {
+    let end = offset
+        .checked_add(len as u64)
+        .ok_or(MediaError::InvalidRange)?;
+    if end > file_len {
+        return Err(MediaError::InvalidRange);
+    }
+    let mut f = file.borrow_mut();
+    f.seek(SeekFrom::Start(offset))
+        .map_err(|_| MediaError::Crashed)?;
+    let mut buf = vec![0u8; len];
+    f.read_exact(&mut buf).map_err(|_| MediaError::Crashed)?;
+    Ok(buf)
+}
+
+impl Host {
+    pub(super) fn reopen_fixture_for_seek(
+        &self,
+        session: SessionId,
+        pb_id: u64,
+        position_ms: u64,
+    ) -> Result<(), MediaError> {
+        let (old_helper, file, file_len, has_video, has_audio, audio_format) = {
+            let pb = self.media_playback.borrow();
+            let slot = pb.slots.get(&pb_id).ok_or(MediaError::DecoderNotFound)?;
+            let Some(fx) = slot.fixture.as_ref() else {
+                return Ok(());
+            };
+            (
+                fx.helper_handle,
+                Rc::clone(&fx.file),
+                fx.file_len,
+                fx.has_video,
+                fx.has_audio,
+                slot.audio_format,
+            )
+        };
+        let _ = self.media_close_helper_session(session, old_helper);
+
+        let new_helper = self.media_open_helper_session(session)?;
+        if has_video
+            && let Err(err) =
+                self.media_open_h264_video(session, new_helper, file_len, &mut |o, l| {
+                    read_fixture_range(&file, file_len, o, l)
+                })
+        {
+            let _ = self.media_close_helper_session(session, new_helper);
+            return Err(err);
+        }
+        if has_audio {
+            let fmt = audio_format.ok_or(MediaError::InvalidConfig)?;
+            if let Err(err) = self.media_open_aac_audio(
+                session,
+                new_helper,
+                file_len,
+                fmt,
+                MEDIA_PLAYBACK_MAX_PENDING_AUDIO_BYTES,
+                &mut |o, l| read_fixture_range(&file, file_len, o, l),
+            ) {
+                let _ = self.media_close_helper_session(session, new_helper);
+                return Err(err);
+            }
+        }
+
+        if let Some(slot) = self.media_playback.borrow_mut().slots.get_mut(&pb_id)
+            && let Some(fx) = slot.fixture.as_mut()
+        {
+            fx.helper_handle = new_helper;
+            fx.video_eof = !has_video;
+            fx.audio_eof = !has_audio;
+            fx.ended_notified = false;
+            fx.skip_video_until_ms = if has_video && position_ms > 0 {
+                Some(position_ms)
+            } else {
+                None
+            };
+            fx.skip_audio_until_ms = if has_audio && position_ms > 0 {
+                Some(position_ms)
+            } else {
+                None
+            };
+        } else {
+            let _ = self.media_close_helper_session(session, new_helper);
+        }
+        Ok(())
+    }
+
+    pub fn media_open_mp4_fixture(
+        &self,
+        session: SessionId,
+        nav_gen: NavGeneration,
+        mp4_path: &Path,
+        helper_path: &Path,
+    ) -> Result<(u64, u64), MediaError> {
+        if !self.has_media_backend() {
+            return Err(MediaError::Unavailable);
+        }
+        if !mp4_path.is_file() || !helper_path.is_file() {
+            return Err(MediaError::InvalidConfig);
+        }
+        let abs_helper = if helper_path.is_absolute() {
+            helper_path.to_path_buf()
+        } else {
+            std::fs::canonicalize(helper_path).map_err(|_| MediaError::InvalidConfig)?
+        };
+        let file = std::fs::File::open(mp4_path).map_err(|_| MediaError::InvalidConfig)?;
+        let file_len = file
+            .metadata()
+            .map_err(|_| MediaError::InvalidConfig)?
+            .len();
+        if file_len == 0 {
+            return Err(MediaError::InvalidRange);
+        }
+        let shared_file = Rc::new(RefCell::new(file));
+
+        self.configure_media_helper(
+            abs_helper,
+            MEDIA_FIXTURE_HELPER_TIMEOUT,
+            MEDIA_FIXTURE_HELPER_MAX_PAYLOAD,
+        )?;
+        let helper_handle = self.media_open_helper_session(session)?;
+
+        let probe =
+            match self.media_probe_mp4_tracks(session, helper_handle, file_len, &mut |o, l| {
+                read_fixture_range(&shared_file, file_len, o, l)
+            }) {
+                Ok(p) => p,
+                Err(err) => {
+                    let _ = self.media_close_helper_session(session, helper_handle);
+                    return Err(err);
+                }
+            };
+
+        let has_video = probe.tracks.iter().any(|t| {
+            matches!(
+                t.config,
+                MediaTrackConfig::Video(v)
+                    if matches!(
+                        v.codec,
+                        MediaCodec::H264 | MediaCodec::Hevc | MediaCodec::Vp9 | MediaCodec::Av1
+                    )
+            )
+        });
+        let has_audio = probe.tracks.iter().any(|t| {
+            matches!(
+                t.config,
+                MediaTrackConfig::Audio(a)
+                    if matches!(a.codec, MediaCodec::Aac | MediaCodec::Opus | MediaCodec::Mp3)
+            )
+        });
+        if !has_video && !has_audio {
+            let _ = self.media_close_helper_session(session, helper_handle);
+            return Err(MediaError::Unsupported);
+        }
+
+        let (width, height) = if has_video {
+            match self.media_open_h264_video(session, helper_handle, file_len, &mut |o, l| {
+                read_fixture_range(&shared_file, file_len, o, l)
+            }) {
+                Ok(v) => (v.width, v.height),
+                Err(err) => {
+                    let _ = self.media_close_helper_session(session, helper_handle);
+                    return Err(err);
+                }
+            }
+        } else {
+            (0, 0)
+        };
+
+        let audio_fmt = if has_audio {
+            let fmt = AudioFormat::new(48_000, 2, AudioSampleFormat::PcmF32)
+                .map_err(|_| MediaError::InvalidConfig)?;
+            if let Err(err) = self.media_open_aac_audio(
+                session,
+                helper_handle,
+                file_len,
+                fmt,
+                MEDIA_PLAYBACK_MAX_PENDING_AUDIO_BYTES,
+                &mut |o, l| read_fixture_range(&shared_file, file_len, o, l),
+            ) {
+                let _ = self.media_close_helper_session(session, helper_handle);
+                return Err(err);
+            }
+            Some(fmt)
+        } else {
+            None
+        };
+
+        let pb_id = match self.media_playback_open(session, nav_gen, width, height, audio_fmt) {
+            Ok(id) => id,
+            Err(err) => {
+                let _ = self.media_close_helper_session(session, helper_handle);
+                return Err(err);
+            }
+        };
+
+        let preview_handles = if has_video {
+            let plane_handles = self
+                .media_playback
+                .borrow()
+                .slots
+                .get(&pb_id)
+                .and_then(|s| s.plane_handles);
+            if let Some(planes) = plane_handles {
+                match self.create_media_preview_pipeline(session, planes) {
+                    Ok(handles) => Some(handles),
+                    Err(err) => {
+                        let _ = self.media_playback_close(session, pb_id);
+                        let _ = self.media_close_helper_session(session, helper_handle);
+                        return Err(err);
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        {
+            let mut pb = self.media_playback.borrow_mut();
+            if let Some(slot) = pb.slots.get_mut(&pb_id) {
+                slot.duration_ms = probe.duration_ms;
+                slot.preview_handles = preview_handles;
+                slot.fixture = Some(MediaFixturePump {
+                    helper_handle,
+                    file: shared_file,
+                    file_len,
+                    has_video,
+                    has_audio,
+                    video_eof: !has_video,
+                    audio_eof: !has_audio,
+                    ended_notified: false,
+                    skip_video_until_ms: None,
+                    skip_audio_until_ms: None,
+                });
+            }
+        }
+
+        let source_token = match self.media_grant_source(session, nav_gen, pb_id) {
+            Ok(tok) => tok,
+            Err(err) => {
+                let _ = self.media_playback_close(session, pb_id);
+                return Err(err);
+            }
+        };
+        Ok((pb_id, source_token))
+    }
+
+    pub(in crate::host) fn sync_session_media_playbacks(&self, session: SessionId) {
+        let ids: Vec<u64> = self
+            .media_playback
+            .borrow()
+            .slots
+            .iter()
+            .filter(|(_, s)| s.owner == session)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.pump_fixture_for_playback(session, id);
+            let _ = self.media_playback_tick(session, id);
+            self.update_fixture_eof_state(session, id);
+        }
+    }
+
+    fn pump_fixture_for_playback(&self, session: SessionId, pb_id: u64) {
+        let (
+            paused,
+            generation,
+            nav_gen,
+            helper_handle,
+            file,
+            file_len,
+            has_video,
+            has_audio,
+            mut video_eof,
+            mut audio_eof,
+            mut skip_video_until_ms,
+            mut skip_audio_until_ms,
+            mut pending_v,
+            mut pending_vb,
+            mut pending_ab,
+            width,
+            height,
+        ) = {
+            let pb = self.media_playback.borrow();
+            let Some(slot) = pb.slots.get(&pb_id) else {
+                return;
+            };
+            let Some(fx) = slot.fixture.as_ref() else {
+                return;
+            };
+            (
+                slot.paused,
+                slot.generation,
+                slot.nav_generation,
+                fx.helper_handle,
+                Rc::clone(&fx.file),
+                fx.file_len,
+                fx.has_video,
+                fx.has_audio,
+                fx.video_eof,
+                fx.audio_eof,
+                fx.skip_video_until_ms,
+                fx.skip_audio_until_ms,
+                slot.pending_video.len(),
+                slot.pending_video_bytes,
+                slot.pending_audio_bytes,
+                slot.width,
+                slot.height,
+            )
+        };
+        if paused {
+            return;
+        }
+
+        if has_audio && !audio_eof {
+            while pending_ab.saturating_add(16 * 1024) <= MEDIA_PLAYBACK_MAX_PENDING_AUDIO_BYTES {
+                match self.media_next_audio_frame(session, helper_handle, &mut |o, l| {
+                    read_fixture_range(&file, file_len, o, l)
+                }) {
+                    Ok(AudioFramePoll::Frame(mut chunk)) => {
+                        let lease = chunk.meta.lease;
+                        let _ = self.media_release_audio_frame(
+                            session,
+                            helper_handle,
+                            lease.id,
+                            lease.generation,
+                        );
+                        if let Some(target_ms) = skip_audio_until_ms {
+                            if chunk.meta.pts_ms < target_ms {
+                                continue;
+                            }
+                            skip_audio_until_ms = None;
+                        }
+                        chunk.meta.lease.generation = generation;
+                        pending_ab = pending_ab.saturating_add(chunk.data.len());
+                        if self
+                            .media_playback_submit_audio(session, pb_id, generation, nav_gen, chunk)
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(AudioFramePoll::Eof) | Err(_) => {
+                        audio_eof = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if has_video && !video_eof {
+            let est_frame_bytes = (width as usize)
+                .saturating_mul(height as usize)
+                .saturating_mul(3)
+                .checked_div(2)
+                .unwrap_or(0)
+                .max(1);
+            while pending_v < MEDIA_PLAYBACK_MAX_PENDING_VIDEO
+                && pending_vb.saturating_add(est_frame_bytes)
+                    <= MEDIA_PLAYBACK_MAX_PENDING_VIDEO_BYTES
+            {
+                match self.media_next_video_frame(session, helper_handle, &mut |o, l| {
+                    read_fixture_range(&file, file_len, o, l)
+                }) {
+                    Ok(VideoFramePoll::Frame(mut frame)) => {
+                        let lease = frame.meta.lease;
+                        let _ = self.media_release_video_frame(
+                            session,
+                            helper_handle,
+                            lease.id,
+                            lease.generation,
+                        );
+                        if let Some(target_ms) = skip_video_until_ms {
+                            if frame.meta.pts_ms < target_ms {
+                                continue;
+                            }
+                            skip_video_until_ms = None;
+                        }
+                        frame.meta.lease.generation = generation;
+                        pending_v += 1;
+                        pending_vb = pending_vb.saturating_add(frame.data.len());
+                        if self
+                            .media_playback_submit_video(session, pb_id, generation, nav_gen, frame)
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(VideoFramePoll::Eof) | Err(_) => {
+                        video_eof = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(slot) = self.media_playback.borrow_mut().slots.get_mut(&pb_id)
+            && let Some(fx) = slot.fixture.as_mut()
+        {
+            fx.video_eof = video_eof;
+            fx.audio_eof = audio_eof;
+            fx.skip_video_until_ms = skip_video_until_ms;
+            fx.skip_audio_until_ms = skip_audio_until_ms;
+        }
+    }
+
+    fn update_fixture_eof_state(&self, _session: SessionId, pb_id: u64) {
+        let mut pb = self.media_playback.borrow_mut();
+        if let Some(slot) = pb.slots.get_mut(&pb_id)
+            && let Some(fx) = slot.fixture.as_mut()
+            && fx.video_eof
+            && fx.audio_eof
+            && slot.pending_video.is_empty()
+            && slot.pending_audio.is_empty()
+            && !fx.ended_notified
+        {
+            slot.state = MediaStreamState::Ended;
+            fx.ended_notified = true;
+        }
+    }
+
+    fn resolve_media_helper_path() -> Option<PathBuf> {
+        let mut candidates = Vec::new();
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            candidates.push(dir.join("wasos-media-helper"));
+            if let Some(p1) = dir.parent() {
+                candidates.push(p1.join("wasos-media-helper"));
+                if let Some(p2) = p1.parent() {
+                    candidates.push(p2.join("wasos-media-helper"));
+                }
+            }
+        }
+        candidates.push(PathBuf::from("target/wasos-media-helper"));
+        candidates.into_iter().find(|p| p.is_file())
+    }
+
+    pub(super) fn open_picked_file_into_slot(
+        &self,
+        pb_id: u64,
+        session: SessionId,
+        nav_gen: NavGeneration,
+        file_handle: wasos_protocol::FileHandle,
+    ) -> Result<(), MediaError> {
+        if !self.has_media_backend() {
+            return Err(MediaError::Unavailable);
+        }
+        let (file, file_len) = self
+            .open_fs_pinned_read_for_nav(session, nav_gen, file_handle)
+            .map_err(|_| MediaError::WrongOwner)?;
+        if file_len == 0 {
+            return Err(MediaError::InvalidRange);
+        }
+        let shared_file = Rc::new(RefCell::new(file));
+
+        if !self.media_stats()?.helper_configured {
+            let helper_path = Self::resolve_media_helper_path().ok_or(MediaError::Unavailable)?;
+            let abs_helper = if helper_path.is_absolute() {
+                helper_path
+            } else {
+                std::fs::canonicalize(helper_path).map_err(|_| MediaError::InvalidConfig)?
+            };
+            self.configure_media_helper(
+                abs_helper,
+                MEDIA_FIXTURE_HELPER_TIMEOUT,
+                MEDIA_FIXTURE_HELPER_MAX_PAYLOAD,
+            )?;
+        }
+
+        let helper_handle = self.media_open_helper_session(session)?;
+
+        let probe =
+            match self.media_probe_mp4_tracks(session, helper_handle, file_len, &mut |o, l| {
+                read_fixture_range(&shared_file, file_len, o, l)
+            }) {
+                Ok(p) => p,
+                Err(err) => {
+                    let _ = self.media_close_helper_session(session, helper_handle);
+                    return Err(err);
+                }
+            };
+
+        let has_video = probe.tracks.iter().any(|t| {
+            matches!(
+                t.config,
+                MediaTrackConfig::Video(v)
+                    if matches!(
+                        v.codec,
+                        MediaCodec::H264 | MediaCodec::Hevc | MediaCodec::Vp9 | MediaCodec::Av1
+                    )
+            )
+        });
+        let has_audio = probe.tracks.iter().any(|t| {
+            matches!(
+                t.config,
+                MediaTrackConfig::Audio(a)
+                    if matches!(a.codec, MediaCodec::Aac | MediaCodec::Opus | MediaCodec::Mp3)
+            )
+        });
+        if !has_video && !has_audio {
+            let _ = self.media_close_helper_session(session, helper_handle);
+            return Err(MediaError::Unsupported);
+        }
+
+        let (width, height) = if has_video {
+            match self.media_open_h264_video(session, helper_handle, file_len, &mut |o, l| {
+                read_fixture_range(&shared_file, file_len, o, l)
+            }) {
+                Ok(v) => (v.width, v.height),
+                Err(err) => {
+                    let _ = self.media_close_helper_session(session, helper_handle);
+                    return Err(err);
+                }
+            }
+        } else {
+            (0, 0)
+        };
+
+        let audio_fmt = if has_audio {
+            let fmt = AudioFormat::new(48_000, 2, AudioSampleFormat::PcmF32)
+                .map_err(|_| MediaError::InvalidConfig)?;
+            if let Err(err) = self.media_open_aac_audio(
+                session,
+                helper_handle,
+                file_len,
+                fmt,
+                MEDIA_PLAYBACK_MAX_PENDING_AUDIO_BYTES,
+                &mut |o, l| read_fixture_range(&shared_file, file_len, o, l),
+            ) {
+                let _ = self.media_close_helper_session(session, helper_handle);
+                return Err(err);
+            }
+            Some(fmt)
+        } else {
+            None
+        };
+
+        let plane_handles = if has_video && width > 0 && height > 0 {
+            let mut gpu = self.gpu.borrow_mut();
+            if let Some((_, backend)) = gpu.as_mut() {
+                let bridge = backend.as_bridge_mut();
+                let y_desc = GpuTextureDesc {
+                    width,
+                    height,
+                    format: GpuTextureFormat::R8Unorm,
+                };
+                let uv_desc = GpuTextureDesc {
+                    width: width / 2,
+                    height: height / 2,
+                    format: GpuTextureFormat::R8Unorm,
+                };
+                let y = match bridge.create_texture(session, y_desc) {
+                    Ok(h) => h,
+                    Err(_) => {
+                        drop(gpu);
+                        let _ = self.media_close_helper_session(session, helper_handle);
+                        return Err(MediaError::QuotaExceeded);
+                    }
+                };
+                let u = match bridge.create_texture(session, uv_desc) {
+                    Ok(h) => h,
+                    Err(_) => {
+                        let _ = bridge.destroy_handle(session, y);
+                        drop(gpu);
+                        let _ = self.media_close_helper_session(session, helper_handle);
+                        return Err(MediaError::QuotaExceeded);
+                    }
+                };
+                let v = match bridge.create_texture(session, uv_desc) {
+                    Ok(h) => h,
+                    Err(_) => {
+                        let _ = bridge.destroy_handle(session, y);
+                        let _ = bridge.destroy_handle(session, u);
+                        drop(gpu);
+                        let _ = self.media_close_helper_session(session, helper_handle);
+                        return Err(MediaError::QuotaExceeded);
+                    }
+                };
+                Some([y, u, v])
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let preview_handles = if let Some(planes) = plane_handles {
+            match self.create_media_preview_pipeline(session, planes) {
+                Ok(handles) => Some(handles),
+                Err(err) => {
+                    self.destroy_plane_handles(session, planes);
+                    let _ = self.media_close_helper_session(session, helper_handle);
+                    return Err(err);
+                }
+            }
+        } else {
+            None
+        };
+
+        let audio_stream = if let Some(fmt) = audio_fmt {
+            let mut audio = self.audio.borrow_mut();
+            let Some((_, backend)) = audio.as_mut() else {
+                drop(audio);
+                if let Some(handles) = preview_handles {
+                    self.destroy_plane_handles(session, handles);
+                }
+                if let Some(handles) = plane_handles {
+                    self.destroy_plane_handles(session, handles);
+                }
+                let _ = self.media_close_helper_session(session, helper_handle);
+                return Err(MediaError::Unavailable);
+            };
+            match backend
+                .as_bridge_mut()
+                .open_stream(session, fmt, MEDIA_PLAYBACK_AUDIO_RING_BYTES)
+            {
+                Ok(stream) => Some(stream),
+                Err(_) => {
+                    drop(audio);
+                    if let Some(handles) = preview_handles {
+                        self.destroy_plane_handles(session, handles);
+                    }
+                    if let Some(handles) = plane_handles {
+                        self.destroy_plane_handles(session, handles);
+                    }
+                    let _ = self.media_close_helper_session(session, helper_handle);
+                    return Err(MediaError::QuotaExceeded);
+                }
+            }
+        } else {
+            None
+        };
+
+        let mut pb = self.media_playback.borrow_mut();
+        let Some(slot) = pb.slots.get_mut(&pb_id) else {
+            drop(pb);
+            if let Some(stream) = audio_stream
+                && let Ok(mut audio) = self.audio.try_borrow_mut()
+                && let Some((_, backend)) = audio.as_mut()
+            {
+                let _ = backend.as_bridge_mut().close_stream(session, stream);
+            }
+            if let Some(handles) = preview_handles {
+                self.destroy_plane_handles(session, handles);
+            }
+            if let Some(handles) = plane_handles {
+                self.destroy_plane_handles(session, handles);
+            }
+            let _ = self.media_close_helper_session(session, helper_handle);
+            return Err(MediaError::DecoderNotFound);
+        };
+        if slot.owner != session || slot.state != MediaStreamState::Opening {
+            drop(pb);
+            if let Some(stream) = audio_stream
+                && let Ok(mut audio) = self.audio.try_borrow_mut()
+                && let Some((_, backend)) = audio.as_mut()
+            {
+                let _ = backend.as_bridge_mut().close_stream(session, stream);
+            }
+            if let Some(handles) = preview_handles {
+                self.destroy_plane_handles(session, handles);
+            }
+            if let Some(handles) = plane_handles {
+                self.destroy_plane_handles(session, handles);
+            }
+            let _ = self.media_close_helper_session(session, helper_handle);
+            return Err(MediaError::WrongOwner);
+        }
+
+        slot.width = width;
+        slot.height = height;
+        slot.duration_ms = probe.duration_ms;
+        slot.audio_format = audio_fmt;
+        slot.audio_stream = audio_stream;
+        slot.plane_handles = plane_handles;
+        slot.preview_handles = preview_handles;
+        slot.state = if slot.paused {
+            MediaStreamState::Paused
+        } else {
+            MediaStreamState::Playing
+        };
+        slot.fixture = Some(MediaFixturePump {
+            helper_handle,
+            file: shared_file,
+            file_len,
+            has_video,
+            has_audio,
+            video_eof: !has_video,
+            audio_eof: !has_audio,
+            ended_notified: false,
+            skip_video_until_ms: None,
+            skip_audio_until_ms: None,
+        });
+        Ok(())
+    }
+}

@@ -12,8 +12,8 @@ pub use protocol::{
     TAG_HELLO_OK, TAG_NEXT_AUDIO_FRAME, TAG_NEXT_VIDEO_FRAME, TAG_OPEN_AUDIO, TAG_OPEN_MP4,
     TAG_OPEN_VIDEO, TAG_RANGE_OK, TAG_RANGE_REQ, TAG_RELEASE_AUDIO_FRAME, TAG_RELEASE_OK,
     TAG_RELEASE_VIDEO_FRAME, TAG_SOURCE_READ_REQ, TAG_SOURCE_READ_RES, TAG_TRACKS_OK,
-    TAG_VIDEO_EOF, TAG_VIDEO_FRAME_OK, TAG_VIDEO_OPEN_OK, VIDEO_FRAME_HEADER_BYTES, VideoFramePoll,
-    VideoStreamInfo,
+    TAG_VIDEO_EOF, TAG_VIDEO_FRAME_OK, TAG_VIDEO_FRAME_SHM_OK, TAG_VIDEO_OPEN_OK,
+    VIDEO_FRAME_HEADER_BYTES, VideoFramePoll, VideoStreamInfo,
 };
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -170,6 +170,7 @@ impl MediaService {
             &cfg.path,
             cfg.io_timeout,
             cfg.max_payload_bytes,
+            self.limits.max_frame_bytes,
         ) {
             Ok(proc) => proc,
             Err(err) => {

@@ -234,6 +234,8 @@ mod tests {
             vertex_layout: GpuVertexLayout::Pos3Color3,
             depth_test: false,
             cull_back: false,
+            alpha_blend: false,
+            line_list: false,
         }
     }
 

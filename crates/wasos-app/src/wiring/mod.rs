@@ -47,7 +47,7 @@ mod worker;
     feature = "nav",
     feature = "cache"
 ))]
-#[path = "../desktop.rs"]
+#[path = "../desktop/mod.rs"]
 mod desktop;
 
 #[cfg(feature = "https")]

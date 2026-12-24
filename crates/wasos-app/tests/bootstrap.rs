@@ -171,18 +171,25 @@ fn worker_unavailable() {
 #[test]
 fn desktop_and_serve_extracted_without_cfg() {
     let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let desktop_path = src_dir.join("desktop.rs");
+    let desktop_path = src_dir.join("desktop/mod.rs");
+    let loader_path = src_dir.join("desktop/loader.rs");
     let serve_path = src_dir.join("serve.rs");
 
     assert!(desktop_path.is_file(), "falta {}", desktop_path.display());
-    let desktop = std::fs::read_to_string(&desktop_path).expect("leer desktop.rs");
+    let desktop = std::fs::read_to_string(&desktop_path).expect("leer desktop/mod.rs");
     assert!(
         desktop.contains("fn run_desktop_window"),
-        "desktop.rs debe definir run_desktop_window"
+        "desktop/mod.rs debe definir run_desktop_window"
     );
     assert!(
         !desktop.contains("#[cfg(feature") && !desktop.contains("cfg!(feature"),
-        "desktop.rs no debe contener #[cfg(feature)] ni cfg!(feature)"
+        "desktop/mod.rs no debe contener #[cfg(feature)] ni cfg!(feature)"
+    );
+    assert!(loader_path.is_file(), "falta {}", loader_path.display());
+    let loader = std::fs::read_to_string(&loader_path).expect("leer desktop/loader.rs");
+    assert!(
+        !loader.contains("#[cfg(feature") && !loader.contains("cfg!(feature"),
+        "desktop/loader.rs no debe contener #[cfg(feature)] ni cfg!(feature)"
     );
 
     assert!(serve_path.is_file(), "falta {}", serve_path.display());
@@ -273,7 +280,13 @@ fn wiring_modules_per_provider() {
         }
     }
 
-    for name in ["lib.rs", "main.rs", "desktop.rs", "serve.rs"] {
+    for name in [
+        "lib.rs",
+        "main.rs",
+        "desktop/mod.rs",
+        "desktop/loader.rs",
+        "serve.rs",
+    ] {
         let content = std::fs::read_to_string(src_dir.join(name)).expect("leer fuente");
         assert!(
             !content.contains("#[cfg(feature") && !content.contains("cfg!(feature"),

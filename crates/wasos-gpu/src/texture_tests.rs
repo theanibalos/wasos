@@ -1,4 +1,5 @@
 use super::*;
+use wasos_protocol::GpuBridge;
 use wasos_protocol::{GpuTextureDesc, GpuTextureFormat::*};
 
 const SHADER: &str = r#"
@@ -38,6 +39,8 @@ fn quad(svc: &mut GpuService, session: SessionId, planes: &[GpuHandle]) -> Vec<u
                 vertex_layout: GpuVertexLayout::Pos3Color3,
                 depth_test: false,
                 cull_back: false,
+                alpha_blend: false,
+                line_list: false,
             },
             planes,
         )
@@ -157,6 +160,8 @@ fn gpu_texture_vram_and_owner_attack() {
         vertex_layout: GpuVertexLayout::Pos3Color3,
         depth_test: false,
         cull_back: false,
+        alpha_blend: false,
+        line_list: false,
     };
     assert_eq!(
         svc.create_texture_pipeline(b, pipeline, &[tex]),
@@ -248,6 +253,8 @@ fn measure_yuv(svc: &mut GpuService, s: SessionId, planes: &[GpuHandle], cmds: &
             &mut encoder,
             &color,
             &depth,
+            1280,
+            720,
             &svc.pending_frames[&s.0],
         );
         assert!(state.queue.submit([encoder.finish()]).is_some());

@@ -1235,7 +1235,7 @@ fn remove_display() {
     fs::write(manifest, kept.join("\n") + "\n").unwrap();
 
     fs::remove_file(app.join("src/wiring/display.rs")).unwrap();
-    fs::remove_file(app.join("src/desktop.rs")).unwrap();
+    fs::remove_dir_all(app.join("src/desktop")).unwrap();
     checked(cargo(root, &["generate-lockfile"]));
     assert_missing_registration_fails(root, "display");
     strip_registrations(

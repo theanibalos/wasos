@@ -77,4 +77,12 @@ Contrato mínimo `wasos_v0` (ver [AI_CONTEXT.md](../AI_CONTEXT.md)):
 - **Export opcional**: `wasos_on_demand()` si la app solo necesita redibujar tras eventos (ver [PERF01](evidence/PERF01.md)).
 - **Imports admitidos**: únicamente funciones del módulo `wasos_v0` listadas en `AI_CONTEXT.md` (por ejemplo `surface_present`, `input_poll`, `time_now_ms`, `log`, `nav_request`, `gpu_*`, `resource_*`, `audio_*`, `fs_*`, `storage_*`, `media_*`). Cualquier import fuera de la lista blanca o de otro módulo se rechaza antes de ejecutar `wasos_init`.
 - **Apertura sin manifiesto**: copia `app.wasm` a un servidor HTTPS (o HTTP en loopback para laboratorio) y ábrelo en WasOS. Un `404` al consultar `app.wasm.wasman` se trata como ausencia normal de manifiesto.
-- **Publicación de laboratorio**: todas las demos actuales de `examples/` (`audio`, `blog`, `canvas`, `cursor`, `cyberrun`, `paddle`, `player`, `progressive`, `raymarch`, `scene3d`, `texto`) están enlazadas en `examples/index/main.rs` (`index.wasm`).
+- **Publicación de laboratorio**: todas las demos actuales de `examples/` (`audio`, `aurora`, `blog`, `canvas`, `cursor`, `cyberrun`, `egui_demo`, `pacman3d`, `paddle`, `player`, `progressive`, `raymarch`, `scene3d`, `texto`) están en `examples/`. Las principales están enlazadas en `examples/index/main.rs` (`index.wasm`).
+
+## Adaptador opcional `egui-wasos` (SDK01)
+
+`examples/egui_demo/egui_wasos.rs` proporciona un adaptador `#![no_std]` reutilizable exclusivamente del lado del guest sobre `wasos_v0`, sin `eframe`, sin `wasm-bindgen`, sin WASI y sin modificar el binario del host:
+
+- Traduce `input_poll`, `time_now_ms`, `gpu_*` (incluyendo *alpha blending*, `SetScissorRect` y `LineList` de `GPU04`) y el selector no bloqueante `fs_pick_open`/`fs_pick_poll`/`fs_read`/`fs_close`.
+- `examples/egui_demo/main.rs` lo demuestra renderizando un panel inmediato interactivo sobre un viewport 3D con aristas wireframe en la misma pestaña (`www/egui_demo.wasm`).
+- **Retirada limpia**: eliminar `examples/egui_demo/` y `www/egui_demo.wasm` no afecta a `wasos-protocol`, `wasos-kernel`, `wasos-gpu`, `wasos-worker` ni `wasos-app`.

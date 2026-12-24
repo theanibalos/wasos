@@ -118,6 +118,10 @@ impl crate::AbiBackend for ProcessAbiAdapter {
         self.inner.destroy(caller, id)
     }
 
+    fn limits(&self) -> wasos_protocol::AbiLimits {
+        self.inner.limits()
+    }
+
     fn active_instances(&self) -> usize {
         self.inner.active_instances()
     }
@@ -207,6 +211,10 @@ impl crate::AbiBackend for AbiAdapter {
     ) -> Result<(), wasos_protocol::AbiError> {
         self.inner
             .destroy_with_media_bridge(caller, id, gpu, resources, audio, fetch, ws, fs, media)
+    }
+
+    fn limits(&self) -> wasos_protocol::AbiLimits {
+        self.inner.limits()
     }
 
     fn active_instances(&self) -> usize {

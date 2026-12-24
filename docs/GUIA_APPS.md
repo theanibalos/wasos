@@ -2,7 +2,7 @@
 
 Una aplicación WasOS es **un único archivo `.wasm` sin WASI ni SDK obligatorio**. Puedes escribirla en Rust, C, Zig, AssemblyScript o WAT siempre que respete el contrato `wasos_v0`.
 
-La fuente de verdad del validador está en [crates/wasos-worker/src/abi.rs](../crates/wasos-worker/src/abi.rs) y las demos de referencia en [examples/](../examples).
+La fuente de verdad del validador está en [crates/wasos-worker/src/abi/validate.rs](../crates/wasos-worker/src/abi/validate.rs) y las demos de referencia en [examples/](../examples).
 
 ---
 
@@ -11,7 +11,7 @@ La fuente de verdad del validador está en [crates/wasos-worker/src/abi.rs](../c
 ### Exports requeridos
 | Export | Tipo | Descripción |
 | --- | --- | --- |
-| `memory` | `memory` | Memoria lineal del módulo (máximo `8 MiB` por instancia) |
+| `memory` | `memory` | Memoria lineal del módulo (`8 MiB` por defecto; ampliable hasta `256 MiB` bajo perfil del host, `ABI04`) |
 | `wasos_init` | `(i32, i32) -> ()` | Recibe `(width, height)`. **Provisional:** sin red, archivos, recursos ni portapapeles |
 | `wasos_frame` | `(i32) -> ()` | Recibe `dt_ms`. Se ejecuta en cada frame (límite `20_000_000` fuel/frame) |
 
@@ -77,16 +77,16 @@ Export opcional:
 - `gpu_create_texture(width: i32, height: i32, format: i32) -> i32`
 - `gpu_write_texture(handle: i32, bytes_per_row: i32, ptr: i32, len: i32) -> i32`
 - `gpu_create_shader(ptr: i32, len: i32) -> i32`
-- `gpu_create_pipeline(shader: i32, layout: i32, flags: i32) -> i32`
-- `gpu_create_texture_pipeline(shader: i32, layout: i32, flags: i32, planes_ptr: i32, plane_count: i32) -> i32`
-- `gpu_submit(ptr: i32, len: i32) -> i32`
+- `gpu_create_pipeline(shader: i32, layout: i32, flags: i32) -> i32` (`flags`: bit `0` = `depth_test`, bit `1` = `cull_back`, bit `2` = `alpha_blend`, bit `3` = `line_list`; `GPU04`)
+- `gpu_create_texture_pipeline(shader: i32, layout: i32, flags: i32, planes_ptr: i32, plane_count: i32) -> i32` (mismos `flags`)
+- `gpu_submit(ptr: i32, len: i32) -> i32` (incluye `Clear`, `SetPipeline`, `SetVertexBuffer`, `SetUniformBuffer`, `SetIndexBuffer`, `Draw`, `DrawIndexed` y `SetScissorRect` con opcode `8`; `GPU04`)
 - `gpu_destroy(handle: i32) -> i32`
 
 ### Audio, recursos verificados, red y media
 - **Audio:** `audio_open(rate, ch, fmt, ring_bytes) -> i32`, `audio_write_pcm(id, ptr, len) -> i32`, `audio_clock_ms(id) -> i64`, `audio_close(id) -> i32`
 - **Recursos (`.wasman`):** `resource_info(index, out_ptr) -> i32`, `resource_read_start(res_id, offset, len) -> i64`, `resource_read_poll(req_id, out_ptr, out_cap) -> i32`, `resource_read_cancel(req_id) -> i32`
 - **Fetch/WS:** `fetch_start`, `fetch_poll`, `fetch_cancel`, `ws_open`, `ws_send`, `ws_recv`, `ws_close`
-- **Media:** `media_open(source_handle) -> i64`, `media_info`, `media_set_paused`, `media_seek`, `media_poll_frame`, `media_release_frame`, `media_close`
+- **Media:** `media_open(source_handle) -> i64`, `media_info`, `media_set_paused`, `media_set_volume(handle, vol_permille) -> i32`, `media_video_planes(handle, out_ptr, out_cap) -> i32`, `media_seek`, `media_poll_frame`, `media_release_frame`, `media_close`
 
 ---
 

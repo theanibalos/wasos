@@ -8,13 +8,18 @@ use crate::protocol::{
     TAG_HELLO_OK, TAG_NEXT_AUDIO_FRAME, TAG_NEXT_VIDEO_FRAME, TAG_OPEN_AUDIO, TAG_OPEN_MP4,
     TAG_OPEN_VIDEO, TAG_RANGE_OK, TAG_RANGE_REQ, TAG_RELEASE_AUDIO_FRAME, TAG_RELEASE_OK,
     TAG_RELEASE_VIDEO_FRAME, TAG_SOURCE_READ_REQ, TAG_SOURCE_READ_RES, TAG_TRACKS_OK,
-    TAG_VIDEO_EOF, TAG_VIDEO_FRAME_OK, TAG_VIDEO_OPEN_OK, VideoFramePoll, VideoStreamInfo,
-    decode_audio_frame_ok, decode_audio_open_ok, decode_hello_ok, decode_helper_err,
-    decode_range_ok, decode_source_read_req, decode_tracks_ok, decode_video_frame_ok,
-    decode_video_open_ok, encode_hello, encode_open_audio, encode_open_mp4, encode_open_video,
-    encode_range_req, encode_release_audio, encode_release_video, encode_source_read_res,
+    TAG_VIDEO_EOF, TAG_VIDEO_FRAME_OK, TAG_VIDEO_FRAME_SHM_OK, TAG_VIDEO_OPEN_OK, VideoFramePoll,
+    VideoStreamInfo, decode_audio_frame_ok, decode_audio_open_ok, decode_hello_ok,
+    decode_helper_err, decode_range_ok, decode_source_read_req, decode_tracks_ok,
+    decode_video_frame_ok, decode_video_frame_shm_ok, decode_video_open_ok, encode_hello,
+    encode_open_audio, encode_open_mp4, encode_open_video, encode_range_req, encode_release_audio,
+    encode_release_video, encode_source_read_res,
 };
 use std::io::{self, Read, Write};
+#[cfg(target_os = "linux")]
+use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(target_os = "linux")]
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -22,6 +27,83 @@ use wasos_protocol::{
     AudioFormat, MediaDecoderId, MediaError, MediaFrameLeaseId, MediaGeneration, MediaLimits,
     MediaTrackLimits, SessionId,
 };
+
+#[cfg(target_os = "linux")]
+const MEDIA_SHM_FD: libc::c_int = 3;
+
+#[cfg(target_os = "linux")]
+struct ShmRegion {
+    fd: OwnedFd,
+    ptr: *mut libc::c_void,
+    len: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl ShmRegion {
+    fn create(len: usize) -> io::Result<Self> {
+        if len == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "len == 0"));
+        }
+        // SAFETY: `memfd_create` recibe un literal C válido terminado en NUL.
+        let raw_fd = unsafe {
+            libc::memfd_create(
+                c"wasos-media-shm".as_ptr(),
+                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+            )
+        };
+        if raw_fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `raw_fd` es un descriptor propio recién creado.
+        let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+        let rc = unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let seals = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+        let seal_rc = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, seals) };
+        if seal_rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                fd.as_raw_fd(),
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { fd, ptr, len })
+    }
+
+    fn raw_fd(&self) -> libc::c_int {
+        self.fd.as_raw_fd()
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        // SAFETY: `ptr` es un mapeo válido `PROT_READ` de `len` bytes sellado contra shrink/grow.
+        unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ShmRegion {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() && self.len > 0 {
+            // SAFETY: `ptr` y `len` provienen de `mmap` en `ShmRegion::create`.
+            unsafe {
+                let _ = libc::munmap(self.ptr, self.len);
+            }
+            self.ptr = std::ptr::null_mut();
+            self.len = 0;
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TransportErrorKind {
@@ -63,24 +145,67 @@ pub(crate) struct HelperProcess {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
+    #[cfg(target_os = "linux")]
+    shm: Option<ShmRegion>,
     next_correlation: u64,
     max_payload_bytes: usize,
     io_timeout: Duration,
 }
 
 impl HelperProcess {
+    fn shm_capacity(&self) -> usize {
+        #[cfg(target_os = "linux")]
+        {
+            self.shm.as_ref().map_or(0, |s| s.len)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            0
+        }
+    }
+
     pub(crate) fn spawn_and_handshake(
         helper_path: &Path,
         io_timeout: Duration,
         max_payload_bytes: usize,
+        max_frame_bytes: usize,
     ) -> Result<Self, TransportError> {
-        let mut child = Command::new(helper_path)
-            .env_clear()
+        #[cfg(target_os = "linux")]
+        let shm = ShmRegion::create(max_frame_bytes).ok();
+        #[cfg(not(target_os = "linux"))]
+        let _ = max_frame_bytes;
+
+        let mut cmd = Command::new(helper_path);
+        cmd.env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| TransportError::crashed())?;
+            .stderr(Stdio::null());
+
+        #[cfg(target_os = "linux")]
+        if let Some(region) = shm.as_ref() {
+            let src_fd = region.raw_fd();
+            // SAFETY: solo ejecuta `dup2` y `fcntl` (async-signal-safe) antes de `exec`.
+            unsafe {
+                cmd.pre_exec(move || {
+                    if src_fd != MEDIA_SHM_FD {
+                        if libc::dup2(src_fd, MEDIA_SHM_FD) < 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                    } else {
+                        let flags = libc::fcntl(MEDIA_SHM_FD, libc::F_GETFD);
+                        if flags < 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        if libc::fcntl(MEDIA_SHM_FD, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                    }
+                    Ok(())
+                });
+            }
+        }
+
+        let mut child = cmd.spawn().map_err(|_| TransportError::crashed())?;
 
         let stdin = child.stdin.take().ok_or_else(|| {
             let _ = child.kill();
@@ -105,6 +230,8 @@ impl HelperProcess {
             child: Some(child),
             stdin: Some(stdin),
             stdout: Some(stdout),
+            #[cfg(target_os = "linux")]
+            shm,
             next_correlation: 1,
             max_payload_bytes,
             io_timeout,
@@ -267,8 +394,13 @@ impl HelperProcess {
                     )?;
                 }
                 TAG_VIDEO_OPEN_OK => {
-                    return decode_video_open_ok(&payload, limits, self.max_payload_bytes)
-                        .map_err(TransportError::protocol);
+                    return decode_video_open_ok(
+                        &payload,
+                        limits,
+                        self.max_payload_bytes,
+                        self.shm_capacity(),
+                    )
+                    .map_err(TransportError::protocol);
                 }
                 TAG_ERR => {
                     return Err(TransportError::protocol(decode_helper_err(&payload)));
@@ -321,6 +453,28 @@ impl HelperProcess {
                         decode_video_frame_ok(payload, session, decoder, expected, limits)
                             .map_err(TransportError::protocol)?;
                     return Ok(VideoFramePoll::Frame(frame));
+                }
+                TAG_VIDEO_FRAME_SHM_OK => {
+                    #[cfg(target_os = "linux")]
+                    {
+                        let Some(shm) = self.shm.as_ref() else {
+                            return Err(TransportError::protocol(MediaError::Unavailable));
+                        };
+                        let frame: DecodedVideoFrame = decode_video_frame_shm_ok(
+                            &payload,
+                            shm.as_slice(),
+                            session,
+                            decoder,
+                            expected,
+                            limits,
+                        )
+                        .map_err(TransportError::protocol)?;
+                        return Ok(VideoFramePoll::Frame(frame));
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        return Err(TransportError::protocol(MediaError::Unsupported));
+                    }
                 }
                 TAG_VIDEO_EOF => {
                     if !payload.is_empty() {
@@ -546,7 +700,11 @@ impl HelperProcess {
         if let Some(mut child) = self.child.take() {
             while Instant::now() < deadline {
                 match child.try_wait() {
-                    Ok(Some(_)) => return,
+                    Ok(Some(_)) => {
+                        #[cfg(target_os = "linux")]
+                        let _ = self.shm.take();
+                        return;
+                    }
                     Ok(None) => std::thread::sleep(Duration::from_millis(2)),
                     Err(_) => break,
                 }
@@ -554,6 +712,8 @@ impl HelperProcess {
             let _ = child.kill();
             let _ = child.wait();
         }
+        #[cfg(target_os = "linux")]
+        let _ = self.shm.take();
     }
 
     fn kill_and_reap(&mut self) {
@@ -563,6 +723,8 @@ impl HelperProcess {
             let _ = child.kill();
             let _ = child.wait();
         }
+        #[cfg(target_os = "linux")]
+        let _ = self.shm.take();
     }
 
     fn next_corr(&mut self) -> u64 {

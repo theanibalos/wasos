@@ -1,7 +1,7 @@
 //! Contrato multimedia de WasOS (IS03 + MED01).
 //!
-//! Separa las primitivas de demultiplexado y decodificación de pistas (vídeo H.264/VP9/AV1,
-//! audio AAC/Opus), las referencias opacas con generación a planos YUV/RGBA y bloques PCM,
+//! Separa las primitivas de demultiplexado y decodificación de pistas (vídeo H.264/HEVC/VP9/AV1,
+//! audio AAC/Opus/MP3), las referencias opacas con generación a planos YUV/RGBA y bloques PCM,
 //! y el formato binario de ancho fijo previsto para el control del guest en `MED05`.
 //!
 //! No cruzan punteros nativos ni rutas de archivo. Todas las longitudes y desplazamientos
@@ -15,6 +15,11 @@
 //!   (`MEDIA_ABI_INFO_BYTES` = 48 bytes little-endian) y devuelve `MEDIA_ABI_OK` o error.
 //! - `media_set_paused(handle: i64, paused: i32) -> i32`: `0` reproduce, `1` pausa.
 //! - `media_set_volume(handle: i64, volume_pct: i32) -> i32`: volumen de `0` a `100`.
+//! - `media_video_planes(handle: i64, out_ptr: i32, out_cap: i32) -> i32`: escribe
+//!   `MediaAbiVideoPlanes` (`MEDIA_ABI_VIDEO_PLANES_BYTES` = 20 bytes LE: handles GPU
+//!   opacos de solo lectura `y`, `u`, `v` y dimensiones `width`, `height`). Al invocarla,
+//!   el guest asume el renderizado GPU del vídeo con `gpu_submit` y el host retira la
+//!   vista previa automática. Devuelve `MEDIA_ABI_OK`, `MEDIA_ABI_PENDING` o error.
 //! - `media_seek(handle: i64, position_ms: i64) -> i32`: avanza la generación e invalida
 //!   frames y muestras pendientes de la posición anterior.
 //! - `media_poll_frame(handle: i64, out_meta_ptr: i32, out_meta_cap: i32) -> i32`: escribe
@@ -45,6 +50,7 @@ pub const MEDIA_MAX_LEASES_TOTAL: usize = 32;
 pub const MEDIA_ABI_VERSION: u32 = 1;
 pub const MEDIA_ABI_INFO_BYTES: usize = 48;
 pub const MEDIA_ABI_FRAME_META_BYTES: usize = 32;
+pub const MEDIA_ABI_VIDEO_PLANES_BYTES: usize = 20;
 pub const MEDIA_DURATION_UNKNOWN: u64 = u64::MAX;
 
 pub const MEDIA_INFO_FLAG_HAS_VIDEO: u32 = 1 << 0;
@@ -150,6 +156,7 @@ pub enum MediaCodec {
     Av1,
     Vp9,
     H264,
+    Hevc,
     Opus,
     Aac,
     Mp3,
@@ -158,7 +165,7 @@ pub enum MediaCodec {
 impl MediaCodec {
     pub const fn kind(self) -> MediaTrackKind {
         match self {
-            Self::Av1 | Self::Vp9 | Self::H264 => MediaTrackKind::Video,
+            Self::Av1 | Self::Vp9 | Self::H264 | Self::Hevc => MediaTrackKind::Video,
             Self::Opus | Self::Aac | Self::Mp3 => MediaTrackKind::Audio,
         }
     }
@@ -1515,6 +1522,48 @@ pub trait MediaControlBridge {
     fn close_session(&mut self, session: SessionId);
 }
 
+/// Descriptores GPU opacos de solo lectura para los planos Y, U, V de un vídeo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MediaAbiVideoPlanes {
+    pub y_handle: u32,
+    pub u_handle: u32,
+    pub v_handle: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl MediaAbiVideoPlanes {
+    pub const fn encode(self) -> [u8; MEDIA_ABI_VIDEO_PLANES_BYTES] {
+        let y = self.y_handle.to_le_bytes();
+        let u = self.u_handle.to_le_bytes();
+        let v = self.v_handle.to_le_bytes();
+        let w = self.width.to_le_bytes();
+        let h = self.height.to_le_bytes();
+        [
+            y[0], y[1], y[2], y[3], u[0], u[1], u[2], u[3], v[0], v[1], v[2], v[3], w[0], w[1],
+            w[2], w[3], h[0], h[1], h[2], h[3],
+        ]
+    }
+
+    pub const fn decode(bytes: &[u8; MEDIA_ABI_VIDEO_PLANES_BYTES]) -> Result<Self, MediaError> {
+        let y_handle = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        let u_handle = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        let v_handle = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+        let width = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+        let height = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        if y_handle == 0 || u_handle == 0 || v_handle == 0 || width == 0 || height == 0 {
+            return Err(MediaError::InvalidConfig);
+        }
+        Ok(Self {
+            y_handle,
+            u_handle,
+            v_handle,
+            width,
+            height,
+        })
+    }
+}
+
 /// Frontera de control `wasos_v0` (`MED05`) sin rutas, URLs ni píxeles.
 pub trait MediaAbiBridge {
     fn open(&mut self, session: SessionId, source_handle: u64) -> Result<u64, MediaError>;
@@ -1526,6 +1575,13 @@ pub trait MediaAbiBridge {
         Err(MediaError::Unsupported)
     }
     fn info(&self, session: SessionId, handle: u64) -> Result<MediaAbiInfo, MediaError>;
+    fn video_planes(
+        &mut self,
+        _session: SessionId,
+        _handle: u64,
+    ) -> Result<Option<MediaAbiVideoPlanes>, MediaError> {
+        Err(MediaError::Unsupported)
+    }
     fn set_paused(
         &mut self,
         session: SessionId,

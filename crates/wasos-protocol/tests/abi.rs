@@ -1,9 +1,10 @@
 use wasos_protocol::{
-    ABI_EVENT_BYTES, ABI_MAX_LOG_BYTES, ABI_MAX_NAV_BYTES, ABI_MODULE, ABI_RESOURCE_INFO_BYTES,
-    AbiError, AbiEvent, AbiEventKind, AbiFrameReport, AbiInstanceId, AbiLimits, AbiNavRequest,
-    AbiResourceInfo, BlockError, ByteRange, ChromeBarState, DisplayEvent, InputError, InputEvent,
-    KeyAction, MAX_WHEEL_DELTA, NavDecision, NavMode, PointerAction, ReadPoll, ReadRequestId,
-    ResourceBridge, ResourceId, SessionId, VerifiedOrigin,
+    ABI_EVENT_BYTES, ABI_MAX_LOG_BYTES, ABI_MAX_MEMORY_BYTES, ABI_MAX_MODULE_BYTES,
+    ABI_MAX_NAV_BYTES, ABI_MODULE, ABI_RESOURCE_INFO_BYTES, AbiError, AbiEvent, AbiEventKind,
+    AbiFrameReport, AbiInstanceId, AbiLimits, AbiNavRequest, AbiResourceInfo, BlockError,
+    ByteRange, ChromeBarState, DisplayEvent, InputError, InputEvent, KeyAction, MAX_WHEEL_DELTA,
+    NavDecision, NavMode, PointerAction, ReadPoll, ReadRequestId, ResourceBridge, ResourceId,
+    SessionId, VerifiedOrigin,
 };
 
 #[test]
@@ -206,7 +207,7 @@ fn malformed_abi() {
     let invalid_limits = [
         AbiLimits::new(0, 65536, 100, 100, 64, 64, 64, 1),
         AbiLimits::new(1, 65535, 100, 100, 64, 64, 64, 1),
-        AbiLimits::new(1, 64 * 1024 * 1024 + 1, 100, 100, 64, 64, 64, 1),
+        AbiLimits::new(1, ABI_MAX_MEMORY_BYTES + 1, 100, 100, 64, 64, 64, 1),
         AbiLimits::new(1, 65536, 0, 100, 64, 64, 64, 1),
         AbiLimits::new(1, 65536, 100, 0, 64, 64, 64, 1),
         AbiLimits::new(1, 65536, 100, 100, 0, 64, 64, 1),
@@ -222,6 +223,22 @@ fn malformed_abi() {
     }
 
     let limits = AbiLimits::new(1, 65536, 100, 100, 64, 64, 64, 1).unwrap();
+    assert_eq!(
+        limits.with_max_module_bytes(0),
+        Err(AbiError::InvalidLimits)
+    );
+    assert_eq!(
+        limits.with_max_module_bytes(ABI_MAX_MODULE_BYTES + 1),
+        Err(AbiError::InvalidLimits)
+    );
+    assert_eq!(
+        limits
+            .with_max_module_bytes(ABI_MAX_MODULE_BYTES)
+            .unwrap()
+            .max_module_bytes,
+        ABI_MAX_MODULE_BYTES
+    );
+    assert!(AbiLimits::heavy_app_profile().validate().is_ok());
     for (w, h) in [(0, 32), (32, 0), (65, 32), (32, 65)] {
         assert_eq!(
             limits.validate_surface_bytes(w, h),

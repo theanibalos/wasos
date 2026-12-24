@@ -60,10 +60,12 @@ impl MediaBridge for StubMediaBridge {
             return Err(MediaError::InvalidPacket);
         }
         let (w, h, fmt) = match codec {
-            MediaCodec::Av1 | MediaCodec::Vp9 | MediaCodec::H264 => {
+            MediaCodec::Av1 | MediaCodec::Vp9 | MediaCodec::H264 | MediaCodec::Hevc => {
                 (64, 64, MediaPixelFormat::Yuv420p)
             }
-            MediaCodec::Opus | MediaCodec::Aac => (0, 0, MediaPixelFormat::PcmF32),
+            MediaCodec::Opus | MediaCodec::Aac | MediaCodec::Mp3 => {
+                (0, 0, MediaPixelFormat::PcmF32)
+            }
         };
         let meta = match fmt {
             MediaPixelFormat::PcmF32 => MediaDecodedMeta::new(w, h, fmt, header.pts_ms, 1024),

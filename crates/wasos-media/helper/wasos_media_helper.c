@@ -18,6 +18,7 @@
 #include <libavformat/avformat.h>
 #include <libavutil/avutil.h>
 #include <libavutil/error.h>
+#include <libavutil/hwcontext.h>
 #include <libavutil/log.h>
 #include <libavutil/mem.h>
 #include <libavutil/opt.h>
@@ -27,8 +28,10 @@
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #endif
 
@@ -60,6 +63,8 @@
 #define TAG_AUDIO_FRAME_OK 22u
 #define TAG_AUDIO_EOF 23u
 #define TAG_RELEASE_AUDIO_FRAME 24u
+#define TAG_VIDEO_FRAME_SHM_OK 25u
+#define MEDIA_SHM_FD 3
 
 #define HELPER_ERR_FORMAT 1u
 #define HELPER_ERR_INVALID 2u
@@ -94,6 +99,7 @@
 #define CODEC_AAC 4u
 #define CODEC_OPUS 5u
 #define CODEC_MP3 6u
+#define CODEC_HEVC 7u
 
 #define KIND_VIDEO 1u
 #define KIND_AUDIO 2u
@@ -240,12 +246,12 @@ static int apply_sandbox(void) {
     rl.rlim_max = 0;
     if (setrlimit(RLIMIT_CORE, &rl) != 0) return -1;
 
-    rl.rlim_cur = 15;
-    rl.rlim_max = 15;
+    rl.rlim_cur = 60;
+    rl.rlim_max = 60;
     if (setrlimit(RLIMIT_CPU, &rl) != 0) return -1;
 
-    rl.rlim_cur = 512ULL * 1024ULL * 1024ULL;
-    rl.rlim_max = 512ULL * 1024ULL * 1024ULL;
+    rl.rlim_cur = 1024ULL * 1024ULL * 1024ULL;
+    rl.rlim_max = 1024ULL * 1024ULL * 1024ULL;
     if (setrlimit(RLIMIT_AS, &rl) != 0) return -1;
 
     rl.rlim_cur = 16;
@@ -419,6 +425,7 @@ static int64_t reader_seek(void *opaque, int64_t offset, int whence) {
 static uint32_t map_codec_id(enum AVCodecID id) {
     switch (id) {
         case AV_CODEC_ID_H264: return CODEC_H264;
+        case AV_CODEC_ID_HEVC: return CODEC_HEVC;
         case AV_CODEC_ID_VP9: return CODEC_VP9;
         case AV_CODEC_ID_AV1: return CODEC_AV1;
         case AV_CODEC_ID_AAC: return CODEC_AAC;
@@ -641,10 +648,16 @@ typedef struct {
     AVIOContext *avio_ctx;
     AVFormatContext *fmt_ctx;
     AVCodecContext *dec_ctx;
+    AVBufferRef *hw_device_ctx;
+    enum AVPixelFormat hw_pix_fmt;
     AVPacket *pkt;
     AVFrame *frame;
+    AVFrame *sw_frame;
     uint8_t *out_buf;
     size_t out_buf_cap;
+    uint8_t *shm_ptr;
+    size_t shm_len;
+    int use_shm;
     int stream_index;
     uint32_t track_id;
     uint32_t width;
@@ -662,10 +675,60 @@ typedef struct {
     int drain_done;
 } VideoSession;
 
+static enum AVPixelFormat select_hw_format(AVCodecContext *ctx, const enum AVPixelFormat *pix_fmts) {
+    const VideoSession *vs = (const VideoSession *)ctx->opaque;
+    for (const enum AVPixelFormat *p = pix_fmts; p && *p != AV_PIX_FMT_NONE; p++) {
+        if (vs && *p == vs->hw_pix_fmt) {
+            return *p;
+        }
+    }
+    return pix_fmts ? pix_fmts[0] : AV_PIX_FMT_NONE;
+}
+
+static void try_init_hwaccel(VideoSession *vs, const AVCodec *codec) {
+    vs->hw_pix_fmt = AV_PIX_FMT_NONE;
+    static const enum AVHWDeviceType preferred[] = {
+        AV_HWDEVICE_TYPE_VAAPI,
+        AV_HWDEVICE_TYPE_CUDA,
+        AV_HWDEVICE_TYPE_VULKAN,
+    };
+    for (size_t d = 0; d < sizeof(preferred) / sizeof(preferred[0]); d++) {
+        for (int i = 0;; i++) {
+            const AVCodecHWConfig *cfg = avcodec_get_hw_config(codec, i);
+            if (!cfg) {
+                break;
+            }
+            if ((cfg->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) == 0) {
+                continue;
+            }
+            if (cfg->device_type != preferred[d]) {
+                continue;
+            }
+            AVBufferRef *hw_ctx = NULL;
+            if (av_hwdevice_ctx_create(&hw_ctx, cfg->device_type, NULL, NULL, 0) == 0 && hw_ctx) {
+                vs->hw_device_ctx = hw_ctx;
+                vs->hw_pix_fmt = cfg->pix_fmt;
+                vs->dec_ctx->hw_device_ctx = av_buffer_ref(hw_ctx);
+                vs->dec_ctx->opaque = vs;
+                vs->dec_ctx->get_format = select_hw_format;
+                return;
+            }
+        }
+    }
+}
+
 static void video_session_close(VideoSession *vs) {
     if (!vs) return;
+#if defined(__linux__)
+    if (vs->shm_ptr && vs->shm_len > 0) {
+        (void)munmap(vs->shm_ptr, vs->shm_len);
+    }
+#endif
     if (vs->out_buf) {
         free(vs->out_buf);
+    }
+    if (vs->sw_frame) {
+        av_frame_free(&vs->sw_frame);
     }
     if (vs->frame) {
         av_frame_free(&vs->frame);
@@ -676,6 +739,9 @@ static void video_session_close(VideoSession *vs) {
     if (vs->dec_ctx) {
         avcodec_free_context(&vs->dec_ctx);
     }
+    if (vs->hw_device_ctx) {
+        av_buffer_unref(&vs->hw_device_ctx);
+    }
     if (vs->fmt_ctx) {
         avformat_close_input(&vs->fmt_ctx);
     }
@@ -684,6 +750,7 @@ static void video_session_close(VideoSession *vs) {
         avio_context_free(&vs->avio_ctx);
     }
     memset(vs, 0, sizeof(*vs));
+    vs->hw_pix_fmt = AV_PIX_FMT_NONE;
 }
 
 static int yuv420p_frame_bytes(uint32_t w, uint32_t h, uint32_t *out_bytes) {
@@ -801,7 +868,9 @@ static int handle_open_video(
         const AVStream *st = vs->fmt_ctx->streams[i];
         if (st->codecpar && st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO
             && (st->codecpar->codec_id == AV_CODEC_ID_H264
-                || st->codecpar->codec_id == AV_CODEC_ID_VP9)) {
+                || st->codecpar->codec_id == AV_CODEC_ID_HEVC
+                || st->codecpar->codec_id == AV_CODEC_ID_VP9
+                || st->codecpar->codec_id == AV_CODEC_ID_AV1)) {
             v_index = (int)i;
             break;
         }
@@ -830,8 +899,26 @@ static int handle_open_video(
         video_session_close(vs);
         return send_err(corr, HELPER_ERR_DIMENSIONS);
     }
-    if (fbytes > max_frame_bytes
-        || (uint64_t)VIDEO_FRAME_HEADER_BYTES + (uint64_t)fbytes > (uint64_t)max_payload) {
+    if (fbytes > max_frame_bytes) {
+        video_session_close(vs);
+        return send_err(corr, HELPER_ERR_QUOTA);
+    }
+
+    int use_shm = 0;
+#if defined(__linux__)
+    struct stat shm_st;
+    if (fstat(MEDIA_SHM_FD, &shm_st) == 0 && shm_st.st_size >= (off_t)fbytes) {
+        void *mapped = mmap(NULL, (size_t)fbytes, PROT_READ | PROT_WRITE, MAP_SHARED, MEDIA_SHM_FD, 0);
+        if (mapped != MAP_FAILED) {
+            vs->shm_ptr = (uint8_t *)mapped;
+            vs->shm_len = (size_t)fbytes;
+            use_shm = 1;
+        }
+    }
+#endif
+    vs->use_shm = use_shm;
+    if (!vs->use_shm
+        && (uint64_t)VIDEO_FRAME_HEADER_BYTES + (uint64_t)fbytes > (uint64_t)max_payload) {
         video_session_close(vs);
         return send_err(corr, HELPER_ERR_QUOTA);
     }
@@ -853,6 +940,7 @@ static int handle_open_video(
     /* Decodificación de un solo hilo para respetar seccomp-bpf (sin clone). */
     vs->dec_ctx->thread_count = 1;
     vs->dec_ctx->thread_type = 0;
+    try_init_hwaccel(vs, codec);
 
     if (avcodec_open2(vs->dec_ctx, codec, NULL) < 0) {
         video_session_close(vs);
@@ -861,9 +949,12 @@ static int handle_open_video(
 
     vs->pkt = av_packet_alloc();
     vs->frame = av_frame_alloc();
-    vs->out_buf_cap = (size_t)VIDEO_FRAME_HEADER_BYTES + (size_t)fbytes;
+    vs->sw_frame = av_frame_alloc();
+    vs->out_buf_cap = vs->use_shm
+        ? (size_t)VIDEO_FRAME_HEADER_BYTES
+        : ((size_t)VIDEO_FRAME_HEADER_BYTES + (size_t)fbytes);
     vs->out_buf = (uint8_t *)malloc(vs->out_buf_cap);
-    if (!vs->pkt || !vs->frame || !vs->out_buf) {
+    if (!vs->pkt || !vs->frame || !vs->sw_frame || !vs->out_buf) {
         video_session_close(vs);
         return send_err(corr, HELPER_ERR_QUOTA);
     }
@@ -908,9 +999,24 @@ static int handle_next_video_frame(VideoSession *vs, uint64_t corr, uint32_t ple
     for (;;) {
         int rc = avcodec_receive_frame(vs->dec_ctx, vs->frame);
         if (rc == 0) {
-            AVFrame *f = vs->frame;
-            if (f->format != AV_PIX_FMT_YUV420P) {
-                av_frame_unref(f);
+            AVFrame *raw = vs->frame;
+            AVFrame *f = raw;
+            if (vs->hw_pix_fmt != AV_PIX_FMT_NONE && raw->format == vs->hw_pix_fmt) {
+                av_frame_unref(vs->sw_frame);
+                if (av_hwframe_transfer_data(vs->sw_frame, raw, 0) < 0) {
+                    av_frame_unref(raw);
+                    return send_err(corr, HELPER_ERR_IO);
+                }
+                vs->sw_frame->pts = raw->pts;
+                vs->sw_frame->best_effort_timestamp = raw->best_effort_timestamp;
+                vs->sw_frame->duration = raw->duration;
+                f = vs->sw_frame;
+            }
+            if (f->format != AV_PIX_FMT_YUV420P
+                && f->format != AV_PIX_FMT_YUVJ420P
+                && f->format != AV_PIX_FMT_NV12) {
+                av_frame_unref(raw);
+                if (f == vs->sw_frame) av_frame_unref(vs->sw_frame);
                 return send_err(corr, HELPER_ERR_UNSUPPORTED);
             }
             if (f->width <= 0 || f->height <= 0
@@ -918,36 +1024,61 @@ static int handle_next_video_frame(VideoSession *vs, uint64_t corr, uint32_t ple
                 || (uint32_t)f->height != vs->height
                 || (uint32_t)f->width > vs->max_width
                 || (uint32_t)f->height > vs->max_height) {
-                av_frame_unref(f);
+                av_frame_unref(raw);
+                if (f == vs->sw_frame) av_frame_unref(vs->sw_frame);
                 return send_err(corr, HELPER_ERR_DIMENSIONS);
             }
             uint32_t w = vs->width;
             uint32_t h = vs->height;
             uint32_t cw = w / 2u;
             uint32_t ch = h / 2u;
-            if (!f->data[0] || !f->data[1] || !f->data[2]
-                || f->linesize[0] < (int)w
-                || f->linesize[1] < (int)cw
-                || f->linesize[2] < (int)cw) {
-                av_frame_unref(f);
-                return send_err(corr, HELPER_ERR_INVALID);
-            }
-
             uint32_t y_off = 0u;
             uint32_t y_span = w * h;
             uint32_t u_off = y_span;
             uint32_t u_span = cw * ch;
             uint32_t v_off = u_off + u_span;
-            uint8_t *dst = vs->out_buf + VIDEO_FRAME_HEADER_BYTES;
+            uint8_t *dst = vs->use_shm
+                ? vs->shm_ptr
+                : (vs->out_buf + VIDEO_FRAME_HEADER_BYTES);
 
-            for (uint32_t r = 0; r < h; r++) {
-                memcpy(dst + y_off + (size_t)r * w, f->data[0] + (size_t)r * (size_t)f->linesize[0], w);
-            }
-            for (uint32_t r = 0; r < ch; r++) {
-                memcpy(dst + u_off + (size_t)r * cw, f->data[1] + (size_t)r * (size_t)f->linesize[1], cw);
-            }
-            for (uint32_t r = 0; r < ch; r++) {
-                memcpy(dst + v_off + (size_t)r * cw, f->data[2] + (size_t)r * (size_t)f->linesize[2], cw);
+            if (f->format == AV_PIX_FMT_NV12) {
+                if (!f->data[0] || !f->data[1]
+                    || f->linesize[0] < (int)w
+                    || f->linesize[1] < (int)w) {
+                    av_frame_unref(raw);
+                    if (f == vs->sw_frame) av_frame_unref(vs->sw_frame);
+                    return send_err(corr, HELPER_ERR_INVALID);
+                }
+                for (uint32_t r = 0; r < h; r++) {
+                    memcpy(dst + y_off + (size_t)r * w, f->data[0] + (size_t)r * (size_t)f->linesize[0], w);
+                }
+                for (uint32_t r = 0; r < ch; r++) {
+                    const uint8_t *uv_row = f->data[1] + (size_t)r * (size_t)f->linesize[1];
+                    uint8_t *u_row = dst + u_off + (size_t)r * cw;
+                    uint8_t *v_row = dst + v_off + (size_t)r * cw;
+                    for (uint32_t c = 0; c < cw; c++) {
+                        u_row[c] = uv_row[c * 2u];
+                        v_row[c] = uv_row[c * 2u + 1u];
+                    }
+                }
+            } else {
+                if (!f->data[0] || !f->data[1] || !f->data[2]
+                    || f->linesize[0] < (int)w
+                    || f->linesize[1] < (int)cw
+                    || f->linesize[2] < (int)cw) {
+                    av_frame_unref(raw);
+                    if (f == vs->sw_frame) av_frame_unref(vs->sw_frame);
+                    return send_err(corr, HELPER_ERR_INVALID);
+                }
+                for (uint32_t r = 0; r < h; r++) {
+                    memcpy(dst + y_off + (size_t)r * w, f->data[0] + (size_t)r * (size_t)f->linesize[0], w);
+                }
+                for (uint32_t r = 0; r < ch; r++) {
+                    memcpy(dst + u_off + (size_t)r * cw, f->data[1] + (size_t)r * (size_t)f->linesize[1], cw);
+                }
+                for (uint32_t r = 0; r < ch; r++) {
+                    memcpy(dst + v_off + (size_t)r * cw, f->data[2] + (size_t)r * (size_t)f->linesize[2], cw);
+                }
             }
 
             int64_t pts = f->best_effort_timestamp;
@@ -959,7 +1090,10 @@ static int handle_next_video_frame(VideoSession *vs, uint64_t corr, uint32_t ple
             }
             uint64_t pts_ms = ticks_to_ms(pts, vs->tb_num, vs->tb_den);
             uint64_t dur_ticks = (f->duration > 0) ? (uint64_t)f->duration : 0u;
-            av_frame_unref(f);
+            if (f == vs->sw_frame) {
+                av_frame_unref(vs->sw_frame);
+            }
+            av_frame_unref(raw);
 
             uint64_t lease_id = vs->next_lease_id++;
             if (vs->next_lease_id == 0u) vs->next_lease_id = 1u;
@@ -993,6 +1127,9 @@ static int handle_next_video_frame(VideoSession *vs, uint64_t corr, uint32_t ple
             put_u32_le(hdr + 104, cw);
             put_u32_le(hdr + 108, ch);
 
+            if (vs->use_shm) {
+                return send_frame(TAG_VIDEO_FRAME_SHM_OK, corr, vs->out_buf, VIDEO_FRAME_HEADER_BYTES);
+            }
             return send_frame(TAG_VIDEO_FRAME_OK, corr, vs->out_buf, (uint32_t)vs->out_buf_cap);
         }
         if (rc == AVERROR_EOF) {

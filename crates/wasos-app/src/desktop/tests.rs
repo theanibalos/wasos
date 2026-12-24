@@ -1,0 +1,133 @@
+use super::*;
+
+use wasos_protocol::Rect;
+
+#[test]
+fn desktop_idle_wakeup() {
+    let host = boot().unwrap();
+    let origin = VerifiedOrigin::local("index.wasm").unwrap();
+    let tab = host.open_tab(origin.clone()).unwrap();
+    let session = host.tab_session(tab).unwrap();
+    let surface = host
+        .create_tab_surface(tab, Rect::new(0, 56, 800, 540).unwrap())
+        .unwrap();
+    let loaded = host
+        .load_local_wasm(
+            session,
+            origin,
+            include_bytes!("../../../../www/index.wasm"),
+            800,
+            540,
+            None,
+        )
+        .unwrap();
+    let mut instance = Some(loaded.instance);
+    let mut step = |now, events: &[AbiEvent]| {
+        host.step_tab_frame_isolated(session, &mut instance, surface, 16, now, events)
+            .unwrap()
+            .unwrap()
+    };
+    let first = step(0, &[]);
+    assert!(first.presented.is_some());
+    assert!(can_wait_for_input(&host, first.on_demand, false));
+    assert!(!can_wait_for_input(&host, first.on_demand, true));
+    assert!(!can_wait_for_input(&host, false, false));
+    assert!(step(16, &[]).presented.is_none());
+    let next = step(
+        1000,
+        &[AbiEvent {
+            kind: AbiEventKind::Resize,
+            a: 640,
+            b: 480,
+            c: 1000,
+        }],
+    );
+    assert_eq!(next.events_consumed, 1);
+    assert_eq!(next.presented.map(|(w, h, _)| (w, h)), Some((640, 480)));
+    assert!(next.on_demand);
+    host.close_tab(tab).unwrap();
+}
+
+fn trap_module() -> &'static [u8] {
+    // Módulo mínimo: memory(1), wasos_init(i32,i32), wasos_frame(i32) -> unreachable
+    &[
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60, 0x02, 0x7f, 0x7f,
+        0x00, 0x60, 0x01, 0x7f, 0x00, 0x03, 0x03, 0x02, 0x00, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01,
+        0x07, 0x25, 0x03, 0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00, 0x0a, b'w', b'a',
+        b's', b'o', b's', b'_', b'i', b'n', b'i', b't', 0x00, 0x00, 0x0b, b'w', b'a', b's', b'o',
+        b's', b'_', b'f', b'r', b'a', b'm', b'e', 0x00, 0x01, 0x0a, 0x08, 0x02, 0x02, 0x00, 0x0b,
+        0x03, 0x00, 0x00, 0x0b,
+    ]
+}
+
+#[test]
+fn desktop_step_marks_error_and_clears_confirm() {
+    let host = boot().unwrap();
+    let origin = VerifiedOrigin::local("trap.wasm").unwrap();
+    let tab_id = host.open_tab(origin.clone()).unwrap();
+    let session = host.tab_session(tab_id).unwrap();
+    let surface = host
+        .create_tab_surface(tab_id, Rect::new(0, 56, 160, 100).unwrap())
+        .unwrap();
+    let loaded = host
+        .load_local_wasm(session, origin.clone(), trap_module(), 160, 100, None)
+        .unwrap();
+    let mut tab = DesktopTab {
+        tab: tab_id,
+        session,
+        surface,
+        instance: Some(loaded.instance),
+        origin,
+        label: "Local".to_owned(),
+        url: "trap.wasm".to_owned(),
+        badge: "LOCAL".to_owned(),
+        alert: None,
+        pending_resize: Some((320, 200)),
+    };
+    let mut pending_confirm = Some("https://externo.wasos.local/".to_owned());
+
+    match step_active_tab_frame(&host, &mut tab, 16, 100, &mut pending_confirm) {
+        TabFrameOutcome::TabFailed { cleared_confirm } => assert!(cleared_confirm),
+        _ => panic!("esperaba TabFailed"),
+    }
+    assert!(tab.instance.is_none());
+    assert!(tab.pending_resize.is_none());
+    assert_eq!(tab.badge, "ERROR");
+    assert!(
+        tab.alert
+            .as_deref()
+            .is_some_and(|m| m.contains("ERROR EN FRAME"))
+    );
+    assert!(pending_confirm.is_none());
+    assert_eq!(host.abi_session_instances(session), Ok(0));
+
+    // Un error global de proveedor (ABI ausente) mantiene su propio diagnóstico.
+    let loaded2 = host
+        .load_local_wasm(
+            session,
+            tab.origin.clone(),
+            &[
+                0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60, 0x02, 0x7f,
+                0x7f, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x03, 0x03, 0x02, 0x00, 0x01, 0x05, 0x03, 0x01,
+                0x00, 0x01, 0x07, 0x25, 0x03, 0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00,
+                0x0a, b'w', b'a', b's', b'o', b's', b'_', b'i', b'n', b'i', b't', 0x00, 0x00, 0x0b,
+                b'w', b'a', b's', b'o', b's', b'_', b'f', b'r', b'a', b'm', b'e', 0x00, 0x01, 0x0a,
+                0x07, 0x02, 0x02, 0x00, 0x0b, 0x02, 0x00, 0x0b,
+            ],
+            160,
+            100,
+            None,
+        )
+        .unwrap();
+    tab.instance = Some(loaded2.instance);
+    tab.badge = "LOCAL".to_owned();
+    tab.alert = None;
+    assert!(host.remove_abi());
+    match step_active_tab_frame(&host, &mut tab, 16, 116, &mut pending_confirm) {
+        TabFrameOutcome::GlobalUnavailable(AbiError::Unavailable) => {}
+        _ => panic!("esperaba GlobalUnavailable"),
+    }
+    assert!(tab.instance.is_some());
+    assert_eq!(tab.badge, "LOCAL");
+    assert!(tab.alert.is_none());
+}

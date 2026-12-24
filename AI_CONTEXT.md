@@ -43,19 +43,19 @@
 
 ## Contratos por dominio (`crates/wasos-protocol/src/`)
 
-- `abi.rs` (400 líneas): `AbiInstanceId`, `AbiEventKind`, `AbiEvent`, `AbiError`, `AbiNavRequest`, `NavDecision`, `AbiLimits`, `AbiFrameReport` (+2)
+- `abi.rs` (440 líneas): `AbiInstanceId`, `AbiEventKind`, `AbiEvent`, `AbiError`, `AbiNavRequest`, `NavDecision`, `AbiLimits`, `AbiFrameReport` (+2)
 - `audio.rs` (283 líneas): `AudioStreamId`, `AudioSampleFormat`, `AudioFormat`, `AudioLimits`, `AudioError`, `AudioStats`, `AudioBridge`
 - `blocks.rs` (407 líneas): `BlockError`, `Blake3Hash`, `ResourceId`, `ReadRequestId`, `ReadPoll`, `AsyncBlockLimits`, `BlockDiskCacheLimits`, `BlockDiskCacheStats` (+10)
 - `cache.rs` (144 líneas): `ContentHash`, `StagingId`, `CacheError`, `CacheLimits`
 - `data.rs` (106 líneas): `BufferHandle`, `LeaseId`, `BufferRights`, `BufferError`, `BufferRange`, `DataPlaneLimits`
 - `display.rs` (174 líneas): `DisplayError`, `DisplayConfig`, `DisplayEvent`, `ChromeTabBarItem`, `ChromeBarState`, `LoadSource`, `LoadError`, `LoadedWasmApp`
 - `fs.rs` (196 líneas): `FileHandle`, `FilePickRequestId`, `FilePickRequest`, `FilePickPoll`, `FileRights`, `FsBridge`, `FileError`, `FileLimits`
-- `gpu.rs` (558 líneas): `GpuHandle`, `GpuTextureFormat`, `GpuTextureDesc`, `GpuTextureCommand`, `GpuBufferUsage`, `GpuVertexLayout`, `GpuPipelineDesc`, `GpuLimits` (+4)
+- `gpu.rs` (617 líneas): `GpuHandle`, `GpuTextureFormat`, `GpuTextureDesc`, `GpuTextureCommand`, `GpuBufferUsage`, `GpuVertexLayout`, `GpuPipelineDesc`, `GpuLimits` (+4)
 - `https.rs` (52 líneas): `HttpsError`, `HttpsLimits`, `DownloadResult`
 - `input.rs` (294 líneas): `GamepadEvent`, `ImeEvent`, `KeyAction`, `PointerAction`, `InputEvent`, `FocusTarget`, `InputError`, `InputLimits` (+2)
 - `kernel.rs` (86 líneas): `FrameError`, `Frame`, `SessionId`, `Scope`, `Token`, `SendError`, `RequestId`, `Provider` (+1)
 - `manifest.rs` (171 líneas): `ManifestError`, `ManifestResource`, `ResourceManifest`
-- `media.rs` (1562 líneas): `MediaDecoderId`, `MediaTrackId`, `MediaFrameLeaseId`, `MediaGeneration`, `MediaContainerFormat`, `MediaTrackKind`, `MediaCodec`, `MediaPixelFormat` (+27)
+- `media.rs` (1618 líneas): `MediaDecoderId`, `MediaTrackId`, `MediaFrameLeaseId`, `MediaGeneration`, `MediaContainerFormat`, `MediaTrackKind`, `MediaCodec`, `MediaPixelFormat` (+28)
 - `nav.rs` (149 líneas): `NavMode`, `NavGeneration`, `NavError`, `AppRoute`, `HistoryEntry`, `NavLimits`
 - `net.rs` (828 líneas): `NetError`, `NetUrl`, `NetMethod`, `RequestKind`, `NetRequest`, `NetResponse`, `NetLimits`, `DnsResolver` (+14)
 - `shell.rs` (255 líneas): `TabId`, `ShellError`, `BackgroundTabPolicy`, `BackgroundTabScheduler`, `Rect`, `VerifiedOrigin`
@@ -67,12 +67,12 @@
 ## Ensamblaje y fachada `Host` (`crates/wasos-app/src/`)
 
 - `crates/wasos-app/src/lib.rs` (22 líneas): fachada pública y re-exportaciones.
-- `crates/wasos-app/src/wiring/`: `abi.rs` (227), `audio.rs` (135), `blocks.rs` (291), `cache.rs` (128), `data.rs` (123), `display.rs` (25), `fs.rs` (121), `gpu.rs` (293), `https.rs` (83), `input.rs` (143), `media.rs` (239), `mod.rs` (216), `nav.rs` (97), `net.rs` (219), `shell.rs` (79), `storage.rs` (95), `surface.rs` (133), `worker.rs` (39)
-- `crates/wasos-app/src/desktop.rs` (1445 líneas)
+- `crates/wasos-app/src/wiring/`: `abi.rs` (235), `audio.rs` (135), `blocks.rs` (291), `cache.rs` (128), `data.rs` (123), `display.rs` (25), `fs.rs` (121), `gpu.rs` (295), `https.rs` (83), `input.rs` (143), `media.rs` (239), `mod.rs` (216), `nav.rs` (97), `net.rs` (219), `shell.rs` (79), `storage.rs` (95), `surface.rs` (133), `worker.rs` (39)
+- `crates/wasos-app/src/desktop/` (1468 líneas)
 - `crates/wasos-app/src/serve.rs` (33 líneas)
 - `crates/wasos-app/src/main.rs` (105 líneas)
 - `crates/wasos-app/src/host/`:
-  - `abi.rs` (654 líneas): trait `AbiBackend`; pub fn `abi_stats`, `abi_session_instances`, `abi_child_pid`, `spawn_abi_app`, `step_abi_app`, `destroy_abi_app` (+4)
+  - `abi.rs` (661 líneas): trait `AbiBackend`; pub fn `abi_limits`, `abi_stats`, `abi_session_instances`, `abi_child_pid`, `spawn_abi_app`, `step_abi_app` (+5)
   - `audio.rs` (127 líneas): trait `AudioBackend`; pub fn `has_audio_backend`, `audio_stats`, `audio_drain_stream`, `audio_drain_all`, `set_audio_session_muted`, `toggle_audio_session_muted` (+6)
   - `blocks.rs` (559 líneas): trait `BlocksBackend`; pub fn `blocks_stats`, `blocks_session_bytes`, `read_block`, `set_blocks_async_limits`, `set_blocks_compression_limits`, `blocks_compression_limits` (+25)
   - `browser.rs` (405 líneas): pub fn `navigate_and_load_wasm`, `load_wasm_without_nav`, `load_local_wasm`, `manifest_url_for_app`, `auto_mount_manifest`, `mount_manifest_bytes` (+1)
@@ -83,7 +83,7 @@
   - `gpu.rs` (170 líneas): trait `GpuBackend`; pub fn `has_gpu_backend`, `gpu_stats`, `attach_gpu_window`, `detach_gpu_window`, `render_gpu_offscreen`, `present_gpu_3d` (+2)
   - `https.rs` (113 líneas): trait `HttpsBackend`; pub fn `https_stats`, `add_https_trusted_ca`, `add_https_system_roots`, `https_download`, `remove_https`
   - `input.rs` (244 líneas): trait `InputBackend`; pub fn `input_stats`, `input_queued_for`, `focus_session`, `clear_input_focus`, `enter_host_dialog`, `leave_host_dialog` (+16)
-  - `media.rs` (2535 líneas): trait `MediaBackend`; pub fn `has_media_backend`, `media_stats`, `configure_media_helper`, `media_open_helper_session`, `media_exchange_range`, `media_probe_mp4_tracks` (+26)
+  - `media/` (2666 líneas): trait `MediaBackend`; pub fn `media_open_mp4_fixture`, `has_media_backend`, `media_stats`, `configure_media_helper`, `media_open_helper_session`, `media_exchange_range` (+26)
   - `mod.rs` (367 líneas): pub fn `provider_ids`, `active_sessions`, `open_session`, `shutdown`, `id`, `take_result`
   - `nav.rs` (223 líneas): trait `NavBackend`; pub fn `bind_manifest`, `nav_stats`, `host_navigate`, `app_route`, `nav_reload`, `nav_back` (+5)
   - `net.rs` (473 líneas): trait `NetBackend`; pub fn `net_stats`, `net_grant_count`, `allow_net_destination`, `revoke_net_destination`, `net_fetch`, `fetch_stats` (+15)
@@ -92,7 +92,7 @@
   - `surface.rs` (218 líneas): trait `SurfaceBackend`; pub fn `surface_stats`, `create_surface`, `create_tab_surface`, `surface_initialized`, `surface_frame_seq`, `present_surface` (+7)
   - `worker.rs` (66 líneas): pub fn `open`, `remove_worker`, `execute`, `run`
 
-## Contrato guest `wasos_v0` (`crates/wasos-worker/src/abi.rs`)
+## Contrato guest `wasos_v0` (`crates/wasos-worker/src/abi/`)
 
 - Exports requeridos: `memory` `memory`, `wasos_init` `(i32, i32) -> ()`, `wasos_frame` `(i32) -> ()`
 - Imports permitidos:
@@ -137,6 +137,7 @@
   - `media_info` `(i64, i32, i32) -> i32`
   - `media_set_paused` `(i64, i32) -> i32`
   - `media_set_volume` `(i64, i32) -> i32`
+  - `media_video_planes` `(i64, i32, i32) -> i32`
   - `media_seek` `(i64, i64) -> i32`
   - `media_poll_frame` `(i64, i32, i32) -> i32`
   - `media_release_frame` `(i64, i64, i64) -> i32`

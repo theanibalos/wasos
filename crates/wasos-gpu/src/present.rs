@@ -633,6 +633,8 @@ impl WindowPresenter {
                 &mut encoder,
                 &scene.color_view,
                 &scene.depth_view,
+                scene.width,
+                scene.height,
                 cmds,
             );
         }

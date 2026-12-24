@@ -608,16 +608,7 @@ impl ProcessAbiManager {
         args: impl IntoIterator<Item = impl Into<OsString>>,
         limits: AbiLimits,
     ) -> Result<Self, AbiError> {
-        let validated = AbiLimits::new(
-            limits.max_instances,
-            limits.max_memory_bytes,
-            limits.max_fuel_per_init,
-            limits.max_fuel_per_frame,
-            limits.max_surface_width,
-            limits.max_surface_height,
-            limits.max_log_bytes,
-            limits.max_logs_per_frame,
-        )?;
+        let validated = limits.validate()?;
         Ok(Self {
             program: program.into(),
             args: args.into_iter().map(Into::into).collect(),
@@ -633,6 +624,10 @@ impl ProcessAbiManager {
         self.spawn_timeout = spawn_timeout;
         self.frame_timeout = frame_timeout;
         self
+    }
+
+    pub fn limits(&self) -> AbiLimits {
+        self.limits
     }
 
     pub fn active_instances(&self) -> usize {
@@ -662,7 +657,9 @@ impl ProcessAbiManager {
             return Err(AbiError::InstanceLimitExceeded);
         }
         // El padre obtiene la marca del binario validado, nunca de la respuesta IPC.
-        let on_demand = ValidatedAbiModule::parse(bytes)?.on_demand;
+        let max_module_bytes = self.limits.max_module_bytes.min(MAX_BYTES);
+        let on_demand =
+            ValidatedAbiModule::parse_with_max_bytes(bytes, max_module_bytes)?.on_demand;
         let _ = self.limits.validate_surface_bytes(width, height)?;
         let next_id = self
             .next_id

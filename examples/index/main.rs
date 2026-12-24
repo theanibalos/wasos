@@ -80,7 +80,7 @@ struct AppCard {
     kind: CardKind,
 }
 
-const CARDS: [AppCard; 14] = [
+const CARDS: [AppCard; 15] = [
     AppCard {
         title: "Blog WasOS",
         desc: "Lectura responsive #![no_std] con scroll y enlaces",
@@ -177,6 +177,13 @@ const CARDS: [AppCard; 14] = [
         desc: "Plasma y estrellas WGSL · Clic: paleta y onda",
         target: "/aurora.wasm",
         tag: "GPU",
+        kind: CardKind::SameOrigin,
+    },
+    AppCard {
+        title: "Pac-Man 3D",
+        desc: "Arcade 3D GPU con audio synth, combos y camaras",
+        target: "/pacman3d.wasm",
+        tag: "GPU 3D",
         kind: CardKind::SameOrigin,
     },
 ];

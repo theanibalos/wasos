@@ -26,6 +26,7 @@ unsafe extern "C" {
     ) -> i32;
     fn gpu_create_shader(ptr: i32, len: i32) -> i32;
     fn gpu_submit(ptr: i32, len: i32) -> i32;
+    fn gpu_destroy(handle: i32) -> i32;
     fn resource_info(index: i32, out_ptr: i32) -> i32;
     fn resource_read_start(res_id: i64, offset: i64, len: i32) -> i64;
     fn resource_read_poll(req_id: i64, out_ptr: i32, out_cap: i32) -> i32;
@@ -46,6 +47,7 @@ unsafe extern "C" {
     fn media_info(handle: i64, out_ptr: i32, out_cap: i32) -> i32;
     fn media_set_paused(handle: i64, paused: i32) -> i32;
     fn media_set_volume(handle: i64, volume_pct: i32) -> i32;
+    fn media_video_planes(handle: i64, out_ptr: i32, out_cap: i32) -> i32;
     fn media_seek(handle: i64, position_ms: i64) -> i32;
     fn media_poll_frame(handle: i64, out_meta_ptr: i32, out_meta_cap: i32) -> i32;
     fn media_release_frame(handle: i64, lease_id: i64, generation: i64) -> i32;
@@ -81,6 +83,7 @@ const FS_ABI_PENDING: i64 = 0;
 
 const MEDIA_ABI_INFO_BYTES: i32 = 48;
 const MEDIA_ABI_FRAME_META_BYTES: i32 = 32;
+const MEDIA_ABI_VIDEO_PLANES_BYTES: i32 = 20;
 const MEDIA_ABI_OK: i32 = 0;
 const MEDIA_ABI_EOF: i32 = 2;
 const MEDIA_INFO_FLAG_HAS_VIDEO: u32 = 1;
@@ -101,13 +104,7 @@ const BG_DARK: u32 = rgba(20, 22, 26, 255);
 const BTN_BG: u32 = rgba(38, 42, 52, 255);
 const BTN_HI: u32 = rgba(58, 64, 78, 255);
 
-const WGSL_YUV: &[u8] = b"@group(0) @binding(0) var y: texture_2d<f32>; @group(0) @binding(1) var u: texture_2d<f32>; @group(0) @binding(2) var v: texture_2d<f32>; @group(0) @binding(3) var smp: sampler; struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }; @vertex fn vs_main(@location(0) p: vec3f) -> VOut { var o: VOut; o.pos = vec4f(p, 1.); o.uv = vec2f((p.x + 1.) * 0.5, (1. - p.y) * 0.5); return o; } @fragment fn fs_main(i: VOut) -> @location(0) vec4f { let l = textureSample(y, smp, i.uv).r; let cb = textureSample(u, smp, i.uv).r - 0.5; let cr = textureSample(v, smp, i.uv).r - 0.5; return vec4f(l + 1.402 * cr, l - 0.344136 * cb - 0.714136 * cr, l + 1.772 * cb, 1.); }";
-
-const QUAD_VERTS: [f32; 18] = [
-    -1.0, -1.0, 0.0, 0.0, 0.0, 0.0, //
-    3.0, -1.0, 0.0, 0.0, 0.0, 0.0, //
-    -1.0, 3.0, 0.0, 0.0, 0.0, 0.0, //
-];
+const WGSL_YUV: &[u8] = b"@group(0)@binding(0)var y:texture_2d<f32>;@group(0)@binding(1)var u:texture_2d<f32>;@group(0)@binding(2)var v:texture_2d<f32>;@group(0)@binding(3)var s:sampler;struct O{@builtin(position)p:vec4f,@location(0)t:vec2f}@vertex fn vs_main(@location(0)p:vec3f,@location(1)t:vec3f)->O{return O(vec4f(p,1.),t.xy);}@fragment fn fs_main(i:O)->@location(0)vec4f{let l=textureSample(y,s,i.t).r;let cb=textureSample(u,s,i.t).r-0.5;let cr=textureSample(v,s,i.t).r-0.5;return vec4f(l+1.402*cr,l-0.344136*cb-0.714136*cr,l+1.772*cb,1.);}";
 
 static GLYPH_MAP: &[u8] = b"ABCDEFGHILMNOPRSTUVWY0123456789:-/.";
 static GLYPH_ROWS: &[[u8; 7]] = &[
@@ -181,8 +178,15 @@ struct State {
     tex_y: i32,
     tex_u: i32,
     tex_v: i32,
+    shader: i32,
     pipeline: i32,
     vbuf: i32,
+    mp4_pipeline: i32,
+    mp4_planes: [u32; 3],
+    vid_w: u32,
+    vid_h: u32,
+    mp4_quad_w: usize,
+    mp4_quad_h: usize,
     file_handle: i64,
     pick_pending: bool,
     pick_status: u8,
@@ -234,8 +238,15 @@ static STATE: Cell<State> = Cell(UnsafeCell::new(State {
     tex_y: 0,
     tex_u: 0,
     tex_v: 0,
+    shader: 0,
     pipeline: 0,
     vbuf: 0,
+    mp4_pipeline: 0,
+    mp4_planes: [0; 3],
+    vid_w: 0,
+    vid_h: 0,
+    mp4_quad_w: 0,
+    mp4_quad_h: 0,
     file_handle: 0,
     pick_pending: false,
     pick_status: 0,
@@ -268,49 +279,29 @@ const fn rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
 
 #[inline(always)]
 fn read_u16_le(bytes: &[u8], off: usize) -> u16 {
-    u16::from_le_bytes([bytes[off], bytes[off + 1]])
+    unsafe { u16::from_le(core::ptr::read_unaligned(bytes.as_ptr().add(off) as *const u16)) }
 }
 
 #[inline(always)]
 fn read_u32_le(bytes: &[u8], off: usize) -> u32 {
-    u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+    unsafe { u32::from_le(core::ptr::read_unaligned(bytes.as_ptr().add(off) as *const u32)) }
 }
 
 #[inline(always)]
 fn read_u64_le(bytes: &[u8], off: usize) -> u64 {
-    u64::from_le_bytes([
-        bytes[off],
-        bytes[off + 1],
-        bytes[off + 2],
-        bytes[off + 3],
-        bytes[off + 4],
-        bytes[off + 5],
-        bytes[off + 6],
-        bytes[off + 7],
-    ])
+    unsafe { u64::from_le(core::ptr::read_unaligned(bytes.as_ptr().add(off) as *const u64)) }
 }
 
 #[inline(always)]
 fn read_i64_le(bytes: &[u8], off: usize) -> i64 {
-    i64::from_le_bytes([
-        bytes[off],
-        bytes[off + 1],
-        bytes[off + 2],
-        bytes[off + 3],
-        bytes[off + 4],
-        bytes[off + 5],
-        bytes[off + 6],
-        bytes[off + 7],
-    ])
+    read_u64_le(bytes, off) as i64
 }
 
 #[inline(always)]
 fn write_u32_le(dst: &mut [u8], off: usize, val: u32) {
-    let b = val.to_le_bytes();
-    dst[off] = b[0];
-    dst[off + 1] = b[1];
-    dst[off + 2] = b[2];
-    dst[off + 3] = b[3];
+    unsafe {
+        core::ptr::write_unaligned(dst.as_mut_ptr().add(off) as *mut u32, val.to_le());
+    }
 }
 
 fn log_str(s: &[u8]) {
@@ -581,7 +572,7 @@ fn draw_transport_bar(st: &State, active: bool) {
             fill_rect(l.track_x, l.track_y, fw, 6, ORANGE);
         }
         let th = if hover_bar || st.seeking { 14 } else { 10 };
-        let tw = if hover_bar || st.seeking { 10 } else { 8 };
+        let tw = th - 4;
         let tx = (l.track_x + fw)
             .saturating_sub(tw / 2)
             .min(l.track_x + l.track_w.saturating_sub(tw));
@@ -591,6 +582,7 @@ fn draw_transport_bar(st: &State, active: bool) {
 
     let by = l.by;
     let bh = 26usize;
+    let bc = rgba(80, 86, 98, 255);
     let play_hov = in_rect(st.mouse_x, st.mouse_y, 12, by, 34, bh);
     let play_bg = if active && (st.paused || st.media_eof || play_hov) {
         ORANGE
@@ -599,14 +591,7 @@ fn draw_transport_bar(st: &State, active: bool) {
     } else {
         BTN_BG
     };
-    draw_btn_box(
-        12,
-        by,
-        34,
-        bh,
-        play_bg,
-        if play_hov { WHITE } else { rgba(80, 86, 98, 255) },
-    );
+    draw_btn_box(12, by, 34, bh, play_bg, if play_hov { WHITE } else { bc });
     if !active || st.paused || st.media_eof {
         draw_tri(25, by + 13, 6, false, WHITE);
     } else {
@@ -615,14 +600,7 @@ fn draw_transport_bar(st: &State, active: bool) {
     }
 
     let rw_hov = in_rect(st.mouse_x, st.mouse_y, 50, by, 28, bh);
-    draw_btn_box(
-        50,
-        by,
-        28,
-        bh,
-        if rw_hov { BTN_HI } else { BTN_BG },
-        rgba(80, 86, 98, 255),
-    );
+    draw_btn_box(50, by, 28, bh, if rw_hov { BTN_HI } else { BTN_BG }, bc);
     let tc = if active { WHITE } else { MUTED };
     draw_tri(58, by + 13, 5, true, tc);
     draw_tri(64, by + 13, 5, true, tc);
@@ -634,19 +612,12 @@ fn draw_transport_bar(st: &State, active: bool) {
         28,
         bh,
         if st_hov { rgba(140, 38, 38, 255) } else { BTN_BG },
-        rgba(80, 86, 98, 255),
+        bc,
     );
     fill_rect(91, by + 8, 10, 10, tc);
 
     let ff_hov = in_rect(st.mouse_x, st.mouse_y, 114, by, 28, bh);
-    draw_btn_box(
-        114,
-        by,
-        28,
-        bh,
-        if ff_hov { BTN_HI } else { BTN_BG },
-        rgba(80, 86, 98, 255),
-    );
+    draw_btn_box(114, by, 28, bh, if ff_hov { BTN_HI } else { BTN_BG }, bc);
     draw_tri(122, by + 13, 5, false, tc);
     draw_tri(128, by + 13, 5, false, tc);
 
@@ -811,16 +782,16 @@ fn render_error_ui(st: &State) {
     let cy = h / 2;
     // Mantiene el píxel (0, 0) en [120, 24, 24, 255] para `wait_for_error_frame`.
     fill_fb(rgba(120, 24, 24, 255));
-    draw_centered(cy.saturating_sub(62), b"ERROR AL REPRODUCIR", WHITE, scale);
+    draw_centered(cy.saturating_sub(62), b"ERROR", WHITE, scale);
     draw_centered(
         cy.saturating_sub(32),
-        b"ARCHIVO NO COMPATIBLE",
+        b"NO COMPATIBLE",
         rgba(240, 185, 185, 255),
         1,
     );
     draw_btn_box(w.saturating_sub(160) / 2, cy, 160, 34, rgba(60, 16, 16, 255), WHITE);
     draw_centered(cy + 13, b"ABRIR ARCHIVO", WHITE, 1);
-    draw_centered(cy + 50, b"O: ELEGIR OTRO", rgba(240, 196, 196, 255), 1);
+    draw_centered(cy + 50, b"O: ABRIR", rgba(240, 196, 196, 255), 1);
 }
 
 unsafe fn apply_volume(st: &mut State, pct: u8) {
@@ -846,8 +817,23 @@ unsafe fn toggle_mute(st: &mut State) {
     }
 }
 
+#[inline(never)]
+unsafe fn destroy_gpu_slot(h: &mut i32) {
+    if *h > 0 {
+        unsafe {
+            let _ = gpu_destroy(*h);
+        }
+        *h = 0;
+    }
+}
+
 unsafe fn close_media_and_file(st: &mut State) {
     unsafe {
+        destroy_gpu_slot(&mut st.mp4_pipeline);
+        if st.pipeline == 0 {
+            destroy_gpu_slot(&mut st.vbuf);
+            destroy_gpu_slot(&mut st.shader);
+        }
         if st.media_handle > 0 {
             let _ = media_close(st.media_handle);
             st.media_handle = 0;
@@ -857,6 +843,11 @@ unsafe fn close_media_and_file(st: &mut State) {
             st.file_handle = 0;
         }
     }
+    st.mp4_planes = [0; 3];
+    st.vid_w = 0;
+    st.vid_h = 0;
+    st.mp4_quad_w = 0;
+    st.mp4_quad_h = 0;
     st.media_pos_ms = 0;
     st.media_duration_ms = MEDIA_DURATION_UNKNOWN;
     st.media_has_video = false;
@@ -947,21 +938,50 @@ unsafe fn open_picked_file(st: &mut State, file_handle: i64) {
     }
 }
 
+#[inline(never)]
+unsafe fn write_quad_verts(vbuf: i32, sx: f32, sy: f32) -> bool {
+    let verts: [f32; 36] = [
+        -sx, -sy, 0.0, 0.0, 1.0, 0.0, //
+        sx, -sy, 0.0, 1.0, 1.0, 0.0, //
+        -sx, sy, 0.0, 0.0, 0.0, 0.0, //
+        sx, -sy, 0.0, 1.0, 1.0, 0.0, //
+        sx, sy, 0.0, 1.0, 0.0, 0.0, //
+        -sx, sy, 0.0, 0.0, 0.0, 0.0, //
+    ];
+    unsafe { gpu_write_buffer(vbuf, 0, verts.as_ptr() as i32, 144) == 0 }
+}
+
+unsafe fn ensure_yuv_shader_and_vbuf(st: &mut State) -> bool {
+    unsafe {
+        if st.shader <= 0 {
+            let sh = gpu_create_shader(WGSL_YUV.as_ptr() as i32, WGSL_YUV.len() as i32);
+            if sh <= 0 {
+                return false;
+            }
+            st.shader = sh;
+        }
+        if st.vbuf <= 0 {
+            let vb = gpu_create_buffer(BUF_VERTEX, 144);
+            if vb <= 0 || !write_quad_verts(vb, 1.0, 1.0) {
+                return false;
+            }
+            st.vbuf = vb;
+        }
+        true
+    }
+}
+
 unsafe fn setup_gpu(st: &mut State) -> bool {
     unsafe {
         let ty = gpu_create_texture(st.width as i32, st.height as i32, TEX_R8_UNORM);
         let tu = gpu_create_texture((st.width / 2) as i32, (st.height / 2) as i32, TEX_R8_UNORM);
         let tv = gpu_create_texture((st.width / 2) as i32, (st.height / 2) as i32, TEX_R8_UNORM);
-        if ty <= 0 || tu <= 0 || tv <= 0 {
-            return false;
-        }
-        let shader = gpu_create_shader(WGSL_YUV.as_ptr() as i32, WGSL_YUV.len() as i32);
-        if shader <= 0 {
+        if ty <= 0 || tu <= 0 || tv <= 0 || !ensure_yuv_shader_and_vbuf(st) {
             return false;
         }
         let planes = [ty as u32, tu as u32, tv as u32];
         let pipeline = gpu_create_texture_pipeline(
-            shader,
+            st.shader,
             PIPELINE_POS3_COLOR3,
             0,
             planes.as_ptr() as i32,
@@ -970,34 +990,50 @@ unsafe fn setup_gpu(st: &mut State) -> bool {
         if pipeline <= 0 {
             return false;
         }
-        let vbytes = QUAD_VERTS.len() * 4;
-        let vbuf = gpu_create_buffer(BUF_VERTEX, vbytes as i32);
-        if vbuf <= 0 {
-            return false;
-        }
-        if gpu_write_buffer(vbuf, 0, QUAD_VERTS.as_ptr() as i32, vbytes as i32) != 0 {
-            return false;
-        }
         st.tex_y = ty;
         st.tex_u = tu;
         st.tex_v = tv;
         st.pipeline = pipeline;
-        st.vbuf = vbuf;
         true
     }
 }
 
+#[inline(never)]
+unsafe fn update_mp4_quad(st: &mut State) {
+    if st.vbuf <= 0 || st.vid_w == 0 || st.vid_h == 0 || st.ui_w == 0 || st.ui_h == 0 {
+        return;
+    }
+    let lhs = (st.vid_w as u64) * (st.ui_h as u64);
+    let rhs = (st.vid_h as u64) * (st.ui_w as u64);
+    let (sx, sy) = if lhs >= rhs {
+        (1.0_f32, (rhs as f32) / (lhs as f32))
+    } else {
+        ((lhs as f32) / (rhs as f32), 1.0_f32)
+    };
+    let _ = unsafe { write_quad_verts(st.vbuf, sx, sy) };
+    st.mp4_quad_w = st.ui_w;
+    st.mp4_quad_h = st.ui_h;
+}
+
+#[inline(never)]
+unsafe fn submit_pipeline(pipeline: i32, vbuf: i32) -> bool {
+    let mut t = [0u8; 40];
+    let p = t.as_mut_ptr();
+    unsafe {
+        *p = 1; // Clear(0,0,0,1)
+        write_u32_le(&mut t, 13, 0x3f80_0000);
+        *p.add(17) = 2; // SetPipeline
+        write_u32_le(&mut t, 18, pipeline as u32);
+        *p.add(22) = 3; // SetVertexBuffer
+        write_u32_le(&mut t, 27, vbuf as u32);
+        *p.add(31) = 6; // Draw(6, 0)
+        write_u32_le(&mut t, 32, 6);
+        gpu_submit(p as i32, 40) == 0
+    }
+}
+
 unsafe fn submit_gpu(st: &State) -> bool {
-    let mut cmds = [0u8; 23];
-    cmds[0] = 2;
-    write_u32_le(&mut cmds, 1, st.pipeline as u32);
-    cmds[5] = 3;
-    write_u32_le(&mut cmds, 6, 0);
-    write_u32_le(&mut cmds, 10, st.vbuf as u32);
-    cmds[14] = 6;
-    write_u32_le(&mut cmds, 15, 3);
-    write_u32_le(&mut cmds, 19, 0);
-    unsafe { gpu_submit(cmds.as_ptr() as i32, cmds.len() as i32) == 0 }
+    unsafe { submit_pipeline(st.pipeline, st.vbuf) }
 }
 
 unsafe fn upload_and_present(st: &mut State, buf: &[u8; MAX_FRAME_BYTES]) {
@@ -1403,6 +1439,52 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
             };
 
             if st.media_has_video {
+                let mut p_buf = [0u8; 20];
+                if media_video_planes(
+                    st.media_handle,
+                    p_buf.as_mut_ptr() as i32,
+                    MEDIA_ABI_VIDEO_PLANES_BYTES,
+                ) == MEDIA_ABI_OK
+                {
+                    let planes = [
+                        read_u32_le(&p_buf, 0),
+                        read_u32_le(&p_buf, 4),
+                        read_u32_le(&p_buf, 8),
+                    ];
+                    let vw = read_u32_le(&p_buf, 12);
+                    let vh = read_u32_le(&p_buf, 16);
+                    if (st.mp4_pipeline <= 0 || planes != st.mp4_planes)
+                        && ensure_yuv_shader_and_vbuf(st)
+                    {
+                        if st.mp4_pipeline > 0 {
+                            let _ = gpu_destroy(st.mp4_pipeline);
+                        }
+                        let pipe = gpu_create_texture_pipeline(
+                            st.shader,
+                            PIPELINE_POS3_COLOR3,
+                            0,
+                            planes.as_ptr() as i32,
+                            3,
+                        );
+                        if pipe > 0 {
+                            st.mp4_pipeline = pipe;
+                            st.mp4_planes = planes;
+                            st.mp4_quad_w = 0;
+                        }
+                    }
+                    if vw != st.vid_w || vh != st.vid_h {
+                        st.vid_w = vw;
+                        st.vid_h = vh;
+                        st.mp4_quad_w = 0;
+                    }
+                }
+                if st.mp4_pipeline > 0 {
+                    if st.mp4_quad_w != st.ui_w || st.mp4_quad_h != st.ui_h {
+                        update_mp4_quad(st);
+                    }
+                    let _ = submit_pipeline(st.mp4_pipeline, st.vbuf);
+                }
+
                 if !st.media_opening && !st.media_eof && !st.paused && !st.seeking && !st.vol_dragging
                 {
                     st.osd_timer_ms = st.osd_timer_ms.saturating_sub(dt_ms.max(0) as u32);

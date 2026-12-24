@@ -13,8 +13,12 @@ pub const ABI_RESOURCE_INFO_BYTES: usize = 16;
 pub const ABI_MAX_LOG_BYTES: usize = 256;
 pub const ABI_MAX_NAV_BYTES: usize = 512;
 const ABI_MAX_SURFACE_BYTES: usize = 64 * 1024 * 1024;
-const ABI_MIN_MEMORY_BYTES: usize = 65536;
-const ABI_MAX_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+pub const ABI_MIN_MEMORY_BYTES: usize = 65536;
+pub const ABI_MAX_MEMORY_BYTES: usize = 256 * 1024 * 1024;
+pub const ABI_DEFAULT_MODULE_BYTES: usize = 1024 * 1024;
+pub const ABI_MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
+pub const ABI_MAX_FUEL_PER_INIT: u64 = 1_000_000_000;
+pub const ABI_MAX_FUEL_PER_FRAME: u64 = 1_000_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AbiInstanceId(pub u64);
@@ -238,6 +242,7 @@ pub enum NavDecision {
 pub struct AbiLimits {
     pub max_instances: usize,
     pub max_memory_bytes: usize,
+    pub max_module_bytes: usize,
     pub max_fuel_per_init: u64,
     pub max_fuel_per_frame: u64,
     pub max_surface_width: u32,
@@ -258,20 +263,48 @@ impl AbiLimits {
         max_log_bytes: usize,
         max_logs_per_frame: usize,
     ) -> Result<Self, AbiError> {
-        if max_instances == 0
-            || max_memory_bytes < ABI_MIN_MEMORY_BYTES
-            || max_memory_bytes > ABI_MAX_MEMORY_BYTES
-            || max_fuel_per_init == 0
-            || max_fuel_per_frame == 0
-            || max_surface_width == 0
-            || max_surface_height == 0
-            || max_log_bytes == 0
-            || max_log_bytes > ABI_MAX_LOG_BYTES
-            || max_logs_per_frame == 0
+        Self {
+            max_instances,
+            max_memory_bytes,
+            max_module_bytes: ABI_DEFAULT_MODULE_BYTES,
+            max_fuel_per_init,
+            max_fuel_per_frame,
+            max_surface_width,
+            max_surface_height,
+            max_log_bytes,
+            max_logs_per_frame,
+        }
+        .validate()
+    }
+
+    pub const fn with_max_module_bytes(
+        mut self,
+        max_module_bytes: usize,
+    ) -> Result<Self, AbiError> {
+        self.max_module_bytes = max_module_bytes;
+        self.validate()
+    }
+
+    pub const fn validate(&self) -> Result<Self, AbiError> {
+        if self.max_instances == 0
+            || self.max_memory_bytes < ABI_MIN_MEMORY_BYTES
+            || self.max_memory_bytes > ABI_MAX_MEMORY_BYTES
+            || self.max_module_bytes < 8
+            || self.max_module_bytes > ABI_MAX_MODULE_BYTES
+            || self.max_fuel_per_init == 0
+            || self.max_fuel_per_init > ABI_MAX_FUEL_PER_INIT
+            || self.max_fuel_per_frame == 0
+            || self.max_fuel_per_frame > ABI_MAX_FUEL_PER_FRAME
+            || self.max_surface_width == 0
+            || self.max_surface_height == 0
+            || self.max_log_bytes == 0
+            || self.max_log_bytes > ABI_MAX_LOG_BYTES
+            || self.max_logs_per_frame == 0
         {
             return Err(AbiError::InvalidLimits);
         }
-        let Some(pixels) = (max_surface_width as usize).checked_mul(max_surface_height as usize)
+        let Some(pixels) =
+            (self.max_surface_width as usize).checked_mul(self.max_surface_height as usize)
         else {
             return Err(AbiError::InvalidLimits);
         };
@@ -281,16 +314,22 @@ impl AbiLimits {
         if bytes > ABI_MAX_SURFACE_BYTES {
             return Err(AbiError::InvalidLimits);
         }
-        Ok(Self {
-            max_instances,
-            max_memory_bytes,
-            max_fuel_per_init,
-            max_fuel_per_frame,
-            max_surface_width,
-            max_surface_height,
-            max_log_bytes,
-            max_logs_per_frame,
-        })
+        Ok(*self)
+    }
+
+    /// Perfil ampliado para apps pesadas (CAD 3D, emuladores), solo asignable por el host.
+    pub const fn heavy_app_profile() -> Self {
+        Self {
+            max_instances: 8,
+            max_memory_bytes: ABI_MAX_MEMORY_BYTES,
+            max_module_bytes: ABI_MAX_MODULE_BYTES,
+            max_fuel_per_init: 100_000_000,
+            max_fuel_per_frame: 200_000_000,
+            max_surface_width: 1920,
+            max_surface_height: 1080,
+            max_log_bytes: 256,
+            max_logs_per_frame: 16,
+        }
     }
 
     pub const fn validate_surface_bytes(&self, width: u32, height: u32) -> Result<usize, AbiError> {
@@ -319,6 +358,7 @@ impl Default for AbiLimits {
         Self {
             max_instances: 8,
             max_memory_bytes: 8 * 1024 * 1024,
+            max_module_bytes: ABI_DEFAULT_MODULE_BYTES,
             max_fuel_per_init: 2_000_000,
             max_fuel_per_frame: 20_000_000,
             max_surface_width: 1920,

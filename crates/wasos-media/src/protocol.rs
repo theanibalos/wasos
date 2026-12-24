@@ -40,6 +40,7 @@ pub const TAG_NEXT_AUDIO_FRAME: u8 = 21;
 pub const TAG_AUDIO_FRAME_OK: u8 = 22;
 pub const TAG_AUDIO_EOF: u8 = 23;
 pub const TAG_RELEASE_AUDIO_FRAME: u8 = 24;
+pub const TAG_VIDEO_FRAME_SHM_OK: u8 = 25;
 
 pub const HELPER_ERR_FORMAT: u32 = 1;
 pub const HELPER_ERR_INVALID: u32 = 2;
@@ -67,8 +68,8 @@ pub const PIX_FMT_YUV420P: u32 = 1;
 pub const MEDIA_AUDIO_DEFAULT_MAX_CHUNK_BYTES: usize = 16 * 1024;
 
 pub const MEDIA_HELPER_DEFAULT_MAX_CHUNK_BYTES: usize = 256 * 1024;
-pub const MEDIA_HELPER_MAX_SOURCE_READS: usize = 512;
-pub const MEDIA_HELPER_MAX_TOTAL_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+pub const MEDIA_HELPER_MAX_SOURCE_READS: usize = 4096;
+pub const MEDIA_HELPER_MAX_TOTAL_SOURCE_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mp4ProbeResult {
@@ -188,6 +189,7 @@ impl HelperHeader {
                 | TAG_AUDIO_FRAME_OK
                 | TAG_AUDIO_EOF
                 | TAG_RELEASE_AUDIO_FRAME
+                | TAG_VIDEO_FRAME_SHM_OK
         ) {
             return Err(MediaError::InvalidPacket);
         }
@@ -335,6 +337,7 @@ fn decode_codec(raw: u32) -> Result<MediaCodec, MediaError> {
         4 => Ok(MediaCodec::Aac),
         5 => Ok(MediaCodec::Opus),
         6 => Ok(MediaCodec::Mp3),
+        7 => Ok(MediaCodec::Hevc),
         _ => Err(MediaError::Unsupported),
     }
 }
@@ -451,6 +454,7 @@ pub fn decode_video_open_ok(
     payload: &[u8],
     limits: &MediaLimits,
     max_payload_bytes: usize,
+    shm_capacity_bytes: usize,
 ) -> Result<VideoStreamInfo, MediaError> {
     if payload.len() != VIDEO_OPEN_OK_BYTES {
         return Err(MediaError::InvalidPacket);
@@ -476,10 +480,11 @@ pub fn decode_video_open_ok(
     if frame_bytes > limits.max_frame_bytes {
         return Err(MediaError::QuotaExceeded);
     }
-    let wire_bytes = VIDEO_FRAME_HEADER_BYTES
+    let fits_shm = shm_capacity_bytes >= frame_bytes;
+    let fits_pipe = VIDEO_FRAME_HEADER_BYTES
         .checked_add(frame_bytes)
-        .ok_or(MediaError::QuotaExceeded)?;
-    if wire_bytes > max_payload_bytes {
+        .is_some_and(|wire_bytes| wire_bytes <= max_payload_bytes);
+    if !fits_shm && !fits_pipe {
         return Err(MediaError::QuotaExceeded);
     }
     Ok(VideoStreamInfo {
@@ -593,6 +598,90 @@ pub fn decode_video_frame_ok(
     // Recorta la cabecera reutilizando el búfer ya validado (sin reserva nueva).
     let mut data = payload;
     data.drain(..VIDEO_FRAME_HEADER_BYTES);
+    Ok(DecodedVideoFrame { meta, data })
+}
+
+/// Valida una cabecera recibida por `TAG_VIDEO_FRAME_SHM_OK` (0 bytes de píxeles en el pipe)
+/// y copia el snapshot desde la región `memfd` sellada de solo lectura del padre.
+pub fn decode_video_frame_shm_ok(
+    payload: &[u8],
+    shm_slice: &[u8],
+    session: SessionId,
+    decoder: MediaDecoderId,
+    expected: &VideoStreamInfo,
+    limits: &MediaLimits,
+) -> Result<DecodedVideoFrame, MediaError> {
+    if payload.len() != VIDEO_FRAME_HEADER_BYTES {
+        return Err(MediaError::InvalidPacket);
+    }
+    let hdr = payload;
+    let lease_id = MediaFrameLeaseId(u64::from_le_bytes([
+        hdr[0], hdr[1], hdr[2], hdr[3], hdr[4], hdr[5], hdr[6], hdr[7],
+    ]));
+    let generation = MediaGeneration(u64::from_le_bytes([
+        hdr[8], hdr[9], hdr[10], hdr[11], hdr[12], hdr[13], hdr[14], hdr[15],
+    ]));
+    let track_id = MediaTrackId(u32::from_le_bytes([hdr[16], hdr[17], hdr[18], hdr[19]]));
+    let width = u32::from_le_bytes([hdr[20], hdr[21], hdr[22], hdr[23]]);
+    let height = u32::from_le_bytes([hdr[24], hdr[25], hdr[26], hdr[27]]);
+    let pix_fmt = u32::from_le_bytes([hdr[28], hdr[29], hdr[30], hdr[31]]);
+    let pts = i64::from_le_bytes([
+        hdr[32], hdr[33], hdr[34], hdr[35], hdr[36], hdr[37], hdr[38], hdr[39],
+    ]);
+    let pts_ms = u64::from_le_bytes([
+        hdr[40], hdr[41], hdr[42], hdr[43], hdr[44], hdr[45], hdr[46], hdr[47],
+    ]);
+    let duration_ticks = u64::from_le_bytes([
+        hdr[48], hdr[49], hdr[50], hdr[51], hdr[52], hdr[53], hdr[54], hdr[55],
+    ]);
+    let capacity_bytes = u32::from_le_bytes([hdr[56], hdr[57], hdr[58], hdr[59]]) as usize;
+    let plane_count_u32 = u32::from_le_bytes([hdr[60], hdr[61], hdr[62], hdr[63]]);
+
+    if pix_fmt != PIX_FMT_YUV420P {
+        return Err(MediaError::Unsupported);
+    }
+    if width != expected.width || height != expected.height {
+        return Err(MediaError::InvalidDimensions);
+    }
+    if track_id != expected.track_id {
+        return Err(MediaError::InvalidTrack);
+    }
+    if plane_count_u32 != 3 {
+        return Err(MediaError::InvalidRange);
+    }
+    if capacity_bytes > limits.max_frame_bytes
+        || capacity_bytes != expected.frame_bytes
+        || capacity_bytes > shm_slice.len()
+    {
+        return Err(MediaError::QuotaExceeded);
+    }
+
+    let y = read_plane(&hdr[64..80])?;
+    let u = read_plane(&hdr[80..96])?;
+    let v = read_plane(&hdr[96..112])?;
+
+    let lease = MediaBufferLease::new(
+        lease_id,
+        session,
+        decoder,
+        generation,
+        track_id,
+        capacity_bytes,
+    )?;
+    let meta = MediaVideoFrame::new(
+        lease,
+        MediaPixelFormat::Yuv420p,
+        width,
+        height,
+        pts,
+        pts_ms,
+        duration_ticks,
+        3,
+        [y, u, v],
+        limits,
+    )?;
+    // Snapshot seguro en memoria del padre frente a mutación concurrente del hijo.
+    let data = shm_slice[..capacity_bytes].to_vec();
     Ok(DecodedVideoFrame { meta, data })
 }
 

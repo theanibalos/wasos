@@ -73,6 +73,8 @@ fn gpu_render_triangle() {
                 vertex_layout: GpuVertexLayout::Pos3Color3,
                 depth_test: true,
                 cull_back: true,
+                alpha_blend: false,
+                line_list: false,
             },
         )
         .unwrap();
@@ -158,6 +160,8 @@ fn gpu_security_guards() {
                 vertex_layout: GpuVertexLayout::Pos3Color3,
                 depth_test: false,
                 cull_back: false,
+                alpha_blend: false,
+                line_list: false,
             },
         ),
         Err(GpuError::ShaderInvalid)
@@ -187,6 +191,8 @@ fn gpu_security_guards() {
                 vertex_layout: GpuVertexLayout::Pos3Color3,
                 depth_test: false,
                 cull_back: false,
+                alpha_blend: false,
+                line_list: false,
             },
         )
         .unwrap();
@@ -210,6 +216,8 @@ fn gpu_security_guards() {
                 vertex_layout: GpuVertexLayout::Pos3Color3,
                 depth_test: false,
                 cull_back: false,
+                alpha_blend: false,
+                line_list: false,
             },
         ),
         Err(GpuError::PermissionDenied)

@@ -315,3 +315,169 @@ fn interactive_app() {
 fn abi_sandbox_attack() {
     interactive_suite::run_sandbox_attack();
 }
+
+#[cfg(feature = "abi")]
+mod abi04_tests {
+    use super::MINIMAL_V0_WASM;
+    use wasos_protocol::{ABI_MAX_MEMORY_BYTES, ABI_MAX_MODULE_BYTES, AbiError, AbiLimits};
+
+    fn push_leb_u32(out: &mut Vec<u8>, mut val: usize) {
+        loop {
+            let mut byte = (val & 0x7f) as u8;
+            val >>= 7;
+            if val != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if val == 0 {
+                break;
+            }
+        }
+    }
+
+    fn padded_wasm(base: &[u8], target_len: usize) -> Vec<u8> {
+        let mut out = base.to_vec();
+        let name = b"pad";
+        // Custom section id=0, payload = name_len(1) + name + padding bytes
+        let mut payload_len = 1 + name.len();
+        let extra = target_len.saturating_sub(out.len() + 1 + 4 + payload_len);
+        payload_len += extra;
+        out.push(0);
+        push_leb_u32(&mut out, payload_len);
+        out.push(name.len() as u8);
+        out.extend_from_slice(name);
+        out.resize(out.len() + extra, 0x41);
+        out
+    }
+
+    fn grow_memory_wasm(grow_pages: u32, check_offset: u32) -> Vec<u8> {
+        let src = format!(
+            r#"(module
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32)
+                    (if (i32.eq (memory.grow (i32.const {grow_pages})) (i32.const -1))
+                        (then (unreachable)))
+                    (i32.store (i32.const {check_offset}) (i32.const 0x12345678)))
+                (func (export "wasos_frame") (param i32)
+                    (if (i32.ne (i32.load (i32.const {check_offset})) (i32.const 0x12345678))
+                        (then (unreachable))))
+            )"#
+        );
+        wat::parse_str(&src).unwrap()
+    }
+
+    fn infinite_loop_wasm() -> Vec<u8> {
+        wat::parse_str(
+            r#"(module
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)
+                    (loop $l (br $l)))
+            )"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn abi_heavy_profile_limits() {
+        let large_mod = padded_wasm(MINIMAL_V0_WASM, 1_200_000);
+        let mem_mod = grow_memory_wasm(199, 12 * 1024 * 1024);
+
+        // Perfil conservador por defecto rechaza módulo > 1 MiB y crecimiento > 8 MiB.
+        let default_host = wasos_app::Host::default();
+        default_host.install_abi().unwrap();
+        let s_def = default_host.open_session().unwrap();
+        assert_eq!(
+            default_host.spawn_abi_app(s_def.id(), &large_mod, 64, 64),
+            Err(AbiError::InvalidModule)
+        );
+        assert_eq!(
+            default_host.spawn_abi_app(s_def.id(), &mem_mod, 64, 64),
+            Err(AbiError::ExecutionFailed)
+        );
+        assert_eq!(default_host.abi_stats().unwrap().active_instances, 0);
+
+        // Perfil pesado asignado por el host admite ambos y libera memoria al cerrar.
+        let heavy = AbiLimits::heavy_app_profile();
+        let host = wasos_app::Host::default();
+        host.install_abi_with_limits(heavy).unwrap();
+        assert_eq!(host.abi_limits().unwrap(), heavy);
+        #[cfg(feature = "gpu")]
+        host.install_gpu_with_limits(wasos_protocol::GpuLimits::heavy_app_profile())
+            .unwrap();
+
+        let s = host.open_session().unwrap();
+        let inst_large = host.spawn_abi_app(s.id(), &large_mod, 64, 64).unwrap();
+        host.step_abi_app(s.id(), inst_large, 16, 1, Vec::new())
+            .unwrap();
+
+        let inst_mem = host.spawn_abi_app(s.id(), &mem_mod, 64, 64).unwrap();
+        host.step_abi_app(s.id(), inst_mem, 16, 2, Vec::new())
+            .unwrap();
+
+        assert_eq!(host.abi_stats().unwrap().active_instances, 2);
+        host.destroy_abi_app(s.id(), inst_large).unwrap();
+        drop(s);
+        assert_eq!(host.abi_stats().unwrap().active_instances, 0);
+        #[cfg(feature = "gpu")]
+        assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+    }
+
+    #[test]
+    fn abi_heavy_profile_escape_attack() {
+        let custom = AbiLimits::new(4, 12 * 1024 * 1024, 500_000, 500_000, 64, 64, 256, 8)
+            .unwrap()
+            .with_max_module_bytes(2 * 1024 * 1024)
+            .unwrap();
+        assert_eq!(
+            AbiLimits::new(1, ABI_MAX_MEMORY_BYTES + 1, 100, 100, 64, 64, 64, 1),
+            Err(AbiError::InvalidLimits)
+        );
+        assert_eq!(
+            custom.with_max_module_bytes(ABI_MAX_MODULE_BYTES + 1),
+            Err(AbiError::InvalidLimits)
+        );
+
+        let host = wasos_app::Host::default();
+        host.install_abi_with_limits(custom).unwrap();
+        let attacker = host.open_session().unwrap();
+        let victim = host.open_session().unwrap();
+
+        let inst_ok = host
+            .spawn_abi_app(victim.id(), MINIMAL_V0_WASM, 64, 64)
+            .unwrap();
+        host.step_abi_app(victim.id(), inst_ok, 16, 1, Vec::new())
+            .unwrap();
+
+        // Ataque 1: módulo > 2 MiB rechazado.
+        let oversize = padded_wasm(MINIMAL_V0_WASM, 2 * 1024 * 1024 + 64);
+        assert_eq!(
+            host.spawn_abi_app(attacker.id(), &oversize, 64, 64),
+            Err(AbiError::InvalidModule)
+        );
+
+        // Ataque 2: crecimiento a 16 MiB (> 12 MiB) bloqueado.
+        let over_mem = grow_memory_wasm(255, 64);
+        assert_eq!(
+            host.spawn_abi_app(attacker.id(), &over_mem, 64, 64),
+            Err(AbiError::ExecutionFailed)
+        );
+
+        // Ataque 3: bucle infinito agotado por fuel.
+        let loop_mod = infinite_loop_wasm();
+        let inst_loop = host
+            .spawn_abi_app(attacker.id(), &loop_mod, 64, 64)
+            .unwrap();
+        assert_eq!(
+            host.step_abi_app(attacker.id(), inst_loop, 16, 2, Vec::new()),
+            Err(AbiError::OutOfFuel)
+        );
+
+        // La pestaña vecina sigue intacta y al cerrar se libera todo.
+        host.step_abi_app(victim.id(), inst_ok, 16, 3, Vec::new())
+            .unwrap();
+        drop(attacker);
+        drop(victim);
+        assert_eq!(host.abi_stats().unwrap().active_instances, 0);
+    }
+}

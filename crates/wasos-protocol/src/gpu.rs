@@ -207,6 +207,8 @@ pub struct GpuPipelineDesc {
     pub vertex_layout: GpuVertexLayout,
     pub depth_test: bool,
     pub cull_back: bool,
+    pub alpha_blend: bool,
+    pub line_list: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,6 +266,21 @@ impl GpuLimits {
             max_draw_calls_per_frame,
             max_vertices_per_frame,
         })
+    }
+    /// Perfil GPU ampliado para apps pesadas (CAD 3D, emuladores), solo asignable por el host.
+    pub const fn heavy_app_profile() -> Self {
+        Self {
+            max_buffer_bytes: 64 * 1024 * 1024,
+            max_session_vram_bytes: 256 * 1024 * 1024,
+            max_total_vram_bytes: 512 * 1024 * 1024,
+            max_buffers_per_session: 256,
+            max_shaders_per_session: 64,
+            max_pipelines_per_session: 64,
+            max_shader_bytes: GPU_MAX_SHADER_BYTES,
+            max_cmd_bytes: GPU_MAX_CMD_BYTES,
+            max_draw_calls_per_frame: 4096,
+            max_vertices_per_frame: 8_000_000,
+        }
     }
 }
 
@@ -326,6 +343,12 @@ pub enum GpuCommand {
         index_count: u32,
         first_index: u32,
     },
+    SetScissorRect {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    },
 }
 
 pub fn encode_gpu_commands(cmds: &[GpuCommand]) -> Vec<u8> {
@@ -372,6 +395,18 @@ pub fn encode_gpu_commands(cmds: &[GpuCommand]) -> Vec<u8> {
                 out.push(7);
                 out.extend_from_slice(&index_count.to_le_bytes());
                 out.extend_from_slice(&first_index.to_le_bytes());
+            }
+            GpuCommand::SetScissorRect {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                out.push(8);
+                out.extend_from_slice(&x.to_le_bytes());
+                out.extend_from_slice(&y.to_le_bytes());
+                out.extend_from_slice(&width.to_le_bytes());
+                out.extend_from_slice(&height.to_le_bytes());
             }
         }
     }
@@ -497,6 +532,30 @@ pub fn decode_gpu_commands(bytes: &[u8], limits: &GpuLimits) -> Result<Vec<GpuCo
                 GpuCommand::DrawIndexed {
                     index_count,
                     first_index,
+                }
+            }
+            8 => {
+                let x = read_u32_le(bytes, &mut pos)?;
+                let y = read_u32_le(bytes, &mut pos)?;
+                let width = read_u32_le(bytes, &mut pos)?;
+                let height = read_u32_le(bytes, &mut pos)?;
+                if width == 0 || height == 0 {
+                    return Err(GpuError::MalformedCommandStream);
+                }
+                let Some(max_x) = x.checked_add(width) else {
+                    return Err(GpuError::MalformedCommandStream);
+                };
+                let Some(max_y) = y.checked_add(height) else {
+                    return Err(GpuError::MalformedCommandStream);
+                };
+                if max_x > GPU_MAX_TEXTURE_DIMENSION || max_y > GPU_MAX_TEXTURE_DIMENSION {
+                    return Err(GpuError::MalformedCommandStream);
+                }
+                GpuCommand::SetScissorRect {
+                    x,
+                    y,
+                    width,
+                    height,
                 }
             }
             _ => return Err(GpuError::MalformedCommandStream),
