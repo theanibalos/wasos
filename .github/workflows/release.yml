@@ -71,8 +71,10 @@ jobs:
             VERSION="${GITHUB_REF_NAME}"
           fi
           ./scripts/package-release.sh "$VERSION"
+          ./scripts/package-appimage.sh "$VERSION" --skip-build
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tarball=dist/wasos-${VERSION}-linux-x86_64.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "appimage=dist/WasOS-${VERSION}-x86_64.AppImage" >> "$GITHUB_OUTPUT"
 
       - name: Publicar release y subir artefactos (Gitea/GitHub)
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
@@ -80,6 +82,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.pkg.outputs.version }}
           TARBALL: ${{ steps.pkg.outputs.tarball }}
+          APPIMAGE: ${{ steps.pkg.outputs.appimage }}
         run: |
           set -euo pipefail
           API="${GITHUB_API_URL%/}/repos/${GITHUB_REPOSITORY}"
@@ -111,5 +114,6 @@ jobs:
           }
 
           upload_asset "$TARBALL"
+          upload_asset "$APPIMAGE"
           upload_asset "dist/SHA256SUMS.txt"
           echo "Publicado WasOS ${VERSION} en ${GITHUB_REPOSITORY}"

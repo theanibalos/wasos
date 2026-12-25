@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$REPO_ROOT"
+
+VERSION=""
+SKIP_BUILD=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --skip-build)
+      SKIP_BUILD=1
+      ;;
+    -h|--help)
+      echo "Uso: $0 [VERSION] [--skip-build]"
+      exit 0
+      ;;
+    *)
+      if [[ -z "$VERSION" ]]; then
+        VERSION="$arg"
+      else
+        echo "Argumento inesperado: $arg" >&2
+        exit 2
+      fi
+      ;;
+  esac
+done
+
+if [[ -z "$VERSION" ]]; then
+  VERSION="$(git describe --tags --always 2>/dev/null || echo v0.1.0)"
+fi
+
+if [[ "$SKIP_BUILD" -eq 0 ]]; then
+  ./dev --local release
+fi
+
+REQUIRED_FILES=(
+  "target/wasos-desktop"
+  "target/wasos-abi-child"
+  "target/wasos-media-helper"
+  "LICENSE"
+)
+for f in "${REQUIRED_FILES[@]}"; do
+  if [[ ! -f "$f" ]]; then
+    echo "Error: falta archivo requerido para el AppImage: $f" >&2
+    exit 1
+  fi
+done
+
+DIST_DIR="$REPO_ROOT/dist"
+APPDIR="$DIST_DIR/WasOS.AppDir"
+OUT_APPIMAGE="$DIST_DIR/WasOS-${VERSION}-x86_64.AppImage"
+SUMS_FILE="$DIST_DIR/SHA256SUMS.txt"
+
+rm -rf "$APPDIR" "$OUT_APPIMAGE"
+mkdir -p \
+  "$APPDIR/usr/bin" \
+  "$APPDIR/usr/lib" \
+  "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
+  "$APPDIR/usr/share/licenses/wasos"
+
+install -m 0755 target/wasos-desktop "$APPDIR/usr/bin/wasos-desktop"
+install -m 0755 target/wasos-abi-child "$APPDIR/usr/bin/wasos-abi-child"
+install -m 0755 target/wasos-media-helper "$APPDIR/usr/bin/wasos-media-helper"
+install -m 0644 LICENSE "$APPDIR/usr/share/licenses/wasos/LICENSE"
+
+cat > "$APPDIR/AppRun" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$HERE/usr/bin/wasos-desktop" --desktop --third-party "$@"
+EOF
+chmod 0755 "$APPDIR/AppRun"
+
+cat > "$APPDIR/wasos.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=WasOS
+Comment=Navegador y entorno de apps WebAssembly aislado
+Exec=wasos-desktop
+Icon=wasos
+Categories=Network;WebBrowser;
+Terminal=false
+EOF
+
+cat > "$APPDIR/wasos.svg" <<'EOF'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect width="128" height="128" rx="24" fill="#111827"/>
+  <path d="M26 36l18 56h12l8-28 8 28h12l18-56H89L78 73l-8-27H58l-8 27L39 36z" fill="#38bdf8"/>
+</svg>
+EOF
+cp "$APPDIR/wasos.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/wasos.svg"
+
+should_skip_lib() {
+  local base="$1"
+  case "$base" in
+    linux-vdso*|ld-linux*|libc.so*|libm.so*|libmvec.so*|libdl.so*|libpthread.so*|librt.so*|libresolv.so*|libnss_*|\
+    libgcc_s.so*|libstdc++.so*|libasound.so*|libvulkan*|libGL*|libEGL*|libGLES*|libdrm*|libgbm*|\
+    libwayland*|libX11*|libxcb*|libXext*|libXrender*|libXfixes*|libXau*|libXdmcp*|\
+    libva*|libvdpau*|libOpenCL*|libsystemd*|libdbus*|libfontconfig*|libfreetype*|libexpat*|\
+    libglib*|libgobject*|libgio*|libgmodule*|libmount*|libblkid*|libffi*|libpcre2*|libz.so*|libseccomp*)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+echo "Copiando librerias dinamicas necesarias en usr/lib/..."
+for bin in "$APPDIR/usr/bin/wasos-desktop" "$APPDIR/usr/bin/wasos-abi-child" "$APPDIR/usr/bin/wasos-media-helper"; do
+  while IFS= read -r line; do
+    lib_path="$(awk '{ if ($2 == "=>") print $3 }' <<< "$line")"
+    [[ -n "$lib_path" && -f "$lib_path" ]] || continue
+    soname="$(awk '{ print $1 }' <<< "$line")"
+    [[ "$soname" != */* ]] || continue
+    if should_skip_lib "$soname"; then
+      continue
+    fi
+    if [[ ! -e "$APPDIR/usr/lib/$soname" ]]; then
+      cp -L "$lib_path" "$APPDIR/usr/lib/$soname"
+      chmod 0755 "$APPDIR/usr/lib/$soname"
+    fi
+  done < <(ldd "$bin")
+done
+
+APPIMAGETOOL=""
+if command -v appimagetool >/dev/null 2>&1; then
+  APPIMAGETOOL="$(command -v appimagetool)"
+else
+  TOOLS_DIR="$REPO_ROOT/target/tools"
+  mkdir -p "$TOOLS_DIR"
+  APPIMAGETOOL="$TOOLS_DIR/appimagetool-x86_64.AppImage"
+  if [[ ! -x "$APPIMAGETOOL" ]]; then
+    echo "Descargando appimagetool..."
+    curl -fsSL -o "$APPIMAGETOOL" \
+      "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+    chmod 0755 "$APPIMAGETOOL"
+  fi
+fi
+
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" --no-appstream "$APPDIR" "$OUT_APPIMAGE"
+rm -rf "$APPDIR"
+
+(
+  cd "$DIST_DIR"
+  artifacts=()
+  shopt -s nullglob
+  for f in *.tar.gz *.AppImage; do
+    artifacts+=("$f")
+  done
+  if [[ "${#artifacts[@]}" -gt 0 ]]; then
+    sha256sum "${artifacts[@]}" > "$SUMS_FILE"
+    sha256sum -c "$SUMS_FILE"
+  fi
+)
+
+echo "AppImage generado: $OUT_APPIMAGE"
+ls -lh "$OUT_APPIMAGE"
