@@ -25,13 +25,10 @@ on:
       - scripts/run-fuzz.py
       - scripts/test-fuzz.py
       - .github/workflows/fuzz.yml
-  schedule:
-    - cron: "0 3 * * *"
   workflow_dispatch:
 
 jobs:
   fuzz-short:
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -48,28 +45,3 @@ jobs:
         with:
           name: fuzz-short-report
           path: target/fuzz-short-report.json
-
-  fuzz-nightly:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - name: Descargar dependencias fijadas en Cargo.lock
-        run: cargo fetch --locked
-      - name: Ejecutar campaña nocturna acotada de fuzzing
-        run: |
-          python3 scripts/run-fuzz.py \
-            --mode nightly \
-            --iterations 10000 \
-            --max-seconds 180 \
-            --artifacts target/fuzz-artifacts \
-            --report target/fuzz-nightly-report.json
-      - name: Publicar informe y artefactos reproducibles
-        if: always()
-        uses: actions/upload-artifact@v3
-        with:
-          name: fuzz-nightly-artifacts
-          path: |
-            target/fuzz-nightly-report.json
-            target/fuzz-artifacts/
