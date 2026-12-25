@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use wasos_protocol::{
-    ClipboardLimits, FocusTarget, InputError, InputEvent, InputLimits, Provider, SessionId,
-    validate_clipboard_text,
+    ClipboardLimits, FocusTarget, GamepadEvent, GamepadSnapshot, InputError, InputEvent,
+    InputLimits, Provider, SessionId, validate_clipboard_text,
 };
 
 pub const INPUT_PROVIDER_ID: u64 = 8;
@@ -19,6 +19,7 @@ pub struct InputRouter {
     focus: FocusTarget,
     queues: BTreeMap<u64, VecDeque<InputEvent>>,
     total_queued: usize,
+    gamepad_states: [GamepadSnapshot; 4],
 }
 
 impl Default for InputRouter {
@@ -49,6 +50,7 @@ impl InputRouter {
             focus: FocusTarget::None,
             queues: BTreeMap::new(),
             total_queued: 0,
+            gamepad_states: [GamepadSnapshot::empty(); 4],
         }
     }
 
@@ -68,7 +70,20 @@ impl InputRouter {
             focus: FocusTarget::None,
             queues: BTreeMap::new(),
             total_queued: 0,
+            gamepad_states: [GamepadSnapshot::empty(); 4],
         })
+    }
+
+    pub fn set_gamepad_states(&mut self, states: [GamepadSnapshot; 4]) {
+        self.gamepad_states = states;
+    }
+
+    pub fn gamepad_states_for(&self, caller: SessionId) -> [GamepadSnapshot; 4] {
+        if self.focus == FocusTarget::Session(caller) {
+            self.gamepad_states
+        } else {
+            [GamepadSnapshot::empty(); 4]
+        }
     }
 
     pub fn set_clipboard_limits(&mut self, limits: ClipboardLimits) -> Result<(), InputError> {
@@ -252,6 +267,50 @@ impl InputRouter {
             FocusTarget::Session(sid) => sid,
         };
         event.validate(self.limits.max_text_chars)?;
+        match event {
+            InputEvent::Gamepad(GamepadEvent::Button {
+                pad,
+                button,
+                pressed,
+            }) => {
+                if (pad as usize) < 4 {
+                    let st = &mut self.gamepad_states[pad as usize];
+                    st.connected = true;
+                    if button < 32 {
+                        let mask = 1u32 << button;
+                        if pressed {
+                            st.buttons |= mask;
+                        } else {
+                            st.buttons &= !mask;
+                        }
+                    }
+                }
+            }
+            InputEvent::Gamepad(GamepadEvent::Axis { pad, axis, value }) => {
+                if (pad as usize) < 4 && (axis as usize) < 8 {
+                    let st = &mut self.gamepad_states[pad as usize];
+                    st.connected = true;
+                    st.axes[axis as usize] = value;
+                }
+                // Coalescer eventos de eje en cola para no desbordar el límite de 64 por ruido.
+                if let Some(queue) = self.queues.get_mut(&target.0) {
+                    for existing in queue.iter_mut() {
+                        if let InputEvent::Gamepad(GamepadEvent::Axis {
+                            pad: p,
+                            axis: a,
+                            value: v,
+                        }) = existing
+                            && *p == pad
+                            && *a == axis
+                        {
+                            *v = value;
+                            return Ok(target);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
         if self.total_queued >= self.limits.max_total_queued
             || self.queued_for(target) >= self.limits.max_queue_per_session
         {

@@ -22,9 +22,9 @@ use wasmtime::{
 };
 use wasos_protocol::{
     AbiError, AbiEvent, AbiFrameReport, AbiLimits, AbiNavRequest, AudioBridge, AudioStreamId,
-    ClipboardBridge, FetchBridge, FetchRequestId, FileHandle, FileRights, FsBridge, GpuBridge,
-    GpuHandle, MediaAbiBridge, ReadRequestId, ResourceBridge, SessionId, StorageAbiBridge,
-    WsBridge, WsChannelId,
+    ClipboardBridge, FetchBridge, FetchRequestId, FileHandle, FileRights, FsBridge,
+    GamepadSnapshot, GpuBridge, GpuHandle, MediaAbiBridge, ReadRequestId, ResourceBridge,
+    SessionId, StorageAbiBridge, WsBridge, WsChannelId,
 };
 
 pub const ABI_PROVIDER_ID: u64 = 15;
@@ -37,6 +37,7 @@ pub(super) struct AbiHostState {
     pub(super) limits: AbiLimits,
     pub(super) events: VecDeque<AbiEvent>,
     pub(super) events_consumed: usize,
+    pub(super) gamepads: [GamepadSnapshot; 4],
     pub(super) now_ms: u64,
     pub(super) frame_seq: u64,
     pub(super) pending_frame: Option<(u32, u32, Vec<u8>)>,
@@ -211,6 +212,7 @@ impl AbiInstance {
             limits,
             events: VecDeque::new(),
             events_consumed: 0,
+            gamepads: [GamepadSnapshot::empty(); 4],
             now_ms: 0,
             frame_seq: 0,
             pending_frame: None,
@@ -394,6 +396,10 @@ impl AbiInstance {
             frame_fn,
             on_demand: validated.on_demand,
         })
+    }
+
+    pub(crate) fn set_gamepad_states(&mut self, states: [GamepadSnapshot; 4]) {
+        self.store.data_mut().gamepads = states;
     }
 
     #[allow(dead_code, clippy::too_many_arguments)]

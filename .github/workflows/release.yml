@@ -1,0 +1,106 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Versión / tag del release (ej. v0.1.0)
+        required: true
+        default: v0.1.0
+      publish:
+        description: Publicar artefactos en Releases (Gitea/GitHub)
+        type: boolean
+        required: true
+        default: true
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Linux x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verificar toolchain Rust y dependencias nativas
+        run: |
+          set -euo pipefail
+          command -v cargo >/dev/null
+          command -v rustc >/dev/null
+          if command -v apt-get >/dev/null 2>&1; then
+            missing=()
+            for pkg in pkg-config libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libasound2-dev; do
+              dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+            done
+            if [ "${#missing[@]}" -gt 0 ]; then
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends "${missing[@]}"
+            fi
+          fi
+
+      - name: Validar perfil y puertas de seguridad
+        run: |
+          set -euo pipefail
+          ./dev --local check
+          ./dev --local case wasos-app release_ --test release --all-features
+
+      - name: Empaquetar release (Linux x86_64)
+        id: pkg
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.tag }}"
+          else
+            VERSION="${GITHUB_REF_NAME}"
+          fi
+          ./scripts/package-release.sh "$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tarball=dist/wasos-${VERSION}-linux-x86_64.tar.gz" >> "$GITHUB_OUTPUT"
+
+      - name: Publicar release y subir artefactos (Gitea/GitHub)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+          TARBALL: ${{ steps.pkg.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          API="${GITHUB_API_URL%/}/repos/${GITHUB_REPOSITORY}"
+          AUTH="Authorization: token ${GITHUB_TOKEN}"
+
+          # Buscar si ya existe un release para este tag (idempotente)
+          REL_JSON="$(curl -sfS -H "$AUTH" "${API}/releases/tags/${VERSION}" || true)"
+          if [ -z "$REL_JSON" ]; then
+            PAYLOAD="$(python3 -c 'import json,os; v=os.environ["VERSION"]; print(json.dumps({"tag_name": v, "name": f"WasOS {v}", "body": f"Release automatizado WasOS {v} (linux-x86_64, GPL-3.0-or-later).", "draft": False, "prerelease": False}))')"
+            REL_JSON="$(curl -sfS -X POST -H "$AUTH" -H "Content-Type: application/json" -d "$PAYLOAD" "${API}/releases")"
+          fi
+
+          REL_ID="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' <<< "$REL_JSON")"
+          UPLOAD_URL="$(python3 -c 'import json,sys; u=json.load(sys.stdin).get("upload_url",""); print(u.split("{",1)[0])' <<< "$REL_JSON")"
+
+          upload_asset() {
+            local file="$1"
+            local name
+            name="$(basename "$file")"
+            if [[ "$UPLOAD_URL" == http* ]]; then
+              curl -sfS -X POST -H "$AUTH" -H "Content-Type: application/octet-stream" \
+                --data-binary "@${file}" \
+                "${UPLOAD_URL}?name=${name}" >/dev/null
+            else
+              curl -sfS -X POST -H "$AUTH" \
+                -F "attachment=@${file}" \
+                "${API}/releases/${REL_ID}/assets?name=${name}" >/dev/null
+            fi
+          }
+
+          upload_asset "$TARBALL"
+          upload_asset "dist/SHA256SUMS.txt"
+          echo "Publicado WasOS ${VERSION} en ${GITHUB_REPOSITORY}"

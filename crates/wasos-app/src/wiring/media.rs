@@ -225,6 +225,17 @@ impl MediaBackend for MediaAdapter {
         })
     }
 
+    fn seek_streams(
+        &mut self,
+        session: SessionId,
+        handle: u64,
+        position_ms: u64,
+        read_range: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, MediaError>,
+    ) -> Result<(), MediaError> {
+        self.inner
+            .seek_streams(session, handle, position_ms, read_range)
+    }
+
     fn close_helper_session(&mut self, session: SessionId, handle: u64) -> Result<(), MediaError> {
         self.inner.close_helper_session(session, handle)
     }

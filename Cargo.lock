@@ -2156,6 +2156,7 @@ dependencies = [
 name = "wasos-gpu"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "libc",
  "wasos-protocol",
  "wgpu",

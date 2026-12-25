@@ -2,7 +2,11 @@
 
 #![no_std]
 
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+compile_error!("wasos-sdk requiere wasm32 monohilo sin shared-memory atomics");
+
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(target_arch = "wasm32")]
 mod raw;
@@ -16,22 +20,48 @@ pub trait App {
 }
 
 /// Contenedor interno para el estado global de una app monohilo en `wasm32`.
+/// Protege contra reentrada y acceso concurrente mediante guarda RAII atómica.
 #[doc(hidden)]
 pub struct AppCell<T> {
     inner: UnsafeCell<T>,
+    in_use: AtomicBool,
+}
+
+struct BorrowGuard<'a>(&'a AtomicBool);
+
+impl Drop for BorrowGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 impl<T> AppCell<T> {
     pub const fn new(value: T) -> Self {
         Self {
             inner: UnsafeCell::new(value),
+            in_use: AtomicBool::new(false),
         }
     }
 
-    /// Solo seguro en `wasm32` monohilo donde el host no reentra `wasos_init`/`wasos_frame`.
-    #[allow(clippy::mut_from_ref)]
-    pub unsafe fn get_mut(&self) -> &mut T {
-        unsafe { &mut *self.inner.get() }
+    /// Intenta prestar `&mut T` de forma exclusiva; devuelve `None` si ya hay un préstamo activo.
+    pub fn try_with_mut<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        if self
+            .in_use
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return None;
+        }
+        let _guard = BorrowGuard(&self.in_use);
+        // SAFETY: `in_use` garantiza exclusividad mientras `_guard` permanezca vivo.
+        let value = unsafe { &mut *self.inner.get() };
+        Some(f(value))
+    }
+
+    /// Presta `&mut T` de forma exclusiva y aborta/entra en pánico ante reentrada o concurrencia.
+    pub fn with_mut<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        self.try_with_mut(f)
+            .expect("reentrada o acceso concurrente prohibido en AppCell")
     }
 }
 
@@ -49,17 +79,13 @@ macro_rules! export_app {
         pub extern "C" fn wasos_init(width: i32, height: i32) {
             let w = width.max(0) as u32;
             let h = height.max(0) as u32;
-            // SAFETY: wasm32 en WasOS es monohilo y no reentra exports.
-            let app = unsafe { WASOS_APP_INSTANCE.get_mut() };
-            $crate::App::init(app, w, h);
+            WASOS_APP_INSTANCE.with_mut(|app| $crate::App::init(app, w, h));
         }
 
         #[unsafe(no_mangle)]
         pub extern "C" fn wasos_frame(dt_ms: i32) {
             let dt = dt_ms.max(0) as u32;
-            // SAFETY: wasm32 en WasOS es monohilo y no reentra exports.
-            let app = unsafe { WASOS_APP_INSTANCE.get_mut() };
-            $crate::App::frame(app, dt);
+            WASOS_APP_INSTANCE.with_mut(|app| $crate::App::frame(app, dt));
         }
 
         #[cfg(target_arch = "wasm32")]
@@ -201,17 +227,46 @@ pub mod input {
     pub enum Event {
         KeyDown(u32),
         KeyUp(u32),
-        MouseMove { x: u32, y: u32 },
-        MouseDown { x: u32, y: u32 },
-        MouseUp { x: u32, y: u32 },
+        MouseMove {
+            x: u32,
+            y: u32,
+        },
+        MouseDown {
+            x: u32,
+            y: u32,
+        },
+        MouseUp {
+            x: u32,
+            y: u32,
+        },
         Text(char),
         Wheel(i32),
-        Resize { width: u32, height: u32 },
-        ImePreedit { cursor_bytes: u32, char_index: u32, ch: char },
+        Resize {
+            width: u32,
+            height: u32,
+        },
+        ImePreedit {
+            cursor_bytes: u32,
+            char_index: u32,
+            ch: char,
+        },
         ImeCancel,
-        GamepadButton { index: u32, button: u32, state: u32 },
-        GamepadAxis { index: u32, axis: u32, value: i32 },
-        Unknown { kind: u32, a: u32, b: u32, c: u32 },
+        GamepadButton {
+            index: u32,
+            button: u32,
+            state: u32,
+        },
+        GamepadAxis {
+            index: u32,
+            axis: u32,
+            value: i32,
+        },
+        Unknown {
+            kind: u32,
+            a: u32,
+            b: u32,
+            c: u32,
+        },
     }
 
     pub fn poll() -> Option<Event> {
@@ -231,20 +286,75 @@ pub mod input {
                 5 => Event::MouseUp { x: a, y: b },
                 6 => Event::Text(char::from_u32(c).unwrap_or('\0')),
                 7 => Event::Wheel(a as i32),
-                8 => Event::Resize { width: a, height: b },
+                8 => Event::Resize {
+                    width: a,
+                    height: b,
+                },
                 9 => Event::ImePreedit {
                     cursor_bytes: a,
                     char_index: b,
                     ch: char::from_u32(c).unwrap_or('\0'),
                 },
                 10 => Event::ImeCancel,
-                11 => Event::GamepadButton { index: a, button: b, state: c },
-                12 => Event::GamepadAxis { index: a, axis: b, value: c as i32 },
+                11 => Event::GamepadButton {
+                    index: a,
+                    button: b,
+                    state: c,
+                },
+                12 => Event::GamepadAxis {
+                    index: a,
+                    axis: b,
+                    value: c as i32,
+                },
                 _ => Event::Unknown { kind, a, b, c },
             })
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            None
+        }
+    }
+
+    /// Estado instantáneo de un mando (`0..=3`) en el frame actual.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct GamepadState {
+        pub buttons: u32,
+        pub axes: [i16; 8],
+    }
+
+    impl GamepadState {
+        pub const fn is_pressed(&self, button: u8) -> bool {
+            button < 32 && (self.buttons & (1u32 << button)) != 0
+        }
+
+        pub const fn axis(&self, axis: u8) -> i16 {
+            if (axis as usize) < 8 {
+                self.axes[axis as usize]
+            } else {
+                0
+            }
+        }
+    }
+
+    pub fn gamepad_state(pad: u8) -> Option<GamepadState> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut raw = [0u8; 24];
+            let got = unsafe { super::raw::gamepad_state(pad as i32, raw.as_mut_ptr() as i32) };
+            if got != 1 {
+                return None;
+            }
+            let buttons = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
+            let mut axes = [0i16; 8];
+            for (i, slot) in axes.iter_mut().enumerate() {
+                let off = 8 + i * 2;
+                *slot = i16::from_le_bytes([raw[off], raw[off + 1]]);
+            }
+            Some(GamepadState { buttons, axes })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = pad;
             None
         }
     }
@@ -559,9 +669,7 @@ pub mod net {
     pub fn ws_send(id: i64, kind: i32, payload: &[u8]) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe {
-                super::raw::ws_send(id, kind, payload.as_ptr() as i32, payload.len() as i32)
-            }
+            unsafe { super::raw::ws_send(id, kind, payload.as_ptr() as i32, payload.len() as i32) }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -789,7 +897,12 @@ pub mod gpu {
         #[cfg(target_arch = "wasm32")]
         {
             unsafe {
-                super::raw::gpu_write_buffer(handle, offset, data.as_ptr() as i32, data.len() as i32)
+                super::raw::gpu_write_buffer(
+                    handle,
+                    offset,
+                    data.as_ptr() as i32,
+                    data.len() as i32,
+                )
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -897,5 +1010,77 @@ pub mod gpu {
             let _ = handle;
             -1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::AppCell;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    #[test]
+    fn sdk_single_thread_and_sequential_calls() {
+        let cell = AppCell::new(0u32);
+        cell.with_mut(|v| *v += 1);
+        assert_eq!(
+            cell.try_with_mut(|v| {
+                *v += 10;
+                *v
+            }),
+            Some(11)
+        );
+
+        // Un pánico dentro del callback debe liberar la guarda RAII para llamadas posteriores.
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            cell.with_mut(|_| panic!("fallo simulado"));
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(cell.with_mut(|v| *v), 11);
+    }
+
+    #[test]
+    fn sdk_reentrancy_and_concurrent_attack() {
+        let cell = AppCell::new(0usize);
+
+        // Reentrada directa con try_with_mut devuelve None sin aliasing.
+        let inner = cell.with_mut(|v| {
+            *v = 42;
+            cell.try_with_mut(|_| ())
+        });
+        assert_eq!(inner, None);
+        assert_eq!(cell.with_mut(|v| *v), 42);
+
+        // Reentrada directa con with_mut entra en pánico y libera la guarda al desenrollar.
+        let nested_panic = catch_unwind(AssertUnwindSafe(|| {
+            cell.with_mut(|_| {
+                cell.with_mut(|_| {});
+            });
+        }));
+        assert!(nested_panic.is_err());
+        assert_eq!(cell.with_mut(|v| *v), 42);
+
+        // Acceso concurrente desde 4 hilos: nunca deben solaparse dos préstamos mutables.
+        let active = AtomicUsize::new(0);
+        let max_active = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for _ in 0..10_000 {
+                        let _ = cell.try_with_mut(|v| {
+                            let cur = active.fetch_add(1, Ordering::AcqRel) + 1;
+                            max_active.fetch_max(cur, Ordering::AcqRel);
+                            *v += 1;
+                            active.fetch_sub(1, Ordering::AcqRel);
+                        });
+                    }
+                });
+            }
+        });
+        assert_eq!(max_active.load(Ordering::Acquire), 1);
+        assert_eq!(active.load(Ordering::Acquire), 0);
+        assert!(cell.with_mut(|v| *v) > 0);
     }
 }

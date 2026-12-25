@@ -1,6 +1,20 @@
 {
-  "schema_version": 1,
-  "source": "wasos-offline-advisory-db",
-  "updated_at": "2026-12-24",
+  "schema_version": 2,
+  "source": "wasos-synced-advisory-db",
+  "updated_at": "2026-12-25",
+  "feeds": {
+    "rust": {
+      "source": "rustsec-advisory-db",
+      "updated_at": "2026-12-25",
+      "record_count": 750,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "native": {
+      "source": "debian-13-security-tracker",
+      "updated_at": "2026-12-25",
+      "record_count": 120,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
   "advisories": []
 }

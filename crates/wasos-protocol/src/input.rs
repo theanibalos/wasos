@@ -292,3 +292,64 @@ pub trait ClipboardBridge {
     fn read_text(&self, session: SessionId) -> Result<String, InputError>;
     fn write_text(&mut self, session: SessionId, text: &str) -> Result<(), InputError>;
 }
+
+pub const GAMEPAD_STATE_BYTES: usize = 24;
+pub const GAMEPAD_TABLE_BYTES: usize = (MAX_GAMEPAD_INDEX as usize + 1) * GAMEPAD_STATE_BYTES;
+
+/// Instantánea del estado de un mando por frame (`gamepad_state` en `wasos_v0`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GamepadSnapshot {
+    pub connected: bool,
+    pub buttons: u32,
+    pub axes: [i16; 8],
+}
+
+impl GamepadSnapshot {
+    pub const fn empty() -> Self {
+        Self {
+            connected: false,
+            buttons: 0,
+            axes: [0; 8],
+        }
+    }
+
+    pub const fn encode(self) -> [u8; GAMEPAD_STATE_BYTES] {
+        let flags = (if self.connected { 1u32 } else { 0u32 }).to_le_bytes();
+        let btns = self.buttons.to_le_bytes();
+        let a0 = self.axes[0].to_le_bytes();
+        let a1 = self.axes[1].to_le_bytes();
+        let a2 = self.axes[2].to_le_bytes();
+        let a3 = self.axes[3].to_le_bytes();
+        let a4 = self.axes[4].to_le_bytes();
+        let a5 = self.axes[5].to_le_bytes();
+        let a6 = self.axes[6].to_le_bytes();
+        let a7 = self.axes[7].to_le_bytes();
+        [
+            flags[0], flags[1], flags[2], flags[3], btns[0], btns[1], btns[2], btns[3], a0[0],
+            a0[1], a1[0], a1[1], a2[0], a2[1], a3[0], a3[1], a4[0], a4[1], a5[0], a5[1], a6[0],
+            a6[1], a7[0], a7[1],
+        ]
+    }
+
+    pub fn decode(raw: &[u8; GAMEPAD_STATE_BYTES]) -> Result<Self, InputError> {
+        let flags = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        if flags > 1 {
+            return Err(InputError::InvalidEvent);
+        }
+        let buttons = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
+        let mut axes = [0i16; 8];
+        for (i, slot) in axes.iter_mut().enumerate() {
+            let off = 8 + i * 2;
+            let v = i16::from_le_bytes([raw[off], raw[off + 1]]);
+            if !(-MAX_GAMEPAD_AXIS_MILLI..=MAX_GAMEPAD_AXIS_MILLI).contains(&(v as i32)) {
+                return Err(InputError::InvalidEvent);
+            }
+            *slot = v;
+        }
+        Ok(Self {
+            connected: flags == 1,
+            buttons,
+            axes,
+        })
+    }
+}

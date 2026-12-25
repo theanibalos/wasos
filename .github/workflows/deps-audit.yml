@@ -8,6 +8,7 @@ on:
       - crates/**/Cargo.toml
       - scripts/build-media-helper.sh
       - scripts/audit-deps.py
+      - scripts/sync-deps-advisories.py
       - scripts/deps-audit-policy.json
       - scripts/deps-advisories.json
       - .github/workflows/deps-audit.yml
@@ -18,6 +19,7 @@ on:
       - crates/**/Cargo.toml
       - scripts/build-media-helper.sh
       - scripts/audit-deps.py
+      - scripts/sync-deps-advisories.py
       - scripts/deps-audit-policy.json
       - scripts/deps-advisories.json
       - .github/workflows/deps-audit.yml

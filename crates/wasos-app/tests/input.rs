@@ -554,11 +554,10 @@ fn desktop_gamepad_hotplug() {
 
     host.dispatch_input(btn_down.clone()).unwrap();
     host.dispatch_input(axis_min.clone()).unwrap();
-    host.dispatch_input(axis_max.clone()).unwrap();
-    host.dispatch_input(btn_up.clone()).unwrap();
-
     assert_eq!(host.poll_tab_input(tab), Ok(Some(btn_down)));
     assert_eq!(host.poll_tab_input(tab), Ok(Some(axis_min)));
+    host.dispatch_input(axis_max.clone()).unwrap();
+    host.dispatch_input(btn_up.clone()).unwrap();
     assert_eq!(host.poll_tab_input(tab), Ok(Some(axis_max)));
     assert_eq!(host.poll_tab_input(tab), Ok(Some(btn_up)));
 

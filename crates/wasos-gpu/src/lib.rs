@@ -2,6 +2,8 @@
 
 mod bridge;
 mod commands;
+#[cfg(target_os = "linux")]
+mod dmabuf;
 mod pipeline;
 mod present;
 mod process;
@@ -67,6 +69,18 @@ pub(crate) struct GpuPipelineResource {
     pub(crate) textures: Option<texture::TextureBindings>,
 }
 
+pub(crate) struct OffscreenTargets {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) color_tex: wgpu::Texture,
+    pub(crate) color_view: wgpu::TextureView,
+    pub(crate) _depth_tex: wgpu::Texture,
+    pub(crate) depth_view: wgpu::TextureView,
+    pub(crate) readback_buf: wgpu::Buffer,
+    pub(crate) padded_row: u32,
+    pub(crate) readback_size: u64,
+}
+
 pub(crate) struct GpuDeviceState {
     _instance: wgpu::Instance,
     device: wgpu::Device,
@@ -78,6 +92,9 @@ pub(crate) struct GpuDeviceState {
     buffers: BTreeMap<u32, GpuBufferResource>,
     shaders: BTreeMap<u32, GpuShaderResource>,
     pipelines: BTreeMap<u32, GpuPipelineResource>,
+    offscreen: Option<OffscreenTargets>,
+    #[cfg(target_os = "linux")]
+    dmabuf: Option<dmabuf::DmabufExportTarget>,
 }
 
 #[derive(Default)]
@@ -233,10 +250,11 @@ impl GpuService {
         if let Some(counts) = self.session_counts.get_mut(&session.0)
             && counts.inflight_work > 0
         {
-            self.total_inflight_work = self
-                .total_inflight_work
-                .saturating_sub(counts.inflight_work);
+            let done = counts.inflight_work;
+            self.total_inflight_work = self.total_inflight_work.saturating_sub(done);
             counts.inflight_work = 0;
+            counts.command_submissions = counts.command_submissions.saturating_sub(done);
+            self.total_command_submissions = self.total_command_submissions.saturating_sub(done);
             // El readback esperó a toda la cola. Desvincular callbacks anteriores.
             counts.window_queued = 0;
             counts.window_done = Arc::default();
@@ -304,6 +322,7 @@ impl GpuService {
             state.textures.clear();
             state.shaders.clear();
             state.pipelines.clear();
+            state.offscreen = None;
         }
     }
 
@@ -424,68 +443,114 @@ impl GpuService {
         )
     }
 
-    /// Renderiza el último frame enviado de `session` a una textura offscreen RGBA8 (para pruebas).
+    /// Renderiza el último frame enviado de `session` a una textura offscreen RGBA8 (para pruebas y composición aislada).
     pub fn render_session_offscreen(
         &mut self,
         session: SessionId,
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, GpuError> {
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or(GpuError::InvalidArgument)?;
         if width == 0 || height == 0 || width > 4096 || height > 4096 {
             return Err(GpuError::InvalidArgument);
         }
+        let mut pixels = vec![0u8; expected];
+        self.render_session_offscreen_into(session, width, height, &mut pixels)?;
+        Ok(pixels)
+    }
+
+    pub fn render_session_offscreen_into(
+        &mut self,
+        session: SessionId,
+        width: u32,
+        height: u32,
+        dst: &mut [u8],
+    ) -> Result<(), GpuError> {
+        if width == 0 || height == 0 || width > 4096 || height > 4096 {
+            return Err(GpuError::InvalidArgument);
+        }
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or(GpuError::InvalidArgument)?;
+        if dst.len() < expected {
+            return Err(GpuError::InvalidArgument);
+        }
         self.ensure_device()?;
-        let state = self.state.as_ref().ok_or(GpuError::DeviceUnavailable)?;
+        let state = self.state.as_mut().ok_or(GpuError::DeviceUnavailable)?;
         let cmds = self
             .pending_frames
             .get(&session.0)
             .ok_or(GpuError::InvalidArgument)?;
 
-        let color_tex = state.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("wasos-offscreen-color"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            texture_binding_view_dimension: None,
-            view_formats: &[],
-        });
-        let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
-
-        let depth_tex = state.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("wasos-offscreen-depth"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            texture_binding_view_dimension: None,
-            view_formats: &[],
-        });
-        let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
-
         let unpadded_row = width.checked_mul(4).ok_or(GpuError::InvalidArgument)?;
-        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let padded_row = unpadded_row.div_ceil(align) * align;
-        let readback_size = (padded_row as u64) * (height as u64);
-        let readback_buf = state.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("wasos-offscreen-readback"),
-            size: readback_size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let needs_recreate = state
+            .offscreen
+            .as_ref()
+            .is_none_or(|t| t.width != width || t.height != height);
+        if needs_recreate {
+            let color_tex = state.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("wasos-offscreen-color"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                texture_binding_view_dimension: None,
+                view_formats: &[],
+            });
+            let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
+            let depth_tex = state.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("wasos-offscreen-depth"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                texture_binding_view_dimension: None,
+                view_formats: &[],
+            });
+            let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+            let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let padded_row = unpadded_row.div_ceil(align) * align;
+            let readback_size = (padded_row as u64) * (height as u64);
+            let readback_buf = state.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("wasos-offscreen-readback"),
+                size: readback_size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            state.offscreen = Some(OffscreenTargets {
+                width,
+                height,
+                color_tex,
+                color_view,
+                _depth_tex: depth_tex,
+                depth_view,
+                readback_buf,
+                padded_row,
+                readback_size,
+            });
+        }
+
+        let target = state.offscreen.as_ref().ok_or(GpuError::RenderFailed)?;
+        let padded_row = target.padded_row;
+        let readback_size = target.readback_size;
         let mut encoder = state
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -494,21 +559,21 @@ impl GpuService {
         encode_session_pass(
             state,
             &mut encoder,
-            &color_view,
-            &depth_view,
+            &target.color_view,
+            &target.depth_view,
             width,
             height,
             cmds,
         );
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &color_tex,
+                texture: &target.color_tex,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
-                buffer: &readback_buf,
+                buffer: &target.readback_buf,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded_row),
@@ -525,31 +590,171 @@ impl GpuService {
 
         let status = Arc::new(std::sync::Mutex::new(None));
         let status_cb = Arc::clone(&status);
-        readback_buf.map_async(wgpu::MapMode::Read, .., move |res| {
-            *status_cb.lock().unwrap() = Some(res.is_ok());
-        });
+        target
+            .readback_buf
+            .map_async(wgpu::MapMode::Read, .., move |res| {
+                *status_cb.lock().unwrap() = Some(res.is_ok());
+            });
         state
             .device
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(|_| GpuError::RenderFailed)?;
         if !status.lock().unwrap().unwrap_or(false) {
+            target.readback_buf.unmap();
             return Err(GpuError::RenderFailed);
         }
 
-        let mapped = readback_buf
+        let mapped = target
+            .readback_buf
             .get_mapped_range(0..readback_size)
             .map_err(|_| GpuError::RenderFailed)?;
-        let mut pixels = vec![0u8; (unpadded_row as usize) * (height as usize)];
+        let out = &mut dst[..expected];
         for row in 0..(height as usize) {
             let src_start = row * (padded_row as usize);
             let dst_start = row * (unpadded_row as usize);
-            pixels[dst_start..dst_start + (unpadded_row as usize)]
+            out[dst_start..dst_start + (unpadded_row as usize)]
                 .copy_from_slice(&mapped[src_start..src_start + (unpadded_row as usize)]);
         }
         drop(mapped);
-        readback_buf.unmap();
+        target.readback_buf.unmap();
         self.complete_session_inflight(session);
-        Ok(pixels)
+        Ok(())
+    }
+
+    /// Renderiza en `OffscreenTargets::color_tex` y copia VRAM→VRAM hacia una textura
+    /// DMA-BUF exportada (cero copia CPU). Solo devuelve `Some(fd)` cuando se crea o
+    /// redimensiona la superficie compartida.
+    #[cfg(target_os = "linux")]
+    pub fn render_session_dmabuf(
+        &mut self,
+        session: SessionId,
+        width: u32,
+        height: u32,
+    ) -> Result<
+        (
+            Option<std::os::unix::io::OwnedFd>,
+            u64,
+            wasos_protocol::GpuSharedSurfaceDesc,
+        ),
+        GpuError,
+    > {
+        if width == 0 || height == 0 || width > 4096 || height > 4096 {
+            return Err(GpuError::InvalidArgument);
+        }
+        self.ensure_device()?;
+        let state = self.state.as_mut().ok_or(GpuError::DeviceUnavailable)?;
+        let cmds = self
+            .pending_frames
+            .get(&session.0)
+            .ok_or(GpuError::InvalidArgument)?;
+
+        let unpadded_row = width.checked_mul(4).ok_or(GpuError::InvalidArgument)?;
+        let needs_offscreen = state
+            .offscreen
+            .as_ref()
+            .is_none_or(|t| t.width != width || t.height != height);
+        if needs_offscreen {
+            let color_tex = state.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("wasos-offscreen-color"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                texture_binding_view_dimension: None,
+                view_formats: &[],
+            });
+            let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let depth_tex = state.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("wasos-offscreen-depth"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                texture_binding_view_dimension: None,
+                view_formats: &[],
+            });
+            let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let padded_row = unpadded_row.div_ceil(align) * align;
+            let readback_size = (padded_row as u64) * (height as u64);
+            let readback_buf = state.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("wasos-offscreen-readback"),
+                size: readback_size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            state.offscreen = Some(OffscreenTargets {
+                width,
+                height,
+                color_tex,
+                color_view,
+                _depth_tex: depth_tex,
+                depth_view,
+                readback_buf,
+                padded_row,
+                readback_size,
+            });
+        }
+
+        let mut new_fd = None;
+        let needs_dmabuf = state
+            .dmabuf
+            .as_ref()
+            .is_none_or(|d| d.width != width || d.height != height);
+        if needs_dmabuf {
+            let next_gen = state.dmabuf.as_ref().map_or(1, |d| d.generation + 1);
+            let (export, fd) =
+                dmabuf::create_dmabuf_export(&state.device, width, height, next_gen)?;
+            state.dmabuf = Some(export);
+            new_fd = Some(fd);
+        }
+
+        let target = state.offscreen.as_ref().ok_or(GpuError::RenderFailed)?;
+        let dmabuf = state.dmabuf.as_ref().ok_or(GpuError::RenderFailed)?;
+        let mut encoder = state
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("wasos-dmabuf-encoder"),
+            });
+        encode_session_pass(
+            state,
+            &mut encoder,
+            &target.color_view,
+            &target.depth_view,
+            width,
+            height,
+            cmds,
+        );
+        encoder.copy_texture_to_texture(
+            target.color_tex.as_image_copy(),
+            dmabuf.texture.as_image_copy(),
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        state.queue.submit([encoder.finish()]);
+        state
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|_| GpuError::RenderFailed)?;
+        let generation = dmabuf.generation;
+        let desc = dmabuf.desc;
+        self.complete_session_inflight(session);
+        Ok((new_fd, generation, desc))
     }
 
     pub(crate) fn ensure_device(&mut self) -> Result<(), GpuError> {
@@ -583,12 +788,31 @@ fn request_adapter_and_device(
     instance: &wgpu::Instance,
     surface: Option<&wgpu::Surface<'_>>,
 ) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), GpuError> {
+    let high_perf = std::env::var_os("WASOS_GPU_HIGH_PERF").is_some_and(|v| v == "1");
+    let primary = if high_perf {
+        wgpu::PowerPreference::HighPerformance
+    } else {
+        wgpu::PowerPreference::LowPower
+    };
+    let secondary = if high_perf {
+        wgpu::PowerPreference::LowPower
+    } else {
+        wgpu::PowerPreference::HighPerformance
+    };
     let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
+        power_preference: primary,
         compatible_surface: surface,
         force_fallback_adapter: false,
         apply_limit_buckets: false,
     }))
+    .or_else(|_| {
+        block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: secondary,
+            compatible_surface: surface,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+    })
     .or_else(|_| {
         block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::LowPower,
@@ -648,5 +872,8 @@ fn build_device_state(
         buffers: BTreeMap::new(),
         shaders: BTreeMap::new(),
         pipelines: BTreeMap::new(),
+        offscreen: None,
+        #[cfg(target_os = "linux")]
+        dmabuf: None,
     }
 }

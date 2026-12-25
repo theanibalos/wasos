@@ -1,6 +1,6 @@
 # Checklist activo de WasOS
 
-**M35 activa · REL02 completado. GP03A completado. PERF02 en curso por petición del usuario.** M31–M34 completadas (puerta automatizada en verde). Bloqueos físicos abiertos: OS05 (M29, sin mando) y UX01 (M30, sin segundo equipo). Decisión humana de publicación separada en [docs/DECISION_PUBLICACION.md](docs/DECISION_PUBLICACION.md). Los [178 cierres acumulados (Fase 0–M30)](ROADMAP_DONE.md) conservan su evidencia y límites.
+**M35 completada · Todos los IDs técnicos cerrados (REL02, GP03A, PERF02, GP04, DEP02, SDK02 y OS05 físico).** M31–M35 en verde (`./dev --remote gate`). Único bloqueo físico abierto: UX01 (M30, sin segundo equipo). Decisión humana de publicación separada en [docs/DECISION_PUBLICACION.md](docs/DECISION_PUBLICACION.md). Los [178 cierres acumulados (Fase 0–M30)](ROADMAP_DONE.md) conservan su evidencia y límites.
 
 **Un ID por encargo.** Leer la fila y [su ficha de ejecución](docs/ENTREGAS.md) antes de editar. Solo se habilita el ID siguiente al registrar un cierre completo. Al terminar una fase, actualizar la fase activa y el siguiente ID en la cabecera y detenerse.
 
@@ -26,7 +26,7 @@ Actualizar en cada ID el [registro por componente](SECURITY.md#registro-por-comp
 
 ## M29 · Pendiente físico
 
-- [ ] **OS05 · D, A/src/desktop.rs, P/src/display.rs** *(bloqueado: sin mando SDL3 físico `/dev/input/js*`; código y pruebas automatizadas en verde)* Detectar conexión, desconexión y polling SDL3 con índices y ejes de IS02. `desktop_gamepad_hotplug` observa mando físico en la pestaña activa. `desktop_gamepad_activation_attack` comprueba que no activa navegación, archivos ni portapapeles y que no deja botones pulsados. Retirar input y display. [Ficha](docs/ENTREGAS.md#os05) · [Evidencia](docs/evidence/OS05.md)
+- [x] **OS05 · D, A/src/desktop.rs, P/src/display.rs** Detectar conexión, desconexión y polling SDL3 con índices y ejes de IS02. `desktop_gamepad_hotplug` observa mando físico en la pestaña activa. `desktop_gamepad_activation_attack` comprueba que no activa navegación, archivos ni portapapeles y que no deja botones pulsados. Retirar input y display. [Ficha](docs/ENTREGAS.md#os05) · [Evidencia](docs/evidence/OS05.md)
 
 ## M30 · Pendiente antes de M31
 
@@ -92,10 +92,10 @@ Alcance Q, P/src/gpu.rs si cambia el contrato, A/src/{host/gpu,wiring/gpu,deskto
 
 - [x] **REL02 · corrección de REL01 · A/src, A/tests/{release,removal}.rs, scripts de publicación y gate** Verificar el perfil de terceros desde el ejecutable sin reconfigurar el host en pruebas. `release_desktop_profile` y `release_desktop_override_rejected`. [Ficha](docs/ENTREGAS.md#rel02) · [Evidencia](docs/evidence/REL02.md)
 - [x] **GP03A · Q/src/{lib,bridge,present}.rs, A/src/host/{abi,media/fixture}.rs y A/tests/gpu_window.rs** Corregir el agotamiento de envíos y verificar presentación continua de juegos y vídeo sin pista de audio antes de integrar GP04. `gpu_window_continuous`, `gpu_window_quota_guard`, `gpu_window_desktop_apps` y `gpu_window_video`. [Evidencia](docs/evidence/GP03A.md) [Ficha](docs/ENTREGAS.md#gp03a)
-- [ ] **PERF02 · en curso · examples/egui_demo y www/egui_demo.wasm** Corregir el giro y medir los fotogramas dentro de la demo. `demo_frame_meter` y `demo_frame_meter_isolation`. [Ficha](docs/ENTREGAS.md#perf02) · [Evidencia parcial](docs/evidence/PERF02.md)
-- [ ] **GP04 · A, D, Q** Integrar presentación en ventana desde el auxiliar con composición de confianza. Mantener GPU apagada para terceros hasta ensayos físicos.
-- [ ] **DEP02 · scripts y CI** Sincronizar avisos Rust y nativos y bloquear fuentes vacías, incompletas o caducadas.
-- [ ] **SDK02 · sdk, scripts y CI** Verificar el contrato monohilo y la ausencia de reentrada, incluir el workspace del SDK en las pruebas remotas.
+- [x] **PERF02 · examples/egui_demo y www/egui_demo.wasm** Corregir el giro y medir los fotogramas dentro de la demo. `demo_frame_meter` y `demo_frame_meter_isolation`. [Ficha](docs/ENTREGAS.md#perf02) · [Evidencia](docs/evidence/PERF02.md)
+- [x] **GP04 · A, D, Q** Integrar presentación en ventana desde el auxiliar con composición de confianza. Mantener GPU apagada para terceros hasta ensayos físicos. `gpu_window_process_compose` y `gpu_window_process_crash_attack`. Retirar gpu y display. [Ficha](docs/ENTREGAS.md#gp04) · [Evidencia](docs/evidence/GP04.md)
+- [x] **DEP02 · scripts y CI** Sincronizar avisos Rust y nativos y bloquear fuentes vacías, incompletas o caducadas. [Ficha](docs/ENTREGAS.md#dep02) · [Evidencia](docs/evidence/DEP02.md)
+- [x] **SDK02 · sdk, scripts y CI** Verificar el contrato monohilo y la ausencia de reentrada, incluir el workspace del SDK en las pruebas remotas. [Ficha](docs/ENTREGAS.md#sdk02) · [Evidencia](docs/evidence/SDK02.md)
 
 Concretar cada ficha al habilitar su ID. La GPU bajo demanda sigue como experimento independiente.
 

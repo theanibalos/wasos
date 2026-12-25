@@ -114,6 +114,50 @@ def build_report(
             }
         )
 
+    schema_version = advisory_db.get("schema_version")
+    feeds_raw = advisory_db.get("feeds")
+    validated_feeds: dict[str, dict] = {}
+    if not isinstance(schema_version, int) or isinstance(schema_version, bool) or schema_version < 2:
+        reasons.append("INCOMPLETE_FEEDS")
+    if not isinstance(feeds_raw, dict):
+        reasons.append("INCOMPLETE_FEEDS")
+    else:
+        for eco in ("rust", "native"):
+            entry = feeds_raw.get(eco)
+            if not isinstance(entry, dict):
+                reasons.append("INCOMPLETE_FEEDS")
+                continue
+            src = entry.get("source")
+            cnt = entry.get("record_count")
+            upd = entry.get("updated_at")
+            if not isinstance(src, str) or not src.strip():
+                reasons.append("EMPTY_FEED")
+            if not isinstance(cnt, int) or isinstance(cnt, bool) or cnt <= 0:
+                reasons.append("EMPTY_FEED")
+            if not isinstance(upd, str) or not upd.strip():
+                reasons.append("INCOMPLETE_FEEDS")
+            else:
+                try:
+                    eco_date = parse_iso_date(upd, f"advisories.feeds.{eco}.updated_at")
+                    eco_age = (as_of - eco_date).days
+                    if eco_age < 0 or eco_age > max_db_age_days:
+                        reasons.append("STALE_DB")
+                except ValueError:
+                    reasons.append("STALE_DB")
+            validated_feeds[eco] = {
+                "source": src,
+                "updated_at": upd,
+                "record_count": cnt,
+                "sha256": entry.get("sha256"),
+            }
+
+    advisories_raw = advisory_db.get("advisories")
+    if not isinstance(advisories_raw, list):
+        reasons.append("EMPTY_FEED")
+        advisories_list: list[dict] = []
+    else:
+        advisories_list = advisories_raw
+
     db_updated_raw = advisory_db.get("updated_at", "")
     db_age_days: int | None = None
     try:
@@ -148,33 +192,67 @@ def build_report(
     exc_keys = {(e["advisory_id"], e["crate"]) for e in active_exceptions}
     findings: list[dict] = []
     applied_exceptions: list[dict] = []
-    for adv in advisory_db.get("advisories", []):
+    for adv in advisories_list:
+        if not isinstance(adv, dict):
+            reasons.append("INCOMPLETE_FEEDS")
+            continue
         adv_id = adv.get("id", "")
+        ecosystem = adv.get("ecosystem", "rust")
         crate_name = adv.get("crate", "")
         patterns = adv.get("versions", [])
-        for pkg in external_pkgs:
-            if pkg.get("name") != crate_name:
-                continue
-            ver = pkg.get("version", "")
-            if not version_matches(ver, patterns):
-                continue
-            if (adv_id, crate_name) in exc_keys:
-                matching = [
-                    e
-                    for e in active_exceptions
-                    if e["advisory_id"] == adv_id and e["crate"] == crate_name
-                ]
-                applied_exceptions.extend(matching)
-                continue
-            findings.append(
-                {
-                    "id": adv_id,
-                    "crate": crate_name,
-                    "version": ver,
-                    "severity": adv.get("severity", "unknown"),
-                    "summary": adv.get("summary", ""),
-                }
-            )
+        if ecosystem == "native":
+            target_lower = crate_name.lower()
+            for entry in native_inventory:
+                entry_name = entry["name"].lower()
+                pkg_cfg = (entry.get("pkg_config") or "").lower()
+                if entry_name != target_lower and pkg_cfg != target_lower:
+                    continue
+                ver = entry["detected_version"]
+                if not version_matches(ver, patterns):
+                    continue
+                if (adv_id, crate_name) in exc_keys:
+                    matching = [
+                        e
+                        for e in active_exceptions
+                        if e["advisory_id"] == adv_id and e["crate"] == crate_name
+                    ]
+                    applied_exceptions.extend(matching)
+                    continue
+                findings.append(
+                    {
+                        "id": adv_id,
+                        "ecosystem": "native",
+                        "crate": crate_name,
+                        "version": ver,
+                        "severity": adv.get("severity", "unknown"),
+                        "summary": adv.get("summary", ""),
+                    }
+                )
+        else:
+            for pkg in external_pkgs:
+                if pkg.get("name") != crate_name:
+                    continue
+                ver = pkg.get("version", "")
+                if not version_matches(ver, patterns):
+                    continue
+                if (adv_id, crate_name) in exc_keys:
+                    matching = [
+                        e
+                        for e in active_exceptions
+                        if e["advisory_id"] == adv_id and e["crate"] == crate_name
+                    ]
+                    applied_exceptions.extend(matching)
+                    continue
+                findings.append(
+                    {
+                        "id": adv_id,
+                        "ecosystem": "rust",
+                        "crate": crate_name,
+                        "version": ver,
+                        "severity": adv.get("severity", "unknown"),
+                        "summary": adv.get("summary", ""),
+                    }
+                )
 
     if findings:
         reasons.append("FLAGGED")
@@ -208,7 +286,8 @@ def build_report(
             "source": advisory_db.get("source"),
             "updated_at": db_updated_raw,
             "age_days": db_age_days,
-            "advisory_count": len(advisory_db.get("advisories", [])),
+            "advisory_count": len(advisories_list),
+            "feeds": validated_feeds,
         },
         "findings": findings,
         "exceptions": applied_exceptions,

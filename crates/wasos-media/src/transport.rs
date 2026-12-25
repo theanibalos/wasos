@@ -7,13 +7,13 @@ use crate::protocol::{
     TAG_AUDIO_EOF, TAG_AUDIO_FRAME_OK, TAG_AUDIO_OPEN_OK, TAG_BYE, TAG_BYE_OK, TAG_ERR, TAG_HELLO,
     TAG_HELLO_OK, TAG_NEXT_AUDIO_FRAME, TAG_NEXT_VIDEO_FRAME, TAG_OPEN_AUDIO, TAG_OPEN_MP4,
     TAG_OPEN_VIDEO, TAG_RANGE_OK, TAG_RANGE_REQ, TAG_RELEASE_AUDIO_FRAME, TAG_RELEASE_OK,
-    TAG_RELEASE_VIDEO_FRAME, TAG_SOURCE_READ_REQ, TAG_SOURCE_READ_RES, TAG_TRACKS_OK,
-    TAG_VIDEO_EOF, TAG_VIDEO_FRAME_OK, TAG_VIDEO_FRAME_SHM_OK, TAG_VIDEO_OPEN_OK, VideoFramePoll,
-    VideoStreamInfo, decode_audio_frame_ok, decode_audio_open_ok, decode_hello_ok,
+    TAG_RELEASE_VIDEO_FRAME, TAG_SEEK, TAG_SEEK_OK, TAG_SOURCE_READ_REQ, TAG_SOURCE_READ_RES,
+    TAG_TRACKS_OK, TAG_VIDEO_EOF, TAG_VIDEO_FRAME_OK, TAG_VIDEO_FRAME_SHM_OK, TAG_VIDEO_OPEN_OK,
+    VideoFramePoll, VideoStreamInfo, decode_audio_frame_ok, decode_audio_open_ok, decode_hello_ok,
     decode_helper_err, decode_range_ok, decode_source_read_req, decode_tracks_ok,
     decode_video_frame_ok, decode_video_frame_shm_ok, decode_video_open_ok, encode_hello,
     encode_open_audio, encode_open_mp4, encode_open_video, encode_range_req, encode_release_audio,
-    encode_release_video, encode_source_read_res,
+    encode_release_video, encode_seek_payload, encode_source_read_res,
 };
 use std::io::{self, Read, Write};
 #[cfg(target_os = "linux")]
@@ -485,6 +485,44 @@ impl HelperProcess {
                 TAG_ERR => {
                     return Err(TransportError::protocol(decode_helper_err(&payload)));
                 }
+                _ => return Err(TransportError::protocol(MediaError::InvalidPacket)),
+            }
+        }
+    }
+
+    pub(crate) fn seek_streams(
+        &mut self,
+        source_size: u64,
+        position_ms: u64,
+        read_range: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, MediaError>,
+        reads: &mut usize,
+        total_bytes: &mut u64,
+    ) -> Result<(), TransportError> {
+        let deadline = Instant::now() + self.io_timeout;
+        let max_chunk = MEDIA_HELPER_DEFAULT_MAX_CHUNK_BYTES.min(self.max_payload_bytes / 2);
+        let req = encode_seek_payload(position_ms);
+        let corr = self.next_corr();
+        self.write_frame(TAG_SEEK, corr, &req, deadline)?;
+        loop {
+            let (hdr, payload) = self.read_frame(deadline)?;
+            if hdr.correlation != corr {
+                return Err(TransportError::protocol(MediaError::InvalidPacket));
+            }
+            match hdr.tag {
+                TAG_SOURCE_READ_REQ => {
+                    self.serve_source_read(
+                        corr,
+                        &payload,
+                        source_size,
+                        max_chunk,
+                        reads,
+                        total_bytes,
+                        read_range,
+                        deadline,
+                    )?;
+                }
+                TAG_SEEK_OK if payload.is_empty() => return Ok(()),
+                TAG_ERR => return Err(TransportError::protocol(decode_helper_err(&payload))),
                 _ => return Err(TransportError::protocol(MediaError::InvalidPacket)),
             }
         }

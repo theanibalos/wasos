@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use wasmtime::Engine;
 use wasos_protocol::{
     AbiError, AbiEvent, AbiFrameReport, AbiInstanceId, AbiLimits, AudioBridge, ClipboardBridge,
-    FetchBridge, FsBridge, GpuBridge, MediaAbiBridge, Provider, ResourceBridge, SessionId,
-    StorageAbiBridge, WsBridge,
+    FetchBridge, FsBridge, GamepadSnapshot, GpuBridge, MediaAbiBridge, Provider, ResourceBridge,
+    SessionId, StorageAbiBridge, WsBridge,
 };
 
 struct ManagedInstance {
@@ -19,6 +19,7 @@ pub struct AbiManager {
     limits: AbiLimits,
     engine: Option<Engine>,
     next_id: u64,
+    gamepads: [GamepadSnapshot; 4],
     instances: BTreeMap<u64, ManagedInstance>,
 }
 
@@ -44,6 +45,7 @@ impl AbiManager {
             limits: AbiLimits::default(),
             engine: None,
             next_id: 1,
+            gamepads: [GamepadSnapshot::empty(); 4],
             instances: BTreeMap::new(),
         }
     }
@@ -54,8 +56,13 @@ impl AbiManager {
             limits: validated,
             engine: None,
             next_id: 1,
+            gamepads: [GamepadSnapshot::empty(); 4],
             instances: BTreeMap::new(),
         })
+    }
+
+    pub fn set_gamepad_states(&mut self, states: [GamepadSnapshot; 4]) {
+        self.gamepads = states;
     }
 
     pub fn limits(&self) -> AbiLimits {
@@ -454,6 +461,7 @@ impl AbiManager {
         if entry.owner != caller {
             return Err(AbiError::WrongOwner);
         }
+        entry.instance.set_gamepad_states(self.gamepads);
         entry.instance.step_frame_with_storage(
             dt_ms, now_ms, events, gpu, resources, audio, fetch, ws, fs, clipboard, media, storage,
         )

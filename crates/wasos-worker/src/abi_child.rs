@@ -458,22 +458,44 @@ fn encode_step(dt_ms: u32, now_ms: u64, events: &[AbiEvent]) -> io::Result<Vec<u
     encode_step_with_shm(dt_ms, now_ms, events, None)
 }
 
+#[cfg(test)]
 fn encode_step_with_shm(
     dt_ms: u32,
     now_ms: u64,
     events: &[AbiEvent],
     shm_meta: Option<(u32, u8, u64)>,
 ) -> io::Result<Vec<u8>> {
+    encode_step_with_gamepads_and_shm(
+        dt_ms,
+        now_ms,
+        events,
+        [wasos_protocol::GamepadSnapshot::empty(); 4],
+        shm_meta,
+    )
+}
+
+fn encode_step_with_gamepads_and_shm(
+    dt_ms: u32,
+    now_ms: u64,
+    events: &[AbiEvent],
+    gamepads: [wasos_protocol::GamepadSnapshot; 4],
+    shm_meta: Option<(u32, u8, u64)>,
+) -> io::Result<Vec<u8>> {
     if events.len() > MAX_EVENTS_PER_STEP {
         return Err(invalid_data("demasiados eventos en un frame"));
     }
     let extra = if shm_meta.is_some() { 13 } else { 0 };
-    let mut out = Vec::with_capacity(16 + events.len() * ABI_EVENT_BYTES + extra);
+    let mut out = Vec::with_capacity(
+        16 + events.len() * ABI_EVENT_BYTES + wasos_protocol::GAMEPAD_TABLE_BYTES + extra,
+    );
     out.extend_from_slice(&dt_ms.to_le_bytes());
     out.extend_from_slice(&now_ms.to_le_bytes());
     out.extend_from_slice(&(events.len() as u32).to_le_bytes());
     for ev in events {
         out.extend_from_slice(&ev.encode());
+    }
+    for snap in gamepads {
+        out.extend_from_slice(&snap.encode());
     }
     if let Some((generation, slot, seq)) = shm_meta {
         out.extend_from_slice(&generation.to_le_bytes());
@@ -485,7 +507,13 @@ fn encode_step_with_shm(
 
 fn decode_step_with_shm(
     payload: &[u8],
-) -> io::Result<(u32, u64, Vec<AbiEvent>, Option<(u32, u8, u64)>)> {
+) -> io::Result<(
+    u32,
+    u64,
+    Vec<AbiEvent>,
+    [wasos_protocol::GamepadSnapshot; 4],
+    Option<(u32, u8, u64)>,
+)> {
     let mut c = Cursor::new(payload);
     let dt_ms = c.read_u32()?;
     let now_ms = c.read_u64()?;
@@ -500,6 +528,15 @@ fn decode_step_with_shm(
             .try_into()
             .map_err(|_| invalid_data("evento ABI truncado"))?;
         events.push(AbiEvent::decode(raw).map_err(|_| invalid_data("evento ABI inválido"))?);
+    }
+    let mut gamepads = [wasos_protocol::GamepadSnapshot::empty(); 4];
+    for slot in &mut gamepads {
+        let slice = c.take(wasos_protocol::GAMEPAD_STATE_BYTES)?;
+        let raw: &[u8; wasos_protocol::GAMEPAD_STATE_BYTES] = slice
+            .try_into()
+            .map_err(|_| invalid_data("estado gamepad truncado"))?;
+        *slot = wasos_protocol::GamepadSnapshot::decode(raw)
+            .map_err(|_| invalid_data("estado gamepad inválido"))?;
     }
     let remaining = c.buf.len().saturating_sub(c.pos);
     let shm_meta = if remaining == 0 {
@@ -516,7 +553,7 @@ fn decode_step_with_shm(
         return Err(invalid_data("bytes sobrantes en trama OP_STEP"));
     };
     c.finish()?;
-    Ok((dt_ms, now_ms, events, shm_meta))
+    Ok((dt_ms, now_ms, events, gamepads, shm_meta))
 }
 
 fn format_net_url(url: &wasos_protocol::NetUrl) -> String {
@@ -2201,7 +2238,7 @@ fn serve_abi_stdio_with_shm(
                 }
             }
             OP_STEP => {
-                let (dt_ms, now_ms, events, shm_meta) = decode_step_with_shm(&payload)?;
+                let (dt_ms, now_ms, events, gamepads, shm_meta) = decode_step_with_shm(&payload)?;
                 let Some(inst) = instance.as_mut() else {
                     write_frame(
                         output,
@@ -2212,6 +2249,7 @@ fn serve_abi_stdio_with_shm(
                     )?;
                     continue;
                 };
+                inst.set_gamepad_states(gamepads);
                 let step_res = {
                     let bus = ChildIpcBus::new(input, output, &mut next_bridge_corr);
                     let mut child_gpu = ChildGpuBridge(&bus);
@@ -2578,6 +2616,7 @@ pub struct ProcessAbiManager {
     transport_mode: FrameTransportMode,
     transport_stats: FrameTransportStats,
     force_deny_ns: bool,
+    gamepads: [wasos_protocol::GamepadSnapshot; 4],
     next_id: u64,
     instances: BTreeMap<u64, ManagedProcessInstance>,
 }
@@ -2611,6 +2650,7 @@ impl ProcessAbiManager {
             transport_mode,
             transport_stats: FrameTransportStats::default(),
             force_deny_ns: false,
+            gamepads: [wasos_protocol::GamepadSnapshot::empty(); 4],
             next_id: 1,
             instances: BTreeMap::new(),
         }
@@ -2636,9 +2676,14 @@ impl ProcessAbiManager {
             transport_mode,
             transport_stats: FrameTransportStats::default(),
             force_deny_ns: false,
+            gamepads: [wasos_protocol::GamepadSnapshot::empty(); 4],
             next_id: 1,
             instances: BTreeMap::new(),
         })
+    }
+
+    pub fn set_gamepad_states(&mut self, states: [wasos_protocol::GamepadSnapshot; 4]) {
+        self.gamepads = states;
     }
 
     pub fn force_namespace_denied_for_test(mut self) -> Self {
@@ -2827,8 +2872,9 @@ impl ProcessAbiManager {
         } else {
             None
         };
-        let payload = encode_step_with_shm(dt_ms, now_ms, &events, shm_meta)
-            .map_err(|_| AbiError::InvalidEvent)?;
+        let payload =
+            encode_step_with_gamepads_and_shm(dt_ms, now_ms, &events, self.gamepads, shm_meta)
+                .map_err(|_| AbiError::InvalidEvent)?;
         let exchange_res = entry.process.exchange_with_dispatcher(
             caller,
             OP_STEP,

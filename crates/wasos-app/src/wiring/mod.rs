@@ -116,10 +116,13 @@ pub fn boot_third_party() -> Result<Host, &'static str> {
     if std::env::var_os("WASOS_ABI_LOCAL").is_some_and(|v| v == "1") {
         return Err("ABI local prohibida");
     }
+    if std::env::var_os("WASOS_GPU_LOCAL").is_some_and(|v| v == "1") {
+        return Err("GPU local prohibida");
+    }
     let host = assemble_desktop(true).map_err(|_| "proveedor duplicado")?;
     let mut ids = host.provider_ids();
     ids.sort_unstable();
-    if ids != [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20, 21] {
+    if ids != [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20, 21, 22] {
         host.shutdown();
         return Err("proveedores incompatibles");
     }
@@ -168,8 +171,11 @@ fn assemble_desktop(third_party: bool) -> Result<Host, DuplicateProvider> {
     #[cfg(feature = "display")]
     host.install_display()?;
     #[cfg(feature = "gpu")]
-    if !third_party {
+    if !third_party && std::env::var_os("WASOS_GPU_LOCAL").is_some_and(|v| v == "1") {
         host.install_gpu()?;
+    } else {
+        host.install_gpu_process()
+            .map_err(|_| DuplicateProvider(22))?;
     }
     #[cfg(feature = "audio")]
     host.install_audio()?;

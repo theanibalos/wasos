@@ -14,6 +14,7 @@ pub const SCANCODE_S: u32 = 22;
 pub const SCANCODE_T: u32 = 23;
 pub const SCANCODE_V: u32 = 25;
 pub const SCANCODE_W: u32 = 26;
+pub const SCANCODE_X: u32 = 27;
 pub const SCANCODE_1: u32 = 30;
 pub const SCANCODE_2: u32 = 31;
 pub const SCANCODE_3: u32 = 32;
@@ -188,6 +189,42 @@ pub fn sanitize_address_text(raw: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+pub fn sanitize_address_paste(raw: &str, max_bytes: usize) -> Option<String> {
+    if max_bytes == 0 {
+        return None;
+    }
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if ch.is_control() || ch == '\0' {
+            continue;
+        }
+        if out.len() + ch.len_utf8() > max_bytes {
+            break;
+        }
+        out.push(ch);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+pub fn map_address_scancode_with_mods(
+    scancode: u32,
+    down: bool,
+    ctrl_held: bool,
+) -> Option<DisplayEvent> {
+    if !down {
+        return None;
+    }
+    if ctrl_held {
+        return match scancode {
+            SCANCODE_C => Some(DisplayEvent::AddressCopy),
+            SCANCODE_X => Some(DisplayEvent::AddressCut),
+            SCANCODE_V => Some(DisplayEvent::AddressPaste),
+            _ => None,
+        };
+    }
+    map_address_scancode(scancode, down)
+}
+
 pub fn map_address_scancode(scancode: u32, down: bool) -> Option<DisplayEvent> {
     if !down {
         return None;
@@ -299,6 +336,7 @@ pub fn map_shortcut_scancode(scancode: u32, down: bool, ctrl_held: bool) -> Opti
             return None;
         }
         return match scancode {
+            SCANCODE_D => Some(DisplayEvent::DuplicateTab),
             SCANCODE_T => Some(DisplayEvent::NewTab),
             SCANCODE_W => Some(DisplayEvent::CloseActiveTab),
             SCANCODE_L => Some(DisplayEvent::FocusAddressBar),

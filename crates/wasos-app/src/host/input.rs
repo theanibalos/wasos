@@ -22,6 +22,8 @@ pub(crate) trait InputBackend {
     fn leave_host_dialog(&mut self, next: Option<SessionId>);
     fn dispatch(&mut self, event: InputEvent) -> Result<SessionId, InputError>;
     fn poll(&mut self, caller: SessionId) -> Result<Option<InputEvent>, InputError>;
+    fn set_gamepad_states(&mut self, states: [wasos_protocol::GamepadSnapshot; 4]);
+    fn gamepad_states_for(&self, caller: SessionId) -> [wasos_protocol::GamepadSnapshot; 4];
     fn set_clipboard_limits(&mut self, limits: ClipboardLimits) -> Result<(), InputError>;
     fn read_clipboard(&self, caller: SessionId) -> Result<String, InputError>;
     fn write_clipboard(&mut self, caller: SessionId, text: &str) -> Result<(), InputError>;
@@ -174,6 +176,19 @@ impl Host {
         let mut input = self.input.borrow_mut();
         let (_, backend) = input.as_mut().ok_or(InputError::Unavailable)?;
         backend.poll(caller)
+    }
+
+    pub fn set_gamepad_states(&self, states: [wasos_protocol::GamepadSnapshot; 4]) {
+        if let Some((_, backend)) = self.input.borrow_mut().as_mut() {
+            backend.set_gamepad_states(states);
+        }
+    }
+
+    pub fn gamepad_states_for(&self, caller: SessionId) -> [wasos_protocol::GamepadSnapshot; 4] {
+        self.input.borrow().as_ref().map_or(
+            [wasos_protocol::GamepadSnapshot::empty(); 4],
+            |(_, backend)| backend.gamepad_states_for(caller),
+        )
     }
 
     pub fn poll_tab_input(&self, tab: TabId) -> Result<Option<InputEvent>, InputError> {

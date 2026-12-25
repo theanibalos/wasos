@@ -112,6 +112,8 @@ pub(super) fn load_local_into_tab(
             };
             tab.alert = None;
             tab.pending_resize = Some(content_size);
+            tab.gpu_faults = 0;
+            tab.gpu_halted = false;
         }
         Err(err) => {
             tab.alert = Some(format!("BLOQUEADO: {err:?}"));
@@ -181,6 +183,8 @@ pub(super) fn load_url_into_tab(
             tab.badge = format!("{kind}·{tag} {}", short_hash(&loaded.hash));
             tab.alert = None;
             tab.pending_resize = Some(content_size);
+            tab.gpu_faults = 0;
+            tab.gpu_halted = false;
             url_hashes.insert(tab.url.clone(), loaded.hash);
             if host.has_blocks_backend()
                 && let Ok(Some(entry)) = host.nav_current(tab.session)
@@ -329,5 +333,7 @@ pub(super) fn open_desktop_tab(
         badge: "VACIO".to_owned(),
         alert: None,
         pending_resize: None,
+        gpu_faults: 0,
+        gpu_halted: false,
     })
 }

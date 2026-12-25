@@ -560,3 +560,60 @@ fn display_tab_controls_guard() {
         None
     );
 }
+
+#[test]
+fn display_duplicate_and_address_clipboard_mapping() {
+    use wasos_display::{
+        SCANCODE_D, SCANCODE_X, map_address_scancode_with_mods, map_shortcut_scancode,
+        sanitize_address_paste,
+    };
+
+    const SCANCODE_C: u32 = 6;
+    const SCANCODE_V: u32 = 25;
+
+    assert_eq!(
+        map_shortcut_scancode(SCANCODE_D, true, true),
+        Some(DisplayEvent::DuplicateTab)
+    );
+    assert_eq!(map_shortcut_scancode(SCANCODE_D, false, true), None);
+
+    assert_eq!(
+        map_address_scancode_with_mods(SCANCODE_C, true, true),
+        Some(DisplayEvent::AddressCopy)
+    );
+    assert_eq!(
+        map_address_scancode_with_mods(SCANCODE_X, true, true),
+        Some(DisplayEvent::AddressCut)
+    );
+    assert_eq!(
+        map_address_scancode_with_mods(SCANCODE_V, true, true),
+        Some(DisplayEvent::AddressPaste)
+    );
+    assert_eq!(
+        map_address_scancode_with_mods(SCANCODE_C, false, true),
+        None
+    );
+    assert_eq!(
+        map_address_scancode_with_mods(SCANCODE_X, false, true),
+        None
+    );
+    assert_eq!(
+        map_address_scancode_with_mods(SCANCODE_V, false, true),
+        None
+    );
+    assert_eq!(map_address_scancode_with_mods(SCANCODE_D, true, true), None);
+    assert_eq!(
+        map_address_scancode_with_mods(SCANCODE_RETURN, true, false),
+        Some(DisplayEvent::AddressSubmit)
+    );
+
+    assert_eq!(
+        sanitize_address_paste("https://example.com\r\n/a\0b\tc", 64),
+        Some("https://example.com/abc".to_owned())
+    );
+    // Respeta frontera UTF-8 al truncar ('é' ocupa 2 bytes)
+    assert_eq!(sanitize_address_paste("aé", 2), Some("a".to_owned()));
+    assert_eq!(sanitize_address_paste("aé", 3), Some("aé".to_owned()));
+    assert_eq!(sanitize_address_paste("\r\n\t", 64), None);
+    assert_eq!(sanitize_address_paste("https://example.com", 0), None);
+}

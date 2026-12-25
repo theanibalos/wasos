@@ -1197,6 +1197,108 @@ mod m33_gp02 {
     }
 
     #[test]
+    fn gpu_process_on_demand_lifecycle() {
+        let host = wasos_app::boot().unwrap();
+        assert!(host.remove_gpu());
+        host.install_gpu_process().unwrap();
+        assert_eq!(
+            host.gpu_child_pid(),
+            None,
+            "no debe lanzar --gpu-child al arrancar sin pestañas GPU"
+        );
+
+        let origin = VerifiedOrigin::http_loopback("localhost", Some(8080)).unwrap();
+        let bytes = include_bytes!("../../../www/scene3d.wasm");
+
+        let tab1 = host.open_tab(origin.clone()).unwrap();
+        let s1 = host.tab_session(tab1).unwrap();
+        let surf1 = host
+            .create_tab_surface(tab1, Rect::new(0, 56, 320, 240).unwrap())
+            .unwrap();
+        host.activate_tab(tab1).unwrap();
+        let inst1 = host.spawn_abi_app(s1, bytes, 320, 240).unwrap();
+        let rep1 = host
+            .step_interactive_session(s1, inst1, surf1, 16, 16)
+            .unwrap();
+        assert!(rep1.gpu_submitted);
+        let pid1 = host.gpu_child_pid().expect("debe arrancar --gpu-child");
+        host.close_tab(tab1).unwrap();
+        assert_eq!(
+            host.gpu_child_pid(),
+            None,
+            "al cerrar la última pestaña GPU debe apagarse --gpu-child"
+        );
+
+        let tab2 = host.open_tab(origin).unwrap();
+        let s2 = host.tab_session(tab2).unwrap();
+        let surf2 = host
+            .create_tab_surface(tab2, Rect::new(0, 56, 320, 240).unwrap())
+            .unwrap();
+        host.activate_tab(tab2).unwrap();
+        let inst2 = host.spawn_abi_app(s2, bytes, 320, 240).unwrap();
+        let rep2 = host
+            .step_interactive_session(s2, inst2, surf2, 16, 32)
+            .unwrap();
+        assert!(rep2.gpu_submitted);
+        let pid2 = host.gpu_child_pid().expect("debe relanzar --gpu-child");
+        assert_ne!(pid2, pid1);
+        let rgba = host.render_gpu_offscreen(s2, 128, 96).unwrap();
+        let corner = &rgba[0..4];
+        assert!(rgba.chunks_exact(4).any(|px| px != corner));
+        host.close_tab(tab2).unwrap();
+        assert_eq!(host.gpu_child_pid(), None);
+        assert!(!host.gpu_budget_stats().unwrap().host_vulkan_initialized);
+    }
+
+    #[test]
+    fn gpu_process_shutdown_on_app_destroy_same_tab() {
+        let host = wasos_app::boot().unwrap();
+        assert!(host.remove_gpu());
+        host.install_gpu_process().unwrap();
+        assert_eq!(host.gpu_child_pid(), None);
+
+        let origin = VerifiedOrigin::http_loopback("localhost", Some(8080)).unwrap();
+        let bytes = include_bytes!("../../../www/scene3d.wasm");
+
+        let tab1 = host.open_tab(origin).unwrap();
+        let s1 = host.tab_session(tab1).unwrap();
+        let surf1 = host
+            .create_tab_surface(tab1, Rect::new(0, 56, 320, 240).unwrap())
+            .unwrap();
+        host.activate_tab(tab1).unwrap();
+
+        let inst1 = host.spawn_abi_app(s1, bytes, 320, 240).unwrap();
+        let rep1 = host
+            .step_interactive_session(s1, inst1, surf1, 16, 16)
+            .unwrap();
+        assert!(rep1.gpu_submitted);
+        let pid1 = host.gpu_child_pid().expect("debe arrancar --gpu-child");
+
+        // Navegar a una app 2D en la misma pestaña destruye la instancia anterior sin cerrar la pestaña.
+        host.destroy_abi_app(s1, inst1).unwrap();
+        assert_eq!(
+            host.gpu_child_pid(),
+            None,
+            "al destruir la última app GPU de la sesión debe apagarse --gpu-child"
+        );
+
+        let inst2 = host.spawn_abi_app(s1, bytes, 320, 240).unwrap();
+        let rep2 = host
+            .step_interactive_session(s1, inst2, surf1, 16, 32)
+            .unwrap();
+        assert!(rep2.gpu_submitted);
+        let pid2 = host.gpu_child_pid().expect("debe relanzar --gpu-child");
+        assert_ne!(pid2, pid1);
+        let rgba = host.render_gpu_offscreen(s1, 128, 96).unwrap();
+        let corner = &rgba[0..4];
+        assert!(rgba.chunks_exact(4).any(|px| px != corner));
+
+        host.destroy_abi_app(s1, inst2).unwrap();
+        assert_eq!(host.gpu_child_pid(), None);
+        assert!(!host.gpu_budget_stats().unwrap().host_vulkan_initialized);
+    }
+
+    #[test]
     fn gpu_process_crash_attack() {
         let host = wasos_app::boot().unwrap();
         assert!(host.remove_gpu());
@@ -1296,6 +1398,86 @@ mod m33_gp02 {
 
         host.close_tab(t_3d).unwrap();
         host.close_tab(t_2d).unwrap();
+    }
+
+    #[test]
+    fn gpu_process_circuit_breaker_attack() {
+        let host = wasos_app::boot().unwrap();
+        assert!(host.remove_gpu());
+        host.install_gpu_process().unwrap();
+
+        let origin = VerifiedOrigin::http_loopback("localhost", Some(8080)).unwrap();
+        let scene = include_bytes!("../../../www/scene3d.wasm");
+        let t_bad = host.open_tab(origin.clone()).unwrap();
+        let s_bad = host.tab_session(t_bad).unwrap();
+        let surf_bad = host
+            .create_tab_surface(t_bad, Rect::new(0, 56, 320, 240).unwrap())
+            .unwrap();
+        let inst_bad = host.spawn_abi_app(s_bad, scene, 320, 240).unwrap();
+
+        let t_good = host.open_tab(origin).unwrap();
+        let s_good = host.tab_session(t_good).unwrap();
+        let surf_good = host
+            .create_tab_surface(t_good, Rect::new(0, 56, 320, 240).unwrap())
+            .unwrap();
+
+        // Provocar 2 fallos seguidos del auxiliar GPU atribuidos a `s_bad`.
+        host.activate_tab(t_bad).unwrap();
+        assert!(
+            host.step_interactive_session(s_bad, inst_bad, surf_bad, 16, 16)
+                .unwrap()
+                .gpu_submitted
+        );
+        assert!(host.gpu_child_pid().is_some());
+        assert!(host.kill_gpu_child());
+        assert_eq!(
+            host.render_gpu_offscreen(s_bad, 32, 32),
+            Err(GpuError::DeviceUnavailable)
+        );
+        assert_eq!(
+            host.render_gpu_offscreen(s_bad, 32, 32),
+            Err(GpuError::DeviceUnavailable)
+        );
+
+        // Habilitar recuperación para sesiones sanas: `s_bad` debe seguir bloqueada
+        // sin relanzar `--gpu-child`.
+        host.recover_gpu_child();
+        assert_eq!(
+            host.render_gpu_offscreen(s_bad, 32, 32),
+            Err(GpuError::DeviceUnavailable)
+        );
+        assert_eq!(
+            host.gpu_child_pid(),
+            None,
+            "una sesión con circuit breaker abierto no debe relanzar --gpu-child"
+        );
+
+        // Una sesión sana sí puede relanzar `--gpu-child` y renderizar.
+        host.activate_tab(t_good).unwrap();
+        let inst_good = host.spawn_abi_app(s_good, scene, 320, 240).unwrap();
+        assert!(
+            host.step_interactive_session(s_good, inst_good, surf_good, 16, 16)
+                .unwrap()
+                .gpu_submitted
+        );
+        let good_rgba = host.render_gpu_offscreen(s_good, 32, 32).unwrap();
+        assert_eq!(good_rgba.len(), 32 * 32 * 4);
+        assert!(host.gpu_child_pid().is_some());
+
+        // Cerrar/recargar la sesión culpable limpia el breaker y permite reintentar.
+        host.close_gpu_session(s_bad);
+        host.activate_tab(t_bad).unwrap();
+        let inst_bad_reloaded = host.spawn_abi_app(s_bad, scene, 320, 240).unwrap();
+        assert!(
+            host.step_interactive_session(s_bad, inst_bad_reloaded, surf_bad, 16, 32)
+                .unwrap()
+                .gpu_submitted
+        );
+        let recovered = host.render_gpu_offscreen(s_bad, 32, 32).unwrap();
+        assert_eq!(recovered.len(), 32 * 32 * 4);
+
+        host.close_tab(t_bad).unwrap();
+        host.close_tab(t_good).unwrap();
     }
 }
 

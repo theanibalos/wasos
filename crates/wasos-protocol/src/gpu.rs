@@ -18,6 +18,23 @@ pub const GPU_DEFAULT_MAX_INFLIGHT_PER_SESSION: usize = 64;
 pub const GPU_DEFAULT_MAX_INFLIGHT_GLOBAL: usize = 256;
 pub const GPU_DEFAULT_WATCHDOG_TIMEOUT_MS: u64 = 2_000;
 
+/// Formato DRM ABGR8888 (bytes RGBA8 en little-endian).
+pub const DRM_FORMAT_ABGR8888: u32 = 0x3432_4241;
+pub const DRM_FORMAT_MOD_LINEAR: u64 = 0;
+pub const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
+
+/// Descriptor universal de superficie compartida en VRAM entre `--gpu-child` y el host.
+/// En Linux transporta un DMA-BUF; en otros sistemas servirá para DXGI o IOSurface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuSharedSurfaceDesc {
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub offset: u32,
+    pub drm_fourcc: u32,
+    pub modifier: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GpuHandle(pub u32);
 

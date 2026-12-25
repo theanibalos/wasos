@@ -350,6 +350,13 @@ pub(crate) trait MediaBackend {
         session: SessionId,
         handle: u64,
     ) -> Result<AudioQueueStats, MediaError>;
+    fn seek_streams(
+        &mut self,
+        session: SessionId,
+        handle: u64,
+        position_ms: u64,
+        read_range: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, MediaError>,
+    ) -> Result<(), MediaError>;
     fn close_helper_session(&mut self, session: SessionId, handle: u64) -> Result<(), MediaError>;
     fn close_session(&mut self, session: SessionId);
     fn clear_all(&mut self);
@@ -534,6 +541,18 @@ impl Host {
         let media = self.media.borrow();
         let (_, backend) = media.as_ref().ok_or(MediaError::Unavailable)?;
         backend.audio_queue_stats(session, handle)
+    }
+
+    pub fn media_seek_streams(
+        &self,
+        session: SessionId,
+        handle: u64,
+        position_ms: u64,
+        read_range: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, MediaError>,
+    ) -> Result<(), MediaError> {
+        let mut media = self.media.borrow_mut();
+        let (_, backend) = media.as_mut().ok_or(MediaError::Unavailable)?;
+        backend.seek_streams(session, handle, position_ms, read_range)
     }
 
     pub fn media_close_helper_session(

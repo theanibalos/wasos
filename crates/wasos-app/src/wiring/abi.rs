@@ -53,18 +53,32 @@ impl Host {
     }
 }
 
-fn abi_child_binary() -> std::path::PathBuf {
-    let exe = std::env::current_exe().expect("ejecutable actual");
-    if let Some(parent) = exe.parent()
-        && parent.file_name().is_some_and(|name| name == "deps")
-        && let Some(profile_dir) = parent.parent()
-    {
-        let candidate = profile_dir.join(format!("wasos-app{}", std::env::consts::EXE_SUFFIX));
-        if candidate.is_file() {
-            return candidate;
+fn resolve_abi_child_binary_from(exe: &std::path::Path) -> std::path::PathBuf {
+    let child_name = format!("wasos-abi-child{}", std::env::consts::EXE_SUFFIX);
+    if let Some(parent) = exe.parent() {
+        let sibling = parent.join(&child_name);
+        if sibling.is_file() {
+            return sibling;
+        }
+        if parent.file_name().is_some_and(|name| name == "deps")
+            && let Some(profile_dir) = parent.parent()
+        {
+            let profile_child = profile_dir.join(&child_name);
+            if profile_child.is_file() {
+                return profile_child;
+            }
+            let candidate = profile_dir.join(format!("wasos-app{}", std::env::consts::EXE_SUFFIX));
+            if candidate.is_file() {
+                return candidate;
+            }
         }
     }
-    exe
+    exe.to_path_buf()
+}
+
+fn abi_child_binary() -> std::path::PathBuf {
+    let exe = std::env::current_exe().expect("ejecutable actual");
+    resolve_abi_child_binary_from(&exe)
 }
 
 pub(super) fn run_abi_child_stdio() -> std::process::ExitCode {
@@ -1502,6 +1516,10 @@ impl crate::AbiBackend for ProcessAbiAdapter {
         self.inner.limits()
     }
 
+    fn set_gamepad_states(&mut self, states: [wasos_protocol::GamepadSnapshot; 4]) {
+        self.inner.set_gamepad_states(states);
+    }
+
     fn active_instances(&self) -> usize {
         self.inner.active_instances()
     }
@@ -1600,6 +1618,10 @@ impl crate::AbiBackend for AbiAdapter {
         self.inner.limits()
     }
 
+    fn set_gamepad_states(&mut self, states: [wasos_protocol::GamepadSnapshot; 4]) {
+        self.inner.set_gamepad_states(states);
+    }
+
     fn active_instances(&self) -> usize {
         self.inner.active_instances()
     }
@@ -1614,5 +1636,46 @@ impl crate::AbiBackend for AbiAdapter {
 
     fn clear_all(&mut self) {
         self.inner.clear_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_abi_child_binary_from;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn prefers_sibling_abi_child_and_falls_back_to_wasos_app() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "wasos-abi-child-resolve-{}-{stamp}",
+            std::process::id()
+        ));
+        let deps = root.join("deps");
+        fs::create_dir_all(&deps).unwrap();
+
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let test_exe = deps.join(format!("abi_process-123{suffix}"));
+        let app_bin = root.join(format!("wasos-app{suffix}"));
+        let child_bin = root.join(format!("wasos-abi-child{suffix}"));
+
+        fs::write(&test_exe, b"").unwrap();
+        assert_eq!(resolve_abi_child_binary_from(&test_exe), test_exe);
+
+        fs::write(&app_bin, b"").unwrap();
+        assert_eq!(resolve_abi_child_binary_from(&test_exe), app_bin);
+
+        fs::write(&child_bin, b"").unwrap();
+        assert_eq!(resolve_abi_child_binary_from(&test_exe), child_bin);
+
+        let desktop_bin = root.join(format!("wasos-desktop{suffix}"));
+        fs::write(&desktop_bin, b"").unwrap();
+        assert_eq!(resolve_abi_child_binary_from(&desktop_bin), child_bin);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -24,6 +24,7 @@ Sin opción se utiliza el equipo local. --remote selecciona Debian en Proxmox.
   run [URL]    Abrir la última compilación local con Nginx
   up [URL]     Compilar y abrir WasOS
   build        Compilar el escritorio
+  release      Compilar el escritorio optimizado y sin símbolos
   wasm         Compilar las demos y actualizar www/
   lab          Levantar Nginx y comprobar catálogo, rangos y compresión
   down         Detener el laboratorio HTTP
@@ -48,7 +49,7 @@ case "${1:-help}" in
         if [[ $destino == remote ]]; then ./scripts/remote-build.sh status
         else hostname; rustc -V; nproc; free -h; df -h .; fi
         "${compose[@]}" ps ;;
-    build|wasm|check|browser|test|case|gate) work "$@" ;;
+    build|release|wasm|check|browser|test|case|gate) work "$@" ;;
     up|run)
         if [[ $1 == up ]]; then work build; fi
         [[ -x target/wasos-desktop ]] || { echo "Ejecuta ./dev build primero" >&2; exit 1; }

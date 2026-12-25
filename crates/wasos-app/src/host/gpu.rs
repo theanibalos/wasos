@@ -37,6 +37,14 @@ pub(crate) trait GpuBackend: GpuBridge {
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, GpuError>;
+    fn render_dmabuf(
+        &mut self,
+        _session: SessionId,
+        _width: u32,
+        _height: u32,
+    ) -> Result<Option<(i32, u64, wasos_protocol::GpuSharedSurfaceDesc)>, GpuError> {
+        Ok(None)
+    }
     #[allow(clippy::too_many_arguments)]
     fn present_window_3d(
         &mut self,
@@ -65,6 +73,10 @@ pub(crate) trait GpuBackend: GpuBridge {
     fn kill_gpu_child(&mut self) -> bool {
         false
     }
+    fn recover_gpu_child(&mut self) {}
+    fn is_out_of_process(&self) -> bool {
+        false
+    }
     fn close_session(&mut self, session: SessionId);
     fn clear_all(&mut self);
 }
@@ -87,6 +99,13 @@ impl Host {
 
     pub fn has_gpu_backend(&self) -> bool {
         self.gpu.borrow().is_some()
+    }
+
+    pub fn is_gpu_process(&self) -> bool {
+        self.gpu
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, backend)| backend.is_out_of_process())
     }
 
     pub fn gpu_stats(&self) -> Result<GpuStats, GpuError> {
@@ -115,6 +134,18 @@ impl Host {
             .is_some_and(|(_, backend)| backend.kill_gpu_child())
     }
 
+    pub fn recover_gpu_child(&self) {
+        if let Some((_, backend)) = self.gpu.borrow_mut().as_mut() {
+            backend.recover_gpu_child();
+        }
+    }
+
+    pub fn close_gpu_session(&self, session: SessionId) {
+        if let Some((_, backend)) = self.gpu.borrow_mut().as_mut() {
+            backend.close_session(session);
+        }
+    }
+
     pub fn attach_gpu_window(
         &self,
         handle: NativeWindowHandle,
@@ -141,6 +172,17 @@ impl Host {
         let mut gpu = self.gpu.borrow_mut();
         let (_, backend) = gpu.as_mut().ok_or(GpuError::Unavailable)?;
         backend.render_offscreen(session, width, height)
+    }
+
+    pub fn render_gpu_dmabuf(
+        &self,
+        session: SessionId,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<(i32, u64, wasos_protocol::GpuSharedSurfaceDesc)>, GpuError> {
+        let mut gpu = self.gpu.borrow_mut();
+        let (_, backend) = gpu.as_mut().ok_or(GpuError::Unavailable)?;
+        backend.render_dmabuf(session, width, height)
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -77,6 +77,35 @@ pub(super) fn register_core_hostcalls(linker: &mut Linker<AbiHostState>) -> Resu
     linker
         .func_wrap(
             ABI_MODULE,
+            "gamepad_state",
+            |mut caller: Caller<'_, AbiHostState>, pad: i32, out_ptr: i32| -> i32 {
+                if !(0..4).contains(&pad) {
+                    return -1;
+                }
+                let Ok(start) = usize::try_from(out_ptr) else {
+                    return -2;
+                };
+                let Some(end) = start.checked_add(wasos_protocol::GAMEPAD_STATE_BYTES) else {
+                    return -2;
+                };
+                let Some(mem) = guest_memory(&mut caller) else {
+                    return -2;
+                };
+                if end > mem.data(&caller).len() {
+                    return -2;
+                }
+                let snap = caller.data().gamepads[pad as usize];
+                let encoded = snap.encode();
+                let data = mem.data_mut(&mut caller);
+                data[start..end].copy_from_slice(&encoded);
+                i32::from(snap.connected)
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
+    linker
+        .func_wrap(
+            ABI_MODULE,
             "time_now_ms",
             |caller: Caller<'_, AbiHostState>| -> i64 {
                 caller.data().now_ms.min(i64::MAX as u64) as i64

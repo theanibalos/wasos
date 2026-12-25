@@ -64,7 +64,10 @@
 #define TAG_AUDIO_EOF 23u
 #define TAG_RELEASE_AUDIO_FRAME 24u
 #define TAG_VIDEO_FRAME_SHM_OK 25u
+#define TAG_SEEK 26u
+#define TAG_SEEK_OK 27u
 #define MEDIA_SHM_FD 3
+#define SEEK_PAYLOAD_BYTES 8u
 
 #define HELPER_ERR_FORMAT 1u
 #define HELPER_ERR_INVALID 2u
@@ -1220,6 +1223,8 @@ typedef struct {
     int dec_eof;
     int swr_has_extra;
     int drain_done;
+    int sync_pts_on_next_frame;
+    uint64_t seek_target_ms;
 } AudioSession;
 
 static void audio_session_close(AudioSession *as) {
@@ -1523,6 +1528,17 @@ static int handle_next_audio_frame(AudioSession *as, uint64_t corr, uint32_t ple
                 av_frame_unref(f);
                 continue;
             }
+            if (as->sync_pts_on_next_frame) {
+                int64_t pts = (f->best_effort_timestamp != AV_NOPTS_VALUE)
+                    ? f->best_effort_timestamp
+                    : f->pts;
+                AVStream *st = as->fmt_ctx->streams[as->stream_index];
+                uint64_t pts_ms = (pts != AV_NOPTS_VALUE)
+                    ? ticks_to_ms(pts, (uint32_t)st->time_base.num, (uint32_t)st->time_base.den)
+                    : as->seek_target_ms;
+                as->emitted_frames = (uint64_t)(((__uint128_t)pts_ms * (__uint128_t)as->target_rate) / 1000u);
+                as->sync_pts_on_next_frame = 0;
+            }
             const uint8_t **in_data = (const uint8_t **)f->extended_data;
             int got = swr_convert(as->swr, &dst, (int)as->max_out_frames, in_data, f->nb_samples);
             av_frame_unref(f);
@@ -1577,6 +1593,75 @@ static int handle_next_audio_frame(AudioSession *as, uint64_t corr, uint32_t ple
             pushed = 1;
         }
     }
+}
+
+static int handle_seek(
+    VideoSession *vs,
+    AudioSession *as,
+    uint64_t corr,
+    const uint8_t *payload,
+    uint32_t plen
+) {
+    if (plen != SEEK_PAYLOAD_BYTES || (!vs->open && !as->open)) {
+        return send_err(corr, HELPER_ERR_INVALID);
+    }
+    if (vs->active_lease_id != 0u || as->active_lease_id != 0u) {
+        return send_err(corr, HELPER_ERR_QUOTA);
+    }
+    uint64_t position_ms = get_u64_le(payload);
+
+    if (vs->open) {
+        vs->reader.corr = corr;
+        vs->reader.io_failed = 0;
+        AVStream *st = vs->fmt_ctx->streams[vs->stream_index];
+        int64_t target_ts = av_rescale_q((int64_t)position_ms, (AVRational){1, 1000}, st->time_base);
+        int rc = av_seek_frame(vs->fmt_ctx, vs->stream_index, target_ts, AVSEEK_FLAG_BACKWARD);
+        if (rc < 0) {
+            rc = av_seek_frame(vs->fmt_ctx, -1, (int64_t)position_ms * 1000, AVSEEK_FLAG_BACKWARD);
+        }
+        if (rc < 0) {
+            if (vs->reader.io_failed) {
+                return -1;
+            }
+            return send_err(corr, HELPER_ERR_IO);
+        }
+        avcodec_flush_buffers(vs->dec_ctx);
+        vs->eof_sent = 0;
+        vs->drain_done = 0;
+        vs->generation++;
+        if (vs->generation == 0u) vs->generation = 1u;
+    }
+
+    if (as->open) {
+        as->reader.corr = corr;
+        as->reader.io_failed = 0;
+        AVStream *st = as->fmt_ctx->streams[as->stream_index];
+        int64_t target_ts = av_rescale_q((int64_t)position_ms, (AVRational){1, 1000}, st->time_base);
+        int rc = av_seek_frame(as->fmt_ctx, as->stream_index, target_ts, AVSEEK_FLAG_BACKWARD);
+        if (rc < 0) {
+            rc = av_seek_frame(as->fmt_ctx, -1, (int64_t)position_ms * 1000, AVSEEK_FLAG_BACKWARD);
+        }
+        if (rc < 0) {
+            if (as->reader.io_failed) {
+                return -1;
+            }
+            return send_err(corr, HELPER_ERR_IO);
+        }
+        avcodec_flush_buffers(as->dec_ctx);
+        if (swr_init(as->swr) < 0) {
+            return send_err(corr, HELPER_ERR_INVALID);
+        }
+        as->eof_sent = 0;
+        as->dec_eof = 0;
+        as->swr_has_extra = 0;
+        as->drain_done = 0;
+        as->sync_pts_on_next_frame = 1;
+        as->seek_target_ms = position_ms;
+        as->generation++;
+        if (as->generation == 0u) as->generation = 1u;
+    }
+
+    return send_frame(TAG_SEEK_OK, corr, NULL, 0);
 }
 
 static int handle_release_audio_frame(
@@ -1681,6 +1766,12 @@ int main(void) {
             }
         } else if (hdr.tag == TAG_RELEASE_AUDIO_FRAME && greeted) {
             int rc = handle_release_audio_frame(&as, hdr.correlation, payload, hdr.payload_len);
+            free(payload);
+            if (rc != 0) {
+                break;
+            }
+        } else if (hdr.tag == TAG_SEEK && greeted) {
+            int rc = handle_seek(&vs, &as, hdr.correlation, payload, hdr.payload_len);
             free(payload);
             if (rc != 0) {
                 break;

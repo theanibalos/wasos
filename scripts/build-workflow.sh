@@ -9,6 +9,9 @@ export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$PWD/target"}
 check_workspace() {
     cargo fmt --all -- --check
     cargo check --workspace --locked
+    cargo fmt --manifest-path sdk/Cargo.toml --all -- --check
+    cargo check --manifest-path sdk/Cargo.toml -p wasos-sdk --locked
+    cargo check --manifest-path sdk/Cargo.toml --workspace --target wasm32-unknown-unknown --locked
     python3 scripts/check-build-profiles.py -v
     python3 scripts/test-dev.py -v
     python3 scripts/test-deps-audit.py -v
@@ -22,13 +25,28 @@ test_browser() {
 test_workspace() {
     cargo fetch --locked
     ./scripts/test-cached.sh --workspace --locked --no-fail-fast
+    cargo test --manifest-path sdk/Cargo.toml -p wasos-sdk --locked
 }
 case "$1" in
     build)
         cargo build --locked -p wasos-app --all-features
+        cargo build --locked -p wasos-worker --bin wasos-abi-child
         mkdir -p target
         cp "$CARGO_TARGET_DIR/debug/wasos-app" "target/wasos-desktop.$$"
+        strip --strip-unneeded "target/wasos-desktop.$$" 2>/dev/null || true
         mv "target/wasos-desktop.$$" target/wasos-desktop
+        cp "$CARGO_TARGET_DIR/debug/wasos-abi-child" "target/wasos-abi-child.$$"
+        strip --strip-unneeded "target/wasos-abi-child.$$" 2>/dev/null || true
+        mv "target/wasos-abi-child.$$" target/wasos-abi-child
+        ./scripts/build-media-helper.sh ;;
+    release)
+        cargo build --release --locked -p wasos-app --all-features
+        cargo build --release --locked -p wasos-worker --bin wasos-abi-child
+        mkdir -p target
+        cp "$CARGO_TARGET_DIR/release/wasos-app" "target/wasos-desktop.$$"
+        mv "target/wasos-desktop.$$" target/wasos-desktop
+        cp "$CARGO_TARGET_DIR/release/wasos-abi-child" "target/wasos-abi-child.$$"
+        mv "target/wasos-abi-child.$$" target/wasos-abi-child
         ./scripts/build-media-helper.sh ;;
     wasm) sh examples/build.sh ;;
     check) check_workspace ;;

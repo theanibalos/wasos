@@ -179,6 +179,16 @@ impl crate::GpuBackend for ProcessGpuAdapter {
         self.inner.render_session_offscreen(session, width, height)
     }
 
+    fn render_dmabuf(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<(i32, u64, wasos_protocol::GpuSharedSurfaceDesc)>, wasos_protocol::GpuError>
+    {
+        self.inner.render_session_dmabuf(session, width, height)
+    }
+
     fn present_window_3d(
         &mut self,
         _session: wasos_protocol::SessionId,
@@ -229,6 +239,14 @@ impl crate::GpuBackend for ProcessGpuAdapter {
 
     fn kill_gpu_child(&mut self) -> bool {
         self.inner.kill_child()
+    }
+
+    fn recover_gpu_child(&mut self) {
+        self.inner.recover_from_failure();
+    }
+
+    fn is_out_of_process(&self) -> bool {
+        true
     }
 
     fn close_session(&mut self, session: wasos_protocol::SessionId) {

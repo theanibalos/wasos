@@ -72,6 +72,17 @@ impl crate::InputBackend for InputAdapter {
         self.inner.poll(caller)
     }
 
+    fn set_gamepad_states(&mut self, states: [wasos_protocol::GamepadSnapshot; 4]) {
+        self.inner.set_gamepad_states(states);
+    }
+
+    fn gamepad_states_for(
+        &self,
+        caller: wasos_protocol::SessionId,
+    ) -> [wasos_protocol::GamepadSnapshot; 4] {
+        self.inner.gamepad_states_for(caller)
+    }
+
     fn set_clipboard_limits(
         &mut self,
         limits: wasos_protocol::ClipboardLimits,

@@ -342,3 +342,23 @@ La verificación de continuidad en ventana incluye `gpu_window_desktop_apps` con
 - **Autoridad y coste** · El usuario pulsa FPS en el panel. Usar el reloj ya recibido por la instancia, acumuladores de tamaño fijo y los buffers de la demo. Sin permisos ni eventos nuevos.
 - **Cancelación** · Desactivar borra la muestra. Cerrar la instancia descarta todo el estado.
 - **Pruebas** · `demo_frame_meter` con intervalos conocidos y `demo_frame_meter_isolation` con reinicio y reloj irregular. Comprobar continuidad del giro, caso GPU y gate local.
+
+### GP04
+
+- **Objetivo y dependencia** · Tras [GP03A](evidence/GP03A.md), integrar la presentación en ventana del escritorio de laboratorio usando el proceso auxiliar GPU (`--gpu-child`, proveedor `22`) con composición de confianza en SDL3 (barra del host siempre encima) y sin inicializar Vulkan en el proceso host. Reservar el proveedor local `17` al diagnóstico explícito `WASOS_GPU_LOCAL=1`. Mantener GPU deshabilitada para terceros (`--third-party`).
+- **Alcance** · `crates/wasos-gpu/src/{lib,process}.rs`, `crates/wasos-display/src/sdl.rs`, `crates/wasos-app/src/{host/gpu,wiring/gpu,wiring/mod,desktop/mod}.rs` y `crates/wasos-app/tests/gpu_window.rs`. Sin cambios en `wasos-protocol` ni en la ABI guest `wasos_v0`.
+- **Autoridad y límites** · `wasos-display` valida dimensiones y recortes (`y >= chrome_h` y dentro de la ventana) antes de subir texturas o dibujar, y compone siempre la barra confiable en último lugar. `GpuService::render_session_offscreen` reutiliza los targets offscreen por tamaño y recupera `command_submissions` e `inflight_work` completados tanto en el proveedor `17` como en el auxiliar `22`, conservando los topes contra ráfagas sin presentar.
+- **Cancelación y contención** · Si el auxiliar GPU falla o muere durante la presentación en ventana, el escritorio registra el aviso en la pestaña activa y degrada a la presentación CPU de SDL3 manteniendo viva la barra confiable y el resto de pestañas, sin inicializar Vulkan en el host.
+- **Pruebas** · `gpu_window_process_compose` verifica 80+ frames continuos vía proveedor `22` + overlay 2D compuesto en ventana SDL3 real, `host_vulkan_initialized == false` y recuperación total de contadores al cerrar. `gpu_window_process_crash_attack` verifica rechazo de recortes que invaden la barra, muerte del auxiliar (`kill_gpu_child`), ausencia de Vulkan en el host y continuidad de una pestaña CPU + barra. Ejecutar también `gpu_window_`, `gpu_process_`, `gpu_budget_recovery`, `remove_gpu`, `remove_display`, `release_desktop_`, build local y `./dev --local gate`.
+
+### DEP02
+
+- **Objetivo y dependencia** · Tras `DEP01` y `GP04`, sincronizar avisos de seguridad Rust y nativos (`schema_version: 2`) y bloquear fuentes vacías, incompletas, malformadas o caducadas (`EMPTY_FEED`, `INCOMPLETE_FEEDS`, `STALE_DB`).
+- **Alcance** · `scripts/sync-deps-advisories.py`, `scripts/audit-deps.py`, `scripts/deps-advisories.json`, `scripts/test-deps-audit.py` y `.github/workflows/deps-audit.yml`.
+- **Pruebas** · `test_sync_rust_and_native_feeds`, `test_empty_incomplete_or_stale_feed_blocked`, `test_remove_audit_control_preserves_cargo` y `./dev --remote gate`.
+
+### SDK02
+
+- **Objetivo y dependencia** · Verificar en tiempo de compilación y ejecución el contrato monohilo y la ausencia de reentrada de `wasos-sdk`, e incluir el workspace `sdk/` en las pruebas remotas y CI.
+- **Alcance** · `sdk/wasos-sdk/src/lib.rs`, `scripts/remote-build.sh`, `scripts/build-workflow.sh` y `.github/workflows/sdk.yml`.
+- **Pruebas** · `sdk_single_thread_and_sequential_calls`, `sdk_reentrancy_and_concurrent_attack`, compilación `wasm32-unknown-unknown` de `--workspace` y `./dev --remote gate`.

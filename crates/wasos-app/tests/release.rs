@@ -92,10 +92,13 @@ fn release_supported_profile() {
     );
 
     // Arranque del perfil exacto para terceros: proveedor ABI en proceso hijo (20)
-    // y GPU deshabilitada (sin Vulkan en host).
+    // y GPU aislada en `--gpu-child` (22), sin Vulkan en el host.
     let host = wasos_app::boot_third_party().expect("perfil de terceros");
-    assert_eq!(host.gpu_stats(), Err(GpuError::Unavailable));
-    assert_eq!(host.gpu_budget_stats(), Err(GpuError::Unavailable));
+    assert!(host.is_gpu_process());
+    let gpu_budget = host.gpu_budget_stats().expect("presupuesto GPU aislado");
+    assert!(!gpu_budget.host_vulkan_initialized);
+    assert_eq!(gpu_budget.child_pid, None);
+    let _ = GpuError::Unavailable;
 
     let origin = VerifiedOrigin::https("app.example", None).unwrap();
     let tab = host.open_tab(origin.clone()).unwrap();
@@ -233,7 +236,8 @@ fn release_missing_control_rejected() {
 fn profile_command() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_wasos-app"));
     cmd.args(["--desktop", "--third-party", "--check-profile"])
-        .env_remove("WASOS_ABI_LOCAL");
+        .env_remove("WASOS_ABI_LOCAL")
+        .env_remove("WASOS_GPU_LOCAL");
     cmd
 }
 
@@ -251,8 +255,8 @@ fn release_desktop_profile() {
     )
     .unwrap();
     assert_eq!(serde_json::json!(ids), profile["providers"]["desktop_ids"]);
-    assert!(ids.contains(&20));
-    assert!(ids.iter().all(|id| !matches!(id, 1 | 2 | 3 | 15 | 17 | 22)));
+    assert!(ids.contains(&20) && ids.contains(&22));
+    assert!(ids.iter().all(|id| !matches!(id, 1 | 2 | 3 | 15 | 17)));
 }
 
 #[test]
@@ -260,6 +264,11 @@ fn release_desktop_override_rejected() {
     let local = Command::new(env!("CARGO_BIN_EXE_wasos-app"))
         .args(["--desktop", "--third-party"])
         .env("WASOS_ABI_LOCAL", "1")
+        .output()
+        .unwrap();
+    let gpu_local = Command::new(env!("CARGO_BIN_EXE_wasos-app"))
+        .args(["--desktop", "--third-party"])
+        .env("WASOS_GPU_LOCAL", "1")
         .output()
         .unwrap();
     let fixture = profile_command()
@@ -275,7 +284,7 @@ fn release_desktop_override_rejected() {
         assert_eq!(out.status.code(), Some(2));
         assert!(out.stdout.is_empty());
     }
-    for out in [local, fixture] {
+    for out in [local, gpu_local, fixture] {
         assert_eq!(out.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&out.stderr).contains("perfil de terceros"));
         assert!(out.stdout.is_empty());

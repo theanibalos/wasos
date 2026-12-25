@@ -85,6 +85,8 @@ fn desktop_step_marks_error_and_clears_confirm() {
         badge: "LOCAL".to_owned(),
         alert: None,
         pending_resize: Some((320, 200)),
+        gpu_faults: 0,
+        gpu_halted: false,
     };
     let mut pending_confirm = Some("https://externo.wasos.local/".to_owned());
 
@@ -166,6 +168,8 @@ fn desktop_pending_frame_progress() {
         badge: "LOCAL".to_owned(),
         alert: None,
         pending_resize: None,
+        gpu_faults: 0,
+        gpu_halted: false,
     };
 
     let tab_b_id = host.open_tab(origin.clone()).unwrap();
@@ -195,6 +199,8 @@ fn desktop_pending_frame_progress() {
         badge: "LOCAL".to_owned(),
         alert: None,
         pending_resize: None,
+        gpu_faults: 0,
+        gpu_halted: false,
     };
 
     let mut queue = TabFrameQueue::default();
@@ -282,6 +288,8 @@ fn desktop_late_frame_attack() {
         badge: "LOCAL".to_owned(),
         alert: None,
         pending_resize: None,
+        gpu_faults: 0,
+        gpu_halted: false,
     };
 
     // Inyectar frame tardío de la instancia previa con navegación forjada y píxeles.
@@ -302,5 +310,72 @@ fn desktop_late_frame_attack() {
     // El resultado tardío se descarta silenciosamente y limpia la ranura.
     assert!(queue.poll_for_tab(&tab).is_none());
     assert!(!queue.is_pending(tab_id));
+    host.close_tab(tab_id).unwrap();
+}
+
+#[test]
+fn desktop_tab_gpu_circuit_breaker_halts_and_resets() {
+    let host = crate::boot().unwrap();
+    let origin = VerifiedOrigin::http_loopback("localhost", Some(8080)).unwrap();
+    let tab_id = host.open_tab(origin.clone()).unwrap();
+    let session = host.tab_session(tab_id).unwrap();
+    let surface = host
+        .create_tab_surface(tab_id, Rect::new(0, 56, 320, 200).unwrap())
+        .unwrap();
+    let mut tab = DesktopTab {
+        tab: tab_id,
+        session,
+        surface,
+        instance: None,
+        frame_gen: 0,
+        origin,
+        label: "3D".to_owned(),
+        url: "scene3d.wasm".to_owned(),
+        badge: "LOCAL".to_owned(),
+        alert: None,
+        pending_resize: None,
+        gpu_faults: 0,
+        gpu_halted: false,
+    };
+
+    // 1.er fallo: conserva aviso transitorio pero no detiene la pestaña todavía.
+    assert!(!record_tab_gpu_fault(
+        &mut tab,
+        Some("GPU AUXILIAR NO DISPONIBLE (DeviceUnavailable)".to_owned())
+    ));
+    assert_eq!(tab.gpu_faults, 1);
+    assert!(!tab.gpu_halted);
+    assert!(
+        tab.alert
+            .as_deref()
+            .is_some_and(|msg| msg.contains("GPU AUXILIAR NO DISPONIBLE"))
+    );
+
+    // 2.º fallo: dispara circuit breaker, detiene la pestaña (0% CPU/GPU) y avisa.
+    assert!(record_tab_gpu_fault(
+        &mut tab,
+        Some("GPU AUXILIAR NO DISPONIBLE (DeviceUnavailable)".to_owned())
+    ));
+    assert_eq!(tab.gpu_faults, 2);
+    assert!(tab.gpu_halted);
+    let alert = tab.alert.as_deref().unwrap_or("");
+    assert!(alert.contains("PESTAÑA DETENIDA"), "alert={alert}");
+    assert!(alert.contains("RECARGAR"), "alert={alert}");
+
+    // Recargar la pestaña limpia contadores, alerta y estado detenido.
+    let mut tmp = std::env::temp_dir();
+    tmp.push(format!(
+        "wasos-cb-reset-{}-{}.wasm",
+        std::process::id(),
+        tab_id.0
+    ));
+    std::fs::write(&tmp, include_bytes!("../../../../www/index.wasm")).unwrap();
+    super::loader::load_local_into_tab(&host, (320, 200), &mut tab, tmp.to_str().unwrap());
+    let _ = std::fs::remove_file(&tmp);
+
+    assert_eq!(tab.gpu_faults, 0);
+    assert!(!tab.gpu_halted);
+    assert!(tab.alert.is_none());
+
     host.close_tab(tab_id).unwrap();
 }

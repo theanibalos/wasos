@@ -1,0 +1,26 @@
+name: sdk
+
+on:
+  push:
+    paths:
+      - sdk/**
+      - .github/workflows/sdk.yml
+  pull_request:
+    paths:
+      - sdk/**
+      - .github/workflows/sdk.yml
+  workflow_dispatch:
+
+jobs:
+  sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Comprobar formato del SDK
+        run: cargo fmt --manifest-path sdk/Cargo.toml --all -- --check
+      - name: Compilar workspace del SDK (host y wasm32)
+        run: |
+          cargo check --manifest-path sdk/Cargo.toml -p wasos-sdk --locked
+          cargo check --manifest-path sdk/Cargo.toml --workspace --target wasm32-unknown-unknown --locked
+      - name: Ejecutar pruebas monohilo y no reentrada del SDK
+        run: cargo test --manifest-path sdk/Cargo.toml -p wasos-sdk --locked

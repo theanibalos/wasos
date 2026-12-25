@@ -73,6 +73,32 @@ impl Host {
                 slot.audio_format,
             )
         };
+        if self
+            .media_seek_streams(session, old_helper, position_ms, &mut |o, l| {
+                read_fixture_range(&file, file_len, o, l)
+            })
+            .is_ok()
+        {
+            if let Some(slot) = self.media_playback.borrow_mut().slots.get_mut(&pb_id)
+                && let Some(fx) = slot.fixture.as_mut()
+            {
+                fx.video_eof = !has_video;
+                fx.audio_eof = !has_audio;
+                fx.ended_notified = false;
+                fx.skip_video_until_ms = if has_video && position_ms > 0 {
+                    Some(position_ms)
+                } else {
+                    None
+                };
+                fx.skip_audio_until_ms = if has_audio && position_ms > 0 {
+                    Some(position_ms)
+                } else {
+                    None
+                };
+            }
+            return Ok(());
+        }
+
         let _ = self.media_close_helper_session(session, old_helper);
 
         let new_helper = self.media_open_helper_session(session)?;

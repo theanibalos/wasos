@@ -79,6 +79,7 @@ pub(crate) trait AbiBackend {
         media: Option<&mut dyn MediaAbiBridge>,
     ) -> Result<(), AbiError>;
     fn limits(&self) -> wasos_protocol::AbiLimits;
+    fn set_gamepad_states(&mut self, _states: [wasos_protocol::GamepadSnapshot; 4]) {}
     fn active_instances(&self) -> usize;
     fn session_instances(&self, owner: SessionId) -> usize;
     fn child_pid(&self, _caller: SessionId, _id: AbiInstanceId) -> Option<u32> {
@@ -492,6 +493,12 @@ impl Host {
                 .borrow_mut()
                 .bindings
                 .remove(&(caller.0, id.0));
+            if self.abi_session_instances(caller).unwrap_or(0) == 0
+                && !self.media_has_active_gpu_playback(caller)
+                && let Some((_, gpu)) = self.gpu.borrow_mut().as_mut()
+            {
+                gpu.close_session(caller);
+            }
         }
         res
     }
@@ -572,6 +579,7 @@ impl Host {
             self.sync_session_media_playbacks(session, dt_ms);
         }
         let focused = self.session_has_activation_focus(session);
+        let gamepads = self.gamepad_states_for(session);
         self.turn_activation
             .borrow_mut()
             .arm(session, focused, &events);
@@ -579,6 +587,7 @@ impl Host {
         let mut report = {
             let mut abi = self.abi.borrow_mut();
             let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
+            backend.set_gamepad_states(gamepads);
             let mut gpu = self.gpu.borrow_mut();
             let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
             let mut audio = self.audio.borrow_mut();

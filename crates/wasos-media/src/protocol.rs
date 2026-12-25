@@ -41,6 +41,8 @@ pub const TAG_AUDIO_FRAME_OK: u8 = 22;
 pub const TAG_AUDIO_EOF: u8 = 23;
 pub const TAG_RELEASE_AUDIO_FRAME: u8 = 24;
 pub const TAG_VIDEO_FRAME_SHM_OK: u8 = 25;
+pub const TAG_SEEK: u8 = 26;
+pub const TAG_SEEK_OK: u8 = 27;
 
 pub const HELPER_ERR_FORMAT: u32 = 1;
 pub const HELPER_ERR_INVALID: u32 = 2;
@@ -64,6 +66,7 @@ pub const OPEN_AUDIO_PAYLOAD_BYTES: usize = 24;
 pub const AUDIO_OPEN_OK_BYTES: usize = 24;
 pub const AUDIO_FRAME_HEADER_BYTES: usize = 64;
 pub const RELEASE_AUDIO_PAYLOAD_BYTES: usize = 16;
+pub const SEEK_PAYLOAD_BYTES: usize = 8;
 pub const PIX_FMT_YUV420P: u32 = 1;
 pub const MEDIA_AUDIO_DEFAULT_MAX_CHUNK_BYTES: usize = 16 * 1024;
 
@@ -781,6 +784,10 @@ pub fn encode_release_audio(
     generation: MediaGeneration,
 ) -> [u8; RELEASE_AUDIO_PAYLOAD_BYTES] {
     encode_release_video(lease_id, generation)
+}
+
+pub fn encode_seek_payload(position_ms: u64) -> [u8; SEEK_PAYLOAD_BYTES] {
+    position_ms.to_le_bytes()
 }
 
 /// Valida cabecera, formato PCM f32 intercalado, alineación, cuota y finitud de cada muestra

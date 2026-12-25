@@ -14,7 +14,9 @@ use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
+#[cfg(not(target_os = "linux"))]
+use std::process::{ChildStdin, ChildStdout};
 use std::time::{Duration, Instant};
 use wasos_protocol::{
     GpuBridge, GpuBufferUsage, GpuError, GpuExecutionBudget, GpuHandle, GpuLimits, GpuPipelineDesc,
@@ -41,6 +43,13 @@ const OP_RENDER_OFFSCREEN: u16 = 11;
 const OP_CLOSE_SESSION: u16 = 12;
 const OP_CLEAR_ALL: u16 = 13;
 const OP_SHUTDOWN: u16 = 14;
+const OP_RENDER_OFFSCREEN_SHM: u16 = 15;
+const OP_RENDER_DMABUF: u16 = 16;
+#[cfg(target_os = "linux")]
+const GPU_SHM_FD: i32 = 3;
+#[cfg(target_os = "linux")]
+const GPU_SHM_BYTES: usize = 16 * 1024 * 1024;
+const GPU_SESSION_FAULT_LIMIT: u32 = 2;
 
 const OP_REPLY_OK: u16 = 0x8000;
 const OP_REPLY_ERR: u16 = 0x8001;
@@ -79,33 +88,129 @@ struct ProcSessionCounts {
 
 struct GpuChildProcess {
     child: Child,
+    #[cfg(target_os = "linux")]
+    sock: std::os::unix::net::UnixStream,
+    #[cfg(not(target_os = "linux"))]
     stdin: ChildStdin,
+    #[cfg(not(target_os = "linux"))]
     stdout: ChildStdout,
+    #[cfg(target_os = "linux")]
+    shm: Option<shm::GpuShmParent>,
 }
 
 impl GpuChildProcess {
     fn spawn(program: &PathBuf, args: &[String]) -> Result<Self, GpuError> {
         let mut cmd = Command::new(program);
-        cmd.args(args)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+        cmd.args(args).env_clear().stderr(Stdio::null());
         for key in ALLOWED_ENV_VARS {
             if let Some(val) = std::env::var_os(key) {
                 cmd.env(key, val);
             }
         }
+        #[cfg(target_os = "linux")]
+        let (parent_sock, child_sock) =
+            std::os::unix::net::UnixStream::pair().map_err(|_| GpuError::DeviceUnavailable)?;
+        #[cfg(target_os = "linux")]
+        let shm = shm::GpuShmParent::new(GPU_SHM_BYTES).ok();
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            let sock_fd = child_sock.as_raw_fd();
+            let shm_fd = shm.as_ref().map(shm::GpuShmParent::raw_fd);
+            cmd.stdin(Stdio::null()).stdout(Stdio::null());
+            // SAFETY: `pre_exec` únicamente invoca llamadas async-signal-safe (`dup2`/`fcntl`)
+            // sobre `child_sock` y `shm`, que permanecen vivos durante `spawn()`.
+            unsafe {
+                cmd.pre_exec(move || {
+                    if sock_fd != libc::STDIN_FILENO && libc::dup2(sock_fd, libc::STDIN_FILENO) < 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if libc::dup2(libc::STDIN_FILENO, libc::STDOUT_FILENO) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if sock_fd == libc::STDIN_FILENO {
+                        let flags = libc::fcntl(libc::STDIN_FILENO, libc::F_GETFD);
+                        if flags >= 0 {
+                            let _ = libc::fcntl(
+                                libc::STDIN_FILENO,
+                                libc::F_SETFD,
+                                flags & !libc::FD_CLOEXEC,
+                            );
+                        }
+                    }
+                    if let Some(src_shm) = shm_fd {
+                        if src_shm != GPU_SHM_FD {
+                            if libc::dup2(src_shm, GPU_SHM_FD) < 0 {
+                                return Err(io::Error::last_os_error());
+                            }
+                        } else {
+                            let flags = libc::fcntl(GPU_SHM_FD, libc::F_GETFD);
+                            if flags < 0 {
+                                return Err(io::Error::last_os_error());
+                            }
+                            if libc::fcntl(GPU_SHM_FD, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0
+                            {
+                                return Err(io::Error::last_os_error());
+                            }
+                        }
+                    }
+                    Ok(())
+                });
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+        }
+        #[cfg(target_os = "linux")]
+        let child = cmd.spawn().map_err(|_| GpuError::DeviceUnavailable)?;
+        #[cfg(not(target_os = "linux"))]
         let mut child = cmd.spawn().map_err(|_| GpuError::DeviceUnavailable)?;
-        let stdin = child.stdin.take().ok_or(GpuError::DeviceUnavailable)?;
-        let stdout = child.stdout.take().ok_or(GpuError::DeviceUnavailable)?;
-        set_nonblocking(stdin.as_raw_fd()).map_err(|_| GpuError::DeviceUnavailable)?;
-        set_nonblocking(stdout.as_raw_fd()).map_err(|_| GpuError::DeviceUnavailable)?;
-        Ok(Self {
-            child,
-            stdin,
-            stdout,
-        })
+        #[cfg(target_os = "linux")]
+        {
+            drop(child_sock);
+            set_nonblocking(parent_sock.as_raw_fd()).map_err(|_| GpuError::DeviceUnavailable)?;
+            Ok(Self {
+                child,
+                sock: parent_sock,
+                shm,
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let stdin = child.stdin.take().ok_or(GpuError::DeviceUnavailable)?;
+            let stdout = child.stdout.take().ok_or(GpuError::DeviceUnavailable)?;
+            set_nonblocking(stdin.as_raw_fd()).map_err(|_| GpuError::DeviceUnavailable)?;
+            set_nonblocking(stdout.as_raw_fd()).map_err(|_| GpuError::DeviceUnavailable)?;
+            Ok(Self {
+                child,
+                stdin,
+                stdout,
+            })
+        }
+    }
+
+    fn write_fd(&self) -> RawFd {
+        #[cfg(target_os = "linux")]
+        {
+            self.sock.as_raw_fd()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.stdin.as_raw_fd()
+        }
+    }
+
+    fn read_fd(&self) -> RawFd {
+        #[cfg(target_os = "linux")]
+        {
+            self.sock.as_raw_fd()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.stdout.as_raw_fd()
+        }
     }
 
     fn pid(&self) -> u32 {
@@ -128,13 +233,13 @@ impl GpuChildProcess {
         header[4..12].copy_from_slice(&corr.to_le_bytes());
         header[12..16].copy_from_slice(&(payload.len() as u32).to_le_bytes());
 
-        write_all_deadline(self.stdin.as_raw_fd(), &header, deadline)?;
+        write_all_deadline(self.write_fd(), &header, deadline)?;
         if !payload.is_empty() {
-            write_all_deadline(self.stdin.as_raw_fd(), payload, deadline)?;
+            write_all_deadline(self.write_fd(), payload, deadline)?;
         }
 
         let mut resp_header = [0u8; IPC_HEADER_LEN];
-        read_exact_deadline(self.stdout.as_raw_fd(), &mut resp_header, deadline)?;
+        read_exact_deadline(self.read_fd(), &mut resp_header, deadline)?;
         let ver = u16::from_le_bytes([resp_header[0], resp_header[1]]);
         let resp_op = u16::from_le_bytes([resp_header[2], resp_header[3]]);
         let resp_corr = u64::from_le_bytes([
@@ -159,7 +264,7 @@ impl GpuChildProcess {
         }
         let mut resp_payload = vec![0u8; resp_len];
         if resp_len > 0 {
-            read_exact_deadline(self.stdout.as_raw_fd(), &mut resp_payload, deadline)?;
+            read_exact_deadline(self.read_fd(), &mut resp_payload, deadline)?;
         }
         match resp_op {
             OP_REPLY_OK => Ok(Ok(resp_payload)),
@@ -186,6 +291,8 @@ pub struct ProcessGpuService {
     failed: bool,
     next_corr: u64,
     session_counts: BTreeMap<u64, ProcSessionCounts>,
+    session_faults: BTreeMap<u64, u32>,
+    tripped_sessions: std::collections::BTreeSet<u64>,
     handles: BTreeMap<u32, (SessionId, HandleKind)>,
     total_vram_bytes: usize,
     active_buffers: usize,
@@ -194,6 +301,12 @@ pub struct ProcessGpuService {
     total_shader_compiles: usize,
     total_command_submissions: usize,
     total_inflight_work: usize,
+    #[cfg(target_os = "linux")]
+    dmabuf_cache: Option<(
+        std::os::unix::io::OwnedFd,
+        u64,
+        wasos_protocol::GpuSharedSurfaceDesc,
+    )>,
 }
 
 impl Provider for ProcessGpuService {
@@ -248,6 +361,8 @@ impl ProcessGpuService {
             failed: false,
             next_corr: 1,
             session_counts: BTreeMap::new(),
+            session_faults: BTreeMap::new(),
+            tripped_sessions: std::collections::BTreeSet::new(),
             handles: BTreeMap::new(),
             total_vram_bytes: 0,
             active_buffers: 0,
@@ -256,6 +371,8 @@ impl ProcessGpuService {
             total_shader_compiles: 0,
             total_command_submissions: 0,
             total_inflight_work: 0,
+            #[cfg(target_os = "linux")]
+            dmabuf_cache: None,
         })
     }
 
@@ -320,6 +437,10 @@ impl ProcessGpuService {
         self.total_shader_compiles = 0;
         self.total_command_submissions = 0;
         self.total_inflight_work = 0;
+        #[cfg(target_os = "linux")]
+        {
+            self.dmabuf_cache = None;
+        }
     }
 
     fn next_corr(&mut self) -> u64 {
@@ -375,34 +496,216 @@ impl ProcessGpuService {
         }
     }
 
+    /// Permite relanzar `--gpu-child` para sesiones sanas tras un fallo previo,
+    /// manteniendo bloqueadas las sesiones que ya dispararon el circuit breaker.
+    pub fn recover_from_failure(&mut self) {
+        if self.child.is_none() {
+            self.failed = false;
+        }
+    }
+
+    fn check_session_circuit(&self, session: SessionId) -> Result<(), GpuError> {
+        if self.tripped_sessions.contains(&session.0) {
+            return Err(GpuError::DeviceUnavailable);
+        }
+        Ok(())
+    }
+
+    fn record_session_fault(&mut self, session: SessionId, err: GpuError) {
+        if matches!(
+            err,
+            GpuError::DeviceUnavailable | GpuError::TimedOut | GpuError::RenderFailed
+        ) {
+            let count = self.session_faults.entry(session.0).or_insert(0);
+            *count = count.saturating_add(1);
+            if *count >= GPU_SESSION_FAULT_LIMIT {
+                self.tripped_sessions.insert(session.0);
+            }
+        }
+    }
+
+    fn call_for_session(
+        &mut self,
+        session: SessionId,
+        op: u16,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, GpuError> {
+        self.check_session_circuit(session)?;
+        match self.call(op, payload) {
+            Ok(resp) => Ok(resp),
+            Err(err) => {
+                self.record_session_fault(session, err);
+                Err(err)
+            }
+        }
+    }
+
     pub fn render_session_offscreen(
         &mut self,
         session: SessionId,
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, GpuError> {
+        self.check_session_circuit(session)?;
         if width == 0 || height == 0 || width > 4096 || height > 4096 {
             return Err(GpuError::InvalidArgument);
         }
-        let mut payload = Vec::with_capacity(16);
-        payload.extend_from_slice(&session.0.to_le_bytes());
-        payload.extend_from_slice(&width.to_le_bytes());
-        payload.extend_from_slice(&height.to_le_bytes());
-        let resp = self.call(OP_RENDER_OFFSCREEN, &payload)?;
         let expected = (width as usize)
             .checked_mul(height as usize)
             .and_then(|n| n.checked_mul(4))
             .ok_or(GpuError::RenderFailed)?;
-        if resp.len() != expected {
-            return Err(GpuError::DeviceUnavailable);
-        }
+        let mut payload = Vec::with_capacity(16);
+        payload.extend_from_slice(&session.0.to_le_bytes());
+        payload.extend_from_slice(&width.to_le_bytes());
+        payload.extend_from_slice(&height.to_le_bytes());
+
+        #[cfg(target_os = "linux")]
+        let use_shm = {
+            if let Err(err) = self.ensure_child() {
+                self.record_session_fault(session, err);
+                return Err(err);
+            }
+            self.child
+                .as_ref()
+                .is_some_and(|c| c.shm.as_ref().is_some_and(|s| expected <= s.len()))
+        };
+        #[cfg(not(target_os = "linux"))]
+        let use_shm = false;
+
+        let pixels = if use_shm {
+            let resp = self.call_for_session(session, OP_RENDER_OFFSCREEN_SHM, &payload)?;
+            if resp.len() != 12 {
+                return Err(GpuError::DeviceUnavailable);
+            }
+            let rw = read_u32(&resp, 0)?;
+            let rh = read_u32(&resp, 4)?;
+            let rlen = read_u32(&resp, 8)? as usize;
+            if rw != width || rh != height || rlen != expected {
+                return Err(GpuError::DeviceUnavailable);
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let shm = self
+                    .child
+                    .as_ref()
+                    .and_then(|c| c.shm.as_ref())
+                    .ok_or(GpuError::DeviceUnavailable)?;
+                shm.read_volatile_vec(expected)?
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                unreachable!()
+            }
+        } else {
+            let resp = self.call_for_session(session, OP_RENDER_OFFSCREEN, &payload)?;
+            if resp.len() != expected {
+                return Err(GpuError::DeviceUnavailable);
+            }
+            resp
+        };
+
         if let Some(c) = self.session_counts.get_mut(&session.0)
             && c.inflight_work > 0
         {
-            self.total_inflight_work = self.total_inflight_work.saturating_sub(c.inflight_work);
+            let done = c.inflight_work;
+            self.total_inflight_work = self.total_inflight_work.saturating_sub(done);
             c.inflight_work = 0;
+            c.command_submissions = c.command_submissions.saturating_sub(done);
+            self.total_command_submissions = self.total_command_submissions.saturating_sub(done);
         }
-        Ok(resp)
+        Ok(pixels)
+    }
+
+    /// Renderiza en VRAM compartida (DMA-BUF en Linux) sin copia a CPU.
+    /// Devuelve `Ok(None)` cuando la plataforma o el controlador no lo soportan
+    /// para que el host caiga automáticamente al transporte `memfd`.
+    pub fn render_session_dmabuf(
+        &mut self,
+        session: SessionId,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<(RawFd, u64, wasos_protocol::GpuSharedSurfaceDesc)>, GpuError> {
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (session, width, height);
+            return Ok(None);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::io::AsRawFd;
+            self.check_session_circuit(session)?;
+            if width == 0 || height == 0 || width > 4096 || height > 4096 {
+                return Err(GpuError::InvalidArgument);
+            }
+            let mut payload = Vec::with_capacity(16);
+            payload.extend_from_slice(&session.0.to_le_bytes());
+            payload.extend_from_slice(&width.to_le_bytes());
+            payload.extend_from_slice(&height.to_le_bytes());
+            let resp = match self.call(OP_RENDER_DMABUF, &payload) {
+                Ok(r) => r,
+                Err(err) if self.failed => {
+                    self.record_session_fault(session, err);
+                    return Err(err);
+                }
+                Err(GpuError::DeviceUnavailable | GpuError::InvalidArgument) => {
+                    return Ok(None);
+                }
+                Err(err) => {
+                    self.record_session_fault(session, err);
+                    return Err(err);
+                }
+            };
+            if resp.len() != 37 {
+                return Err(GpuError::DeviceUnavailable);
+            }
+            let has_fd = resp[0];
+            let generation = read_u64(&resp, 1)?;
+            let rw = read_u32(&resp, 9)?;
+            let rh = read_u32(&resp, 13)?;
+            let stride = read_u32(&resp, 17)?;
+            let offset = read_u32(&resp, 21)?;
+            let drm_fourcc = read_u32(&resp, 25)?;
+            let modifier = read_u64(&resp, 29)?;
+            if rw != width || rh != height || stride < width.saturating_mul(4) {
+                return Err(GpuError::DeviceUnavailable);
+            }
+            let desc = wasos_protocol::GpuSharedSurfaceDesc {
+                width: rw,
+                height: rh,
+                stride,
+                offset,
+                drm_fourcc,
+                modifier,
+            };
+            if has_fd == 1 {
+                let deadline =
+                    Instant::now() + Duration::from_millis(self.budget.watchdog_timeout_ms);
+                let read_fd = self
+                    .child
+                    .as_ref()
+                    .ok_or(GpuError::DeviceUnavailable)?
+                    .read_fd();
+                let owned_fd = recv_fd_deadline(read_fd, deadline)?;
+                self.dmabuf_cache = Some((owned_fd, generation, desc));
+            }
+            if let Some(c) = self.session_counts.get_mut(&session.0)
+                && c.inflight_work > 0
+            {
+                let done = c.inflight_work;
+                self.total_inflight_work = self.total_inflight_work.saturating_sub(done);
+                c.inflight_work = 0;
+                c.command_submissions = c.command_submissions.saturating_sub(done);
+                self.total_command_submissions =
+                    self.total_command_submissions.saturating_sub(done);
+            }
+            let Some((ref fd, cached_gen, cached_desc)) = self.dmabuf_cache else {
+                return Ok(None);
+            };
+            if cached_gen != generation || cached_desc != desc {
+                return Err(GpuError::DeviceUnavailable);
+            }
+            Ok(Some((fd.as_raw_fd(), cached_gen, cached_desc)))
+        }
     }
 
     pub fn close_session(&mut self, session: SessionId) {
@@ -421,16 +724,28 @@ impl ProcessGpuService {
                 .total_inflight_work
                 .saturating_sub(counts.inflight_work);
         }
+        self.session_faults.remove(&session.0);
+        self.tripped_sessions.remove(&session.0);
         self.handles.retain(|_, (owner, _)| *owner != session);
         if self.child.is_some() {
-            let _ = self.call(OP_CLOSE_SESSION, &session.0.to_le_bytes());
+            if self.session_counts.is_empty() && self.handles.is_empty() {
+                self.shutdown();
+            } else {
+                let _ = self.call(OP_CLOSE_SESSION, &session.0.to_le_bytes());
+            }
+        }
+        if self.child.is_none() {
+            self.failed = false;
         }
     }
 
     pub fn clear_all(&mut self) {
+        self.session_faults.clear();
+        self.tripped_sessions.clear();
+        self.failed = false;
         self.reset_tracking();
         if self.child.is_some() {
-            let _ = self.call(OP_CLEAR_ALL, &[]);
+            self.shutdown();
         }
     }
 }
@@ -470,7 +785,7 @@ impl GpuBridge for ProcessGpuService {
         payload.extend_from_slice(&session.0.to_le_bytes());
         payload.extend_from_slice(&(usage as u32).to_le_bytes());
         payload.extend_from_slice(&(size as u64).to_le_bytes());
-        let resp = self.call(OP_CREATE_BUFFER, &payload)?;
+        let resp = self.call_for_session(session, OP_CREATE_BUFFER, &payload)?;
         let handle = decode_handle(&resp)?;
         self.handles
             .insert(handle.0, (session, HandleKind::Buffer { size: aligned }));
@@ -494,7 +809,7 @@ impl GpuBridge for ProcessGpuService {
         payload.extend_from_slice(&handle.0.to_le_bytes());
         payload.extend_from_slice(&(offset as u64).to_le_bytes());
         payload.extend_from_slice(data);
-        let _ = self.call(OP_WRITE_BUFFER, &payload)?;
+        let _ = self.call_for_session(session, OP_WRITE_BUFFER, &payload)?;
         Ok(())
     }
 
@@ -515,7 +830,7 @@ impl GpuBridge for ProcessGpuService {
         payload.extend_from_slice(&desc.width.to_le_bytes());
         payload.extend_from_slice(&desc.height.to_le_bytes());
         payload.extend_from_slice(&(desc.format as u32).to_le_bytes());
-        let resp = self.call(OP_CREATE_TEXTURE, &payload)?;
+        let resp = self.call_for_session(session, OP_CREATE_TEXTURE, &payload)?;
         let handle = decode_handle(&resp)?;
         self.handles
             .insert(handle.0, (session, HandleKind::Texture { size: bytes }));
@@ -538,7 +853,7 @@ impl GpuBridge for ProcessGpuService {
         payload.extend_from_slice(&handle.0.to_le_bytes());
         payload.extend_from_slice(&bytes_per_row.to_le_bytes());
         payload.extend_from_slice(data);
-        let _ = self.call(OP_WRITE_TEXTURE, &payload)?;
+        let _ = self.call_for_session(session, OP_WRITE_TEXTURE, &payload)?;
         Ok(())
     }
 
@@ -558,7 +873,7 @@ impl GpuBridge for ProcessGpuService {
         for p in planes {
             payload.extend_from_slice(&p.0.to_le_bytes());
         }
-        let resp = self.call(OP_CREATE_TEXTURE_PIPELINE, &payload)?;
+        let resp = self.call_for_session(session, OP_CREATE_TEXTURE_PIPELINE, &payload)?;
         let handle = decode_handle(&resp)?;
         self.handles
             .insert(handle.0, (session, HandleKind::Pipeline));
@@ -584,7 +899,7 @@ impl GpuBridge for ProcessGpuService {
         let mut payload = Vec::with_capacity(8 + wgsl.len());
         payload.extend_from_slice(&session.0.to_le_bytes());
         payload.extend_from_slice(wgsl.as_bytes());
-        let resp = self.call(OP_CREATE_SHADER, &payload)?;
+        let resp = self.call_for_session(session, OP_CREATE_SHADER, &payload)?;
         let handle = decode_handle(&resp)?;
         self.handles.insert(handle.0, (session, HandleKind::Shader));
         let c = self.session_counts.entry(session.0).or_default();
@@ -607,7 +922,7 @@ impl GpuBridge for ProcessGpuService {
         let mut payload = Vec::with_capacity(20);
         payload.extend_from_slice(&session.0.to_le_bytes());
         encode_pipeline_desc(&mut payload, desc);
-        let resp = self.call(OP_CREATE_PIPELINE, &payload)?;
+        let resp = self.call_for_session(session, OP_CREATE_PIPELINE, &payload)?;
         let handle = decode_handle(&resp)?;
         self.handles
             .insert(handle.0, (session, HandleKind::Pipeline));
@@ -631,7 +946,7 @@ impl GpuBridge for ProcessGpuService {
         let mut payload = Vec::with_capacity(8 + cmd_bytes.len());
         payload.extend_from_slice(&session.0.to_le_bytes());
         payload.extend_from_slice(cmd_bytes);
-        let _ = self.call(OP_SUBMIT_COMMANDS, &payload)?;
+        let _ = self.call_for_session(session, OP_SUBMIT_COMMANDS, &payload)?;
         let c = self.session_counts.entry(session.0).or_default();
         c.command_submissions += 1;
         c.inflight_work += 1;
@@ -677,7 +992,12 @@ impl GpuBridge for ProcessGpuService {
 
 /// Bucle principal del proceso auxiliar `--gpu-child`.
 pub fn run_gpu_child_stdio() -> ExitCode {
-    harden_gpu_child();
+    #[cfg(target_os = "linux")]
+    let mut shm_child = shm::GpuShmChild::adopt_from_fd3();
+    #[cfg(target_os = "linux")]
+    harden_gpu_child(shm_child.is_some());
+    #[cfg(not(target_os = "linux"))]
+    harden_gpu_child(false);
     let stdin_fd = libc::STDIN_FILENO;
     let stdout_fd = libc::STDOUT_FILENO;
     let mut service: Option<GpuService> = None;
@@ -713,6 +1033,7 @@ pub fn run_gpu_child_stdio() -> ExitCode {
             return ExitCode::SUCCESS;
         }
 
+        let mut pending_dmabuf_fd: Option<std::os::unix::io::OwnedFd> = None;
         let result: Result<Vec<u8>, GpuError> = match op {
             OP_INIT => match decode_init_payload(&payload) {
                 Ok((limits, budget)) => {
@@ -723,14 +1044,62 @@ pub fn run_gpu_child_stdio() -> ExitCode {
                 }
                 Err(err) => Err(err),
             },
+            OP_RENDER_DMABUF => match service.as_mut() {
+                #[cfg(target_os = "linux")]
+                Some(svc) => {
+                    if payload.len() != 16 {
+                        Err(GpuError::InvalidArgument)
+                    } else {
+                        match (
+                            read_u64(&payload, 0),
+                            read_u32(&payload, 8),
+                            read_u32(&payload, 12),
+                        ) {
+                            (Ok(s), Ok(w), Ok(h)) => svc
+                                .render_session_dmabuf(SessionId(s), w, h)
+                                .map(|(maybe_fd, generation, desc)| {
+                                    let has_fd = u8::from(maybe_fd.is_some());
+                                    pending_dmabuf_fd = maybe_fd;
+                                    let mut out = Vec::with_capacity(37);
+                                    out.push(has_fd);
+                                    out.extend_from_slice(&generation.to_le_bytes());
+                                    out.extend_from_slice(&desc.width.to_le_bytes());
+                                    out.extend_from_slice(&desc.height.to_le_bytes());
+                                    out.extend_from_slice(&desc.stride.to_le_bytes());
+                                    out.extend_from_slice(&desc.offset.to_le_bytes());
+                                    out.extend_from_slice(&desc.drm_fourcc.to_le_bytes());
+                                    out.extend_from_slice(&desc.modifier.to_le_bytes());
+                                    out
+                                }),
+                            _ => Err(GpuError::InvalidArgument),
+                        }
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                Some(_) => Err(GpuError::DeviceUnavailable),
+                None => Err(GpuError::DeviceUnavailable),
+            },
             _ => match service.as_mut() {
+                #[cfg(target_os = "linux")]
+                Some(svc) => handle_child_op(svc, op, &payload, shm_child.as_mut()),
+                #[cfg(not(target_os = "linux"))]
                 Some(svc) => handle_child_op(svc, op, &payload),
                 None => Err(GpuError::DeviceUnavailable),
             },
         };
 
         let write_ok = match result {
-            Ok(data) => write_reply(stdout_fd, OP_REPLY_OK, corr, &data),
+            Ok(data) => {
+                let mut res = write_reply(stdout_fd, OP_REPLY_OK, corr, &data);
+                #[cfg(target_os = "linux")]
+                if res.is_ok()
+                    && let Some(fd) = pending_dmabuf_fd.take()
+                {
+                    use std::os::unix::io::AsRawFd;
+                    res = send_fd_blocking(stdout_fd, fd.as_raw_fd());
+                }
+                res
+            }
             Err(err) => write_reply(stdout_fd, OP_REPLY_ERR, corr, &[encode_gpu_error(err)]),
         };
         if write_ok.is_err() {
@@ -739,7 +1108,12 @@ pub fn run_gpu_child_stdio() -> ExitCode {
     }
 }
 
-fn handle_child_op(svc: &mut GpuService, op: u16, p: &[u8]) -> Result<Vec<u8>, GpuError> {
+fn handle_child_op(
+    svc: &mut GpuService,
+    op: u16,
+    p: &[u8],
+    #[cfg(target_os = "linux")] shm_child: Option<&mut shm::GpuShmChild>,
+) -> Result<Vec<u8>, GpuError> {
     match op {
         OP_CREATE_BUFFER => {
             if p.len() != 20 {
@@ -852,6 +1226,40 @@ fn handle_child_op(svc: &mut GpuService, op: u16, p: &[u8]) -> Result<Vec<u8>, G
             let height = read_u32(p, 12)?;
             svc.render_session_offscreen(session, width, height)
         }
+        OP_RENDER_OFFSCREEN_SHM => {
+            #[cfg(target_os = "linux")]
+            {
+                if p.len() != 16 {
+                    return Err(GpuError::InvalidArgument);
+                }
+                let session = SessionId(read_u64(p, 0)?);
+                let width = read_u32(p, 8)?;
+                let height = read_u32(p, 12)?;
+                let expected = (width as usize)
+                    .checked_mul(height as usize)
+                    .and_then(|n| n.checked_mul(4))
+                    .ok_or(GpuError::InvalidArgument)?;
+                let shm = shm_child.ok_or(GpuError::InvalidArgument)?;
+                if expected > shm.len() {
+                    return Err(GpuError::InvalidArgument);
+                }
+                svc.render_session_offscreen_into(
+                    session,
+                    width,
+                    height,
+                    &mut shm.as_mut_slice()[..expected],
+                )?;
+                let mut reply = Vec::with_capacity(12);
+                reply.extend_from_slice(&width.to_le_bytes());
+                reply.extend_from_slice(&height.to_le_bytes());
+                reply.extend_from_slice(&(expected as u32).to_le_bytes());
+                Ok(reply)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                Err(GpuError::InvalidArgument)
+            }
+        }
         OP_CLOSE_SESSION => {
             if p.len() != 8 {
                 return Err(GpuError::InvalidArgument);
@@ -867,7 +1275,7 @@ fn handle_child_op(svc: &mut GpuService, op: u16, p: &[u8]) -> Result<Vec<u8>, G
     }
 }
 
-fn harden_gpu_child() {
+fn harden_gpu_child(keep_shm_fd: bool) {
     #[cfg(target_os = "linux")]
     unsafe {
         let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
@@ -878,8 +1286,20 @@ fn harden_gpu_child() {
             rlim_max: 0,
         };
         let _ = libc::setrlimit(libc::RLIMIT_CORE, &core_zero);
-        let _ = libc::syscall(libc::SYS_close_range, 3usize, u32::MAX as usize, 0usize);
+        let first_close = if keep_shm_fd {
+            (GPU_SHM_FD + 1) as usize
+        } else {
+            3usize
+        };
+        let _ = libc::syscall(
+            libc::SYS_close_range,
+            first_close,
+            u32::MAX as usize,
+            0usize,
+        );
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = keep_shm_fd;
 }
 
 fn encode_init_payload(limits: &GpuLimits, budget: &GpuExecutionBudget) -> Vec<u8> {
@@ -1155,4 +1575,303 @@ fn write_all_blocking(fd: RawFd, mut buf: &[u8]) -> io::Result<()> {
         return Err(err);
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn send_fd_blocking(sock_fd: RawFd, fd_to_send: RawFd) -> io::Result<()> {
+    let marker = [0xFDu8];
+    let mut iov = libc::iovec {
+        iov_base: marker.as_ptr() as *mut libc::c_void,
+        iov_len: marker.len(),
+    };
+    let cmsg_space = unsafe { libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) as usize };
+    let mut cmsg_buf = vec![0u64; cmsg_space.div_ceil(8)];
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = cmsg_buf.as_mut_ptr().cast();
+    msg.msg_controllen = cmsg_space;
+
+    unsafe {
+        let cmsg = libc::CMSG_FIRSTHDR(&msg);
+        (*cmsg).cmsg_level = libc::SOL_SOCKET;
+        (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+        (*cmsg).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) as usize;
+        std::ptr::copy_nonoverlapping(
+            &fd_to_send as *const RawFd as *const u8,
+            libc::CMSG_DATA(cmsg),
+            std::mem::size_of::<RawFd>(),
+        );
+    }
+
+    loop {
+        let n = unsafe { libc::sendmsg(sock_fd, &msg, 0) };
+        if n > 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        return Err(err);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn recv_fd_deadline(
+    sock_fd: RawFd,
+    deadline: Instant,
+) -> Result<std::os::unix::io::OwnedFd, GpuError> {
+    use std::os::unix::io::FromRawFd;
+    let mut marker = [0u8; 1];
+    let mut iov = libc::iovec {
+        iov_base: marker.as_mut_ptr().cast(),
+        iov_len: marker.len(),
+    };
+    let cmsg_space = unsafe { libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) as usize };
+    let mut cmsg_buf = vec![0u64; cmsg_space.div_ceil(8)];
+    loop {
+        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = cmsg_buf.as_mut_ptr().cast();
+        msg.msg_controllen = cmsg_space;
+
+        let n = unsafe { libc::recvmsg(sock_fd, &mut msg, libc::MSG_CMSG_CLOEXEC) };
+        if n > 0 {
+            if marker[0] != 0xFD {
+                return Err(GpuError::DeviceUnavailable);
+            }
+            unsafe {
+                let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+                while !cmsg.is_null() {
+                    if (*cmsg).cmsg_level == libc::SOL_SOCKET
+                        && (*cmsg).cmsg_type == libc::SCM_RIGHTS
+                    {
+                        let mut raw_fd: RawFd = -1;
+                        std::ptr::copy_nonoverlapping(
+                            libc::CMSG_DATA(cmsg),
+                            &mut raw_fd as *mut RawFd as *mut u8,
+                            std::mem::size_of::<RawFd>(),
+                        );
+                        if raw_fd >= 0 {
+                            return Ok(std::os::unix::io::OwnedFd::from_raw_fd(raw_fd));
+                        }
+                    }
+                    cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+                }
+            }
+            return Err(GpuError::DeviceUnavailable);
+        }
+        if n == 0 {
+            return Err(GpuError::DeviceUnavailable);
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::WouldBlock {
+            poll_fd(sock_fd, libc::POLLIN, deadline)?;
+            continue;
+        }
+        if err.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        return Err(GpuError::DeviceUnavailable);
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod shm {
+    use super::{GPU_SHM_BYTES, GPU_SHM_FD, GpuError};
+    use std::io;
+    use std::os::unix::io::RawFd;
+    use std::ptr;
+
+    const REQUIRED_SEALS: libc::c_int = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+
+    pub(super) struct GpuShmParent {
+        fd: RawFd,
+        ptr: *mut u8,
+        len: usize,
+    }
+
+    // SAFETY: `GpuShmParent` solo se usa bajo `&mut ProcessGpuService`; el mapeo es `PROT_READ`.
+    unsafe impl Send for GpuShmParent {}
+
+    impl GpuShmParent {
+        pub(super) fn new(len: usize) -> io::Result<Self> {
+            let fd = unsafe {
+                libc::memfd_create(
+                    c"wasos-gpu-frame".as_ptr(),
+                    libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+                )
+            };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if unsafe { libc::ftruncate(fd, len as libc::off_t) } < 0 {
+                let err = io::Error::last_os_error();
+                unsafe { libc::close(fd) };
+                return Err(err);
+            }
+            if unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, REQUIRED_SEALS) } < 0 {
+                let err = io::Error::last_os_error();
+                unsafe { libc::close(fd) };
+                return Err(err);
+            }
+            let ptr = unsafe {
+                libc::mmap(
+                    ptr::null_mut(),
+                    len,
+                    libc::PROT_READ,
+                    libc::MAP_SHARED,
+                    fd,
+                    0,
+                )
+            };
+            if ptr == libc::MAP_FAILED {
+                let err = io::Error::last_os_error();
+                unsafe { libc::close(fd) };
+                return Err(err);
+            }
+            Ok(Self {
+                fd,
+                ptr: ptr.cast::<u8>(),
+                len,
+            })
+        }
+
+        pub(super) fn raw_fd(&self) -> RawFd {
+            self.fd
+        }
+
+        pub(super) fn len(&self) -> usize {
+            self.len
+        }
+
+        /// Lectura volátil defensiva: segura frente a un hijo hostil que escriba concurrentemente.
+        pub(super) fn read_volatile_vec(&self, byte_len: usize) -> Result<Vec<u8>, GpuError> {
+            if byte_len > self.len {
+                return Err(GpuError::DeviceUnavailable);
+            }
+            let mut out = vec![0u8; byte_len];
+            let chunks = byte_len / 8;
+            let rem = byte_len % 8;
+            // SAFETY: `self.ptr` apunta a `self.len` bytes sellados (`PROT_READ`), `byte_len <= self.len`.
+            unsafe {
+                let src_u64 = self.ptr.cast::<u64>();
+                let dst_u64 = out.as_mut_ptr().cast::<u64>();
+                for i in 0..chunks {
+                    let word = ptr::read_volatile(src_u64.add(i));
+                    ptr::write_unaligned(dst_u64.add(i), word);
+                }
+                let base = chunks * 8;
+                for i in 0..rem {
+                    let b = ptr::read_volatile(self.ptr.add(base + i));
+                    out[base + i] = b;
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    impl Drop for GpuShmParent {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.ptr.is_null() {
+                    let _ = libc::munmap(self.ptr.cast(), self.len);
+                }
+                if self.fd >= 0 {
+                    let _ = libc::close(self.fd);
+                }
+            }
+        }
+    }
+
+    pub(super) struct GpuShmChild {
+        fd: RawFd,
+        ptr: *mut u8,
+        len: usize,
+    }
+
+    impl GpuShmChild {
+        pub(super) fn adopt_from_fd3() -> Option<Self> {
+            Self::adopt_from_fd(GPU_SHM_FD, GPU_SHM_BYTES)
+        }
+
+        pub(super) fn adopt_from_fd(fd: RawFd, expected_len: usize) -> Option<Self> {
+            let seals = unsafe { libc::fcntl(fd, libc::F_GET_SEALS) };
+            if seals < 0 || (seals & REQUIRED_SEALS) != REQUIRED_SEALS {
+                return None;
+            }
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstat(fd, &mut st) } < 0 {
+                return None;
+            }
+            if st.st_size < 0 || (st.st_size as usize) != expected_len {
+                return None;
+            }
+            let ptr = unsafe {
+                libc::mmap(
+                    ptr::null_mut(),
+                    expected_len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    fd,
+                    0,
+                )
+            };
+            if ptr == libc::MAP_FAILED {
+                return None;
+            }
+            Some(Self {
+                fd,
+                ptr: ptr.cast::<u8>(),
+                len: expected_len,
+            })
+        }
+
+        pub(super) fn len(&self) -> usize {
+            self.len
+        }
+
+        pub(super) fn as_mut_slice(&mut self) -> &mut [u8] {
+            // SAFETY: El subproceso `--gpu-child` es el único escritor del mapeo mientras atiende
+            // de forma síncrona el RPC `OP_RENDER_OFFSCREEN_SHM`.
+            unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
+        }
+    }
+
+    impl Drop for GpuShmChild {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.ptr.is_null() {
+                    let _ = libc::munmap(self.ptr.cast(), self.len);
+                }
+                if self.fd >= 0 {
+                    let _ = libc::close(self.fd);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::shm::{GpuShmChild, GpuShmParent};
+
+    #[test]
+    fn gpu_shm_sealed_roundtrip_and_truncate_rejected() {
+        let len = 4096;
+        let parent = GpuShmParent::new(len).expect("crear memfd GPU sellado");
+        // No se puede truncar ni ampliar un memfd sellado.
+        let dup_fd = unsafe { libc::dup(parent.raw_fd()) };
+        assert!(dup_fd >= 0);
+        assert_eq!(unsafe { libc::ftruncate(dup_fd, 64) }, -1);
+
+        let mut child = GpuShmChild::adopt_from_fd(dup_fd, len).expect("adoptar memfd sellado");
+        let pattern: Vec<u8> = (0u8..=255).cycle().take(123).collect();
+        child.as_mut_slice()[..pattern.len()].copy_from_slice(&pattern);
+
+        let read_back = parent.read_volatile_vec(pattern.len()).unwrap();
+        assert_eq!(read_back, pattern);
+    }
 }

@@ -31,6 +31,8 @@ struct DesktopTab {
     badge: String,
     alert: Option<String>,
     pending_resize: Option<(u32, u32)>,
+    gpu_faults: u8,
+    gpu_halted: bool,
 }
 
 #[allow(dead_code)]
@@ -168,6 +170,20 @@ fn step_active_tab_frame(
 }
 
 // Solo se consulta después de presentar. La marca no concede capacidades ni cambia cuotas.
+fn record_tab_gpu_fault(tab: &mut DesktopTab, fallback_msg: Option<String>) -> bool {
+    tab.gpu_faults = tab.gpu_faults.saturating_add(1);
+    if tab.gpu_faults >= 2 {
+        tab.gpu_halted = true;
+        tab.alert = Some("FALLO REPETIDO DE GPU · PESTAÑA DETENIDA (PULSA RECARGAR)".to_owned());
+        true
+    } else {
+        if let Some(msg) = fallback_msg {
+            tab.alert = Some(msg);
+        }
+        false
+    }
+}
+
 fn can_wait_for_input(host: &Host, on_demand: bool, picker_open: bool) -> bool {
     on_demand
         && !picker_open
@@ -239,8 +255,9 @@ pub(super) fn run_desktop_window(
         }
     };
 
-    let gpu = host.has_gpu_backend();
-    let open = if gpu {
+    let gpu_process = host.is_gpu_process();
+    let gpu_local = host.has_gpu_backend() && !gpu_process;
+    let open = if gpu_local {
         wasos_display::SdlWindow::open_gpu_window
     } else {
         wasos_display::SdlWindow::open
@@ -252,7 +269,7 @@ pub(super) fn run_desktop_window(
             return std::process::ExitCode::FAILURE;
         }
     };
-    if gpu {
+    if gpu_local {
         let Some(handle) = window.native_handle() else {
             eprintln!("Vulkan requiere una ventana Wayland o X11");
             return std::process::ExitCode::FAILURE;
@@ -265,6 +282,7 @@ pub(super) fn run_desktop_window(
     }
 
     let mut url_hashes: BTreeMap<String, ContentHash> = BTreeMap::new();
+    let mut dmabuf_enabled = true;
     let mut tabs: Vec<DesktopTab> = Vec::with_capacity(1);
     let cli_arg = path.and_then(|p| p.to_str()).map(str::to_owned);
     let initial_url = cli_arg
@@ -455,6 +473,54 @@ pub(super) fn run_desktop_window(
                         }
                     }
                 }
+                DisplayEvent::DuplicateTab => {
+                    active_ime_composing = false;
+                    reset_transient_ui(
+                        &mut window,
+                        &host,
+                        &mut address_editing,
+                        &mut pending_confirm,
+                        host_dialog,
+                        active_pick.is_some(),
+                    );
+                    let source_url = tabs[active_idx].url.trim().to_owned();
+                    let source_label = tabs[active_idx].label.clone();
+                    let blank_origin = VerifiedOrigin::local("blank.wasm").unwrap();
+                    match open_desktop_tab(&host, cfg, blank_origin, source_label, String::new()) {
+                        Ok(new_tab) => {
+                            let insert_idx = active_idx + 1;
+                            tabs.insert(insert_idx, new_tab);
+                            active_idx = insert_idx;
+                            let _ = host.activate_tab(tabs[active_idx].tab);
+                            if !source_url.is_empty() {
+                                let csize = window.content_size();
+                                if is_web_url(&source_url) {
+                                    let known = url_hashes.get(&source_url).copied();
+                                    load_url_into_tab(
+                                        &host,
+                                        csize,
+                                        &mut tabs[active_idx],
+                                        &mut url_hashes,
+                                        &source_url,
+                                        true,
+                                        known,
+                                    );
+                                } else {
+                                    load_local_into_tab(
+                                        &host,
+                                        csize,
+                                        &mut tabs[active_idx],
+                                        &source_url,
+                                    );
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            tabs[active_idx].alert =
+                                Some("LIMITE DE PESTANAS ALCANZADO (16)".to_owned());
+                        }
+                    }
+                }
                 DisplayEvent::CloseTab(idx) => {
                     let open_ids: Vec<_> = tabs.iter().map(|t| t.tab).collect();
                     close_batch.push_index(&open_ids, idx);
@@ -523,6 +589,28 @@ pub(super) fn run_desktop_window(
                 DisplayEvent::AddressEnd => {
                     if address_editing {
                         address_cursor = address_buf.chars().count();
+                    }
+                }
+                DisplayEvent::AddressCopy => {
+                    if address_editing && !address_buf.is_empty() {
+                        let _ = window.set_clipboard_text(&address_buf);
+                    }
+                }
+                DisplayEvent::AddressCut => {
+                    if address_editing && !address_buf.is_empty() {
+                        let _ = window.set_clipboard_text(&address_buf);
+                        address_buf.clear();
+                        address_cursor = 0;
+                    }
+                }
+                DisplayEvent::AddressPaste => {
+                    if address_editing && let Some(clip) = window.clipboard_text() {
+                        let rem = 200usize.saturating_sub(address_buf.len());
+                        if let Some(clean) = wasos_display::sanitize_address_paste(&clip, rem) {
+                            let b = char_to_byte(&address_buf, address_cursor);
+                            address_buf.insert_str(b, &clean);
+                            address_cursor += clean.chars().count();
+                        }
                     }
                 }
                 DisplayEvent::AddressCancel => {
@@ -695,8 +783,13 @@ pub(super) fn run_desktop_window(
                         }
                     }
                 }
-                DisplayEvent::GamepadConnected(_) | DisplayEvent::GamepadDisconnected(_) => {
+                DisplayEvent::GamepadConnected(slot) => {
                     // OS05: El mando no concede activación de usuario, navegación ni portapapeles.
+                    tabs[active_idx].alert = Some(format!("MANDO CONECTADO (PAD {})", slot + 1));
+                    continue;
+                }
+                DisplayEvent::GamepadDisconnected(slot) => {
+                    tabs[active_idx].alert = Some(format!("MANDO DESCONECTADO (PAD {})", slot + 1));
                     continue;
                 }
                 DisplayEvent::Input(input_ev) => {
@@ -801,7 +894,7 @@ pub(super) fn run_desktop_window(
         // Pestañas en segundo plano: política del host (Pause por defecto).
         // Si el host habilita Throttle, avanzan sin entrada, portapapeles ni navegación.
         for (i, bg_tab) in tabs.iter_mut().enumerate() {
-            if i == active_idx {
+            if i == active_idx || bg_tab.gpu_halted {
                 continue;
             }
             if bg_tab.instance.is_none() {
@@ -816,9 +909,12 @@ pub(super) fn run_desktop_window(
         let mut submitted = false;
         let mut presented_2d = false;
         // Decisión nueva en cada vuelta, sin heredarla tras cambiar instancia o pestaña.
-        let mut on_demand = tabs[active_idx].instance.is_none();
+        let mut on_demand = tabs[active_idx].instance.is_none() || tabs[active_idx].gpu_halted;
         let active_tab_id = tabs[active_idx].tab;
-        if bg_scheduler.should_step(active_tab_id, true, now) {
+        if tabs[active_idx].gpu_halted {
+            tabs[active_idx].pending_resize = None;
+        } else if bg_scheduler.should_step(active_tab_id, true, now) {
+            host.set_gamepad_states(window.gamepad_states());
             if let Some(os_text) = window.clipboard_text() {
                 let _ = host.host_set_clipboard(&os_text);
             }
@@ -930,7 +1026,17 @@ pub(super) fn run_desktop_window(
                 }
             })
             .collect();
-        let bar = ChromeBarState {
+        let pad_count = window.connected_gamepads();
+        let badge = if pad_count > 0 {
+            if active.badge.is_empty() {
+                "PAD".to_owned()
+            } else {
+                format!("{} · PAD", active.badge)
+            }
+        } else {
+            active.badge.clone()
+        };
+        let mut bar = ChromeBarState {
             address_text: if address_editing {
                 address_buf.clone()
             } else {
@@ -939,7 +1045,7 @@ pub(super) fn run_desktop_window(
             address_editing,
             address_cursor,
             host_dialog,
-            badge: active.badge.clone(),
+            badge,
             alert: active.alert.clone(),
             confirm_prompt: pending_confirm
                 .as_ref()
@@ -954,9 +1060,129 @@ pub(super) fn run_desktop_window(
             continue;
         }
         let chrome =
-            gpu.then(|| wasos_display::render_chrome_rgba(w, chrome_h, &chrome_tabs, &bar));
+            gpu_local.then(|| wasos_display::render_chrome_rgba(w, chrome_h, &chrome_tabs, &bar));
         let media_gpu = host.media_has_active_gpu_playback(active.session);
-        if let Some(ref pixels) = chrome
+        let mut composited_process = false;
+        let mut gpu_fallback_alert: Option<String> = None;
+        let mut gpu_frame_failed = false;
+        if gpu_process && !active.gpu_halted && (submitted || media_gpu) {
+            let (win_w, win_h) = window.window_size();
+            let logical_chrome_h = cfg.chrome_height;
+            if win_w > 0 && win_h > logical_chrome_h {
+                let scene_dst = if media_gpu && !submitted {
+                    host.media_active_video_dimensions(active.session)
+                        .and_then(|(vw, vh)| {
+                            wasos_display::content_viewport(
+                                DisplayConfig {
+                                    width: vw,
+                                    height: vh,
+                                    chrome_height: logical_chrome_h,
+                                    scale: 1,
+                                },
+                                win_w,
+                                win_h,
+                            )
+                        })
+                        .map_or(
+                            (0, logical_chrome_h, win_w, win_h - logical_chrome_h),
+                            |v| (v.x, v.y, v.w, v.h),
+                        )
+                } else {
+                    (0, logical_chrome_h, win_w, win_h - logical_chrome_h)
+                };
+                let render_w = scene_dst.2.clamp(1, 2048);
+                let render_h = scene_dst.3.clamp(1, 2048);
+                let overlay_buf = if presented_2d && active.instance.is_some() {
+                    host.surface_framebuffer(active.session, active.surface)
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                };
+                let overlay = if let Some(ref bytes) = overlay_buf {
+                    let (ow, oh) = host
+                        .surface_dimensions(active.session, active.surface)
+                        .unwrap_or((cfg.width, cfg.height));
+                    window.set_content_size(ow, oh);
+                    let layout = DisplayConfig {
+                        width: ow,
+                        height: oh,
+                        chrome_height: logical_chrome_h,
+                        scale: 1,
+                    };
+                    let dst = wasos_display::content_viewport(layout, win_w, win_h).map_or(
+                        (0, logical_chrome_h, win_w, win_h - logical_chrome_h),
+                        |v| (v.x, v.y, v.w, v.h),
+                    );
+                    Some((ow, oh, bytes.as_slice(), dst))
+                } else {
+                    let (cw, ch) = window.content_size();
+                    window.set_content_size(cw, ch);
+                    None
+                };
+
+                if dmabuf_enabled {
+                    match host.render_gpu_dmabuf(active.session, render_w, render_h) {
+                        Ok(Some((fd, generation, desc))) => {
+                            if window
+                                .present_browser_dmabuf(
+                                    &chrome_tabs,
+                                    &bar,
+                                    fd,
+                                    generation,
+                                    desc,
+                                    scene_dst,
+                                    overlay,
+                                )
+                                .is_ok()
+                            {
+                                composited_process = true;
+                            } else {
+                                dmabuf_enabled = false;
+                            }
+                        }
+                        Ok(None) => {
+                            dmabuf_enabled = false;
+                        }
+                        Err(err) => {
+                            let msg = format!("GPU AUXILIAR NO DISPONIBLE ({err:?})");
+                            bar.alert = Some(msg.clone());
+                            gpu_fallback_alert = Some(msg);
+                            gpu_frame_failed = true;
+                        }
+                    }
+                }
+
+                if !composited_process && gpu_fallback_alert.is_none() {
+                    match host.render_gpu_offscreen(active.session, render_w, render_h) {
+                        Ok(scene_rgba) => {
+                            if let Err(err) = window.present_browser_composited(
+                                &chrome_tabs,
+                                &bar,
+                                render_w,
+                                render_h,
+                                &scene_rgba,
+                                scene_dst,
+                                overlay,
+                            ) {
+                                eprintln!("error presentando escena compuesta SDL3: {err:?}");
+                                return std::process::ExitCode::FAILURE;
+                            }
+                            composited_process = true;
+                        }
+                        Err(err) => {
+                            let msg = format!("GPU AUXILIAR NO DISPONIBLE ({err:?})");
+                            bar.alert = Some(msg.clone());
+                            gpu_fallback_alert = Some(msg);
+                            gpu_frame_failed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if composited_process {
+            // Frame ya compuesto por SDL3 con barra confiable encima.
+        } else if let Some(ref pixels) = chrome
             && (submitted || media_gpu)
         {
             let scene_dst = if media_gpu && !submitted {
@@ -1009,7 +1235,7 @@ pub(super) fn run_desktop_window(
                 eprintln!("error presentando escena 3D: {err:?}");
                 return std::process::ExitCode::FAILURE;
             }
-        } else if active.instance.is_some() {
+        } else if active.instance.is_some() && !active.gpu_halted {
             let (fb_w, fb_h) = host
                 .surface_dimensions(active.session, active.surface)
                 .unwrap_or((cfg.width, cfg.height));
@@ -1054,7 +1280,7 @@ pub(super) fn run_desktop_window(
         } else {
             let dest_line = format!("Destino: {}", active.url);
             let alert_line = active.alert.as_deref().unwrap_or("");
-            let is_error = active.badge == "ERROR";
+            let is_error = active.badge == "ERROR" || active.gpu_halted;
             let lines = if is_error {
                 [
                     alert_line,
@@ -1096,6 +1322,14 @@ pub(super) fn run_desktop_window(
                 eprintln!("error presentando pantalla vacia SDL3: {err:?}");
                 return std::process::ExitCode::FAILURE;
             }
+        }
+
+        if gpu_frame_failed {
+            if record_tab_gpu_fault(&mut tabs[active_idx], gpu_fallback_alert) {
+                host.recover_gpu_child();
+            }
+        } else if let Some(msg) = gpu_fallback_alert {
+            tabs[active_idx].alert = Some(msg);
         }
 
         wait_for_input = can_wait_for_input(&host, on_demand && !media_gpu, active_pick.is_some());

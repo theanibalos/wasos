@@ -9,6 +9,7 @@ unsafe extern "C" {
     // Núcleo
     pub fn surface_present(ptr: i32, width: i32, height: i32) -> i32;
     pub fn input_poll(out_ptr: i32) -> i32;
+    pub fn gamepad_state(pad: i32, out_ptr: i32) -> i32;
     pub fn time_now_ms() -> i64;
     pub fn log(ptr: i32, len: i32) -> i32;
     pub fn nav_request(ptr: i32, len: i32, mode: i32) -> i32;

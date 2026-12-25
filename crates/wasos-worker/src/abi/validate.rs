@@ -44,6 +44,9 @@ impl ValidatedAbiModule {
                         && sig.results() == [ValType::I32]
                 }
                 "input_poll" => sig.params() == [ValType::I32] && sig.results() == [ValType::I32],
+                "gamepad_state" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
                 "time_now_ms" => sig.params().is_empty() && sig.results() == [ValType::I64],
                 "log" => {
                     sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]

@@ -36,15 +36,15 @@
       },
       {
         "name": "Vulkan",
-        "component": "wasos-gpu (vía wgpu)",
+        "component": "wasos-gpu (vía wgpu, solo --gpu-child)",
         "link_mode": "dynamic-loader",
-        "license_note": "Apache-2.0 (loader) / driver del sistema (apagada para terceros hasta ensayos físicos)"
+        "license_note": "Apache-2.0 (loader) / driver del sistema (aislado en --gpu-child con circuit breaker por sesión)"
       },
       {
         "name": "libavformat/libavcodec/libavutil/libswresample",
         "component": "wasos-media-helper",
         "link_mode": "dynamic-helper-only",
-        "license_note": "Debian 13 FFmpeg 7.1.6 (build GPL solo laboratorio; requiere compilación LGPL redistribuible antes de distribuir)"
+        "license_note": "FFmpeg del sistema (compatible bajo licencia GPL-3.0-or-later de WasOS)"
       },
       {
         "name": "libc",
@@ -71,11 +71,11 @@
       "Reloj monótono grueso en milisegundos (time_now_ms), sin acceso a relojes de alta precisión ni contadores de hardware",
       "Aislamiento de proceso por origen para contener fugas tipo Spectre entre pestañas o hacia el host",
       "Transporte de framebuffer por doble slot memfd sellado con 0 bytes RGBA en el canal de control y lectura volátil defensiva (FB02-FB03)",
-      "GPU fuera del proceso de confianza (--gpu-child, proveedor 22, host_vulkan_initialized == false) y apagada por defecto para terceros hasta ensayos físicos de driver (GP01-GP03)"
+      "GPU fuera del proceso de confianza (--gpu-child, proveedor 22, host_vulkan_initialized == false) con DMA-BUF zero-copy, fallback memfd sellado y circuit breaker por sesión sin fallback 3D a CPU (GP01-GP04)"
     ]
   },
   "providers": {
-    "desktop_ids": [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20, 21],
+    "desktop_ids": [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20, 21, 22],
     "enabled": [
       "wasos-data (6)",
       "wasos-abi-process (20)",
@@ -87,12 +87,12 @@
       "wasos-audio (cpal, aislado por sesión)",
       "wasos-fs (descriptor fijado y selector explícito)",
       "wasos-storage (efímero por defecto, persistente solo con --storage-dir)",
-      "wasos-media (21, auxiliar aislado sin fallback cwd)"
+      "wasos-media (21, auxiliar aislado sin fallback cwd)",
+      "wasos-gpu-process (22, --gpu-child aislado con DMA-BUF zero-copy, memfd sellado y circuit breaker por sesión)"
     ],
     "disabled_for_third_party": [
       "wasos-abi-local (15, reservado solo a pruebas/diagnóstico explícito)",
-      "wasos-gpu in-process (17, prohibido en perfil de terceros)",
-      "wasos-gpu-process (22, apagado por defecto para apps de terceros hasta ensayos físicos de preempción y memoria por driver)"
+      "wasos-gpu in-process (17, prohibido en perfil de terceros)"
     ]
   },
   "measured_resources": {

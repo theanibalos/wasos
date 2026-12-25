@@ -11,6 +11,7 @@ fn panic(_: &PanicInfo) -> ! {
 #[link(wasm_import_module = "wasos_v0")]
 unsafe extern "C" {
     fn input_poll(out_ptr: i32) -> i32;
+    fn gamepad_state(pad: i32, out_ptr: i32) -> i32;
     fn gpu_create_buffer(usage: i32, size: i32) -> i32;
     fn gpu_write_buffer(handle: i32, offset: i32, ptr: i32, len: i32) -> i32;
     fn gpu_create_shader(ptr: i32, len: i32) -> i32;
@@ -371,6 +372,9 @@ struct GameState {
     cam_eye: [f32; 3],
     cam_target: [f32; 3],
     cam_initialized: bool,
+    gamepad_active: bool,
+    gamepad_pulse: f32,
+    prev_pad_buttons: u32,
     time_sec: f32,
     rng: u32,
 
@@ -451,6 +455,9 @@ static STATE: Cell<GameState> = Cell(UnsafeCell::new(GameState {
     cam_eye: [0.0, 18.0, 15.0],
     cam_target: [0.0, 0.0, 0.0],
     cam_initialized: false,
+    gamepad_active: false,
+    gamepad_pulse: 0.0,
+    prev_pad_buttons: 0,
     time_sec: 0.0,
     rng: 0xDAC0_FEED,
 
@@ -2000,6 +2007,24 @@ fn build_scene(st: &GameState, verts: &mut [f32; MAX_FLOATS], idx: &mut usize) {
         st.cam_eye[2] + fwd[2] * 6.5 + up[2] * 2.55,
     ];
 
+    // Indicador de mando conectado (verde neon a la izquierda del score)
+    if st.gamepad_active {
+        let ox = -2.35;
+        let gc = [
+            hud_center[0] + right[0] * ox + up[0] * 0.14,
+            hud_center[1] + right[1] * ox + up[1] * 0.14,
+            hud_center[2] + right[2] * ox + up[2] * 0.14,
+        ];
+        let glow = 0.75 + 0.85 * st.gamepad_pulse;
+        let hw = 0.22;
+        let hh = 0.13;
+        let a = [gc[0] - right[0] * hw - up[0] * hh, gc[1] - right[1] * hw - up[1] * hh, gc[2] - right[2] * hw - up[2] * hh];
+        let b = [gc[0] + right[0] * hw - up[0] * hh, gc[1] + right[1] * hw - up[1] * hh, gc[2] + right[2] * hw - up[2] * hh];
+        let c = [gc[0] + right[0] * hw + up[0] * hh, gc[1] + right[1] * hw + up[1] * hh, gc[2] + right[2] * hw + up[2] * hh];
+        let d = [gc[0] - right[0] * hw + up[0] * hh, gc[1] - right[1] * hw + up[1] * hh, gc[2] - right[2] * hw + up[2] * hh];
+        push_quad(verts, idx, a, b, c, d, to_cam, [0.18, 1.35 * glow, 0.45 * glow]);
+    }
+
     // Digitos de puntuacion (6 digitos 7-segmento)
     let mut digits = [0u32; 6];
     let mut tmp = st.score.min(999_999);
@@ -2153,10 +2178,12 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
                 }
             }
             11 => {
-                // Gamepad buttons (D-pad / Start)
+                // Gamepad buttons (A/Start reiniciar, B camara, D-pad direccion)
+                st.gamepad_active = true;
+                st.gamepad_pulse = 1.0;
                 if c != 0 {
                     match b {
-                        0 => restart_pressed = true,
+                        0 | 6 => restart_pressed = true,
                         1 => st.cam_mode = (st.cam_mode + 1) % 3,
                         11 => st.desired_dir = DIR_UP,
                         12 => st.desired_dir = DIR_DOWN,
@@ -2167,18 +2194,22 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
                 }
             }
             12 => {
-                // Gamepad axes (0 = X, 1 = Y)
+                // Gamepad axes (0 = X, 1 = Y), normalizados a -1000..=1000 por el host.
                 let val = (c as i32) as i16;
+                if val.abs() >= 150 {
+                    st.gamepad_active = true;
+                    st.gamepad_pulse = 1.0;
+                }
                 if b == 0 {
-                    if val < -16_000 {
+                    if val < -450 {
                         st.desired_dir = DIR_LEFT;
-                    } else if val > 16_000 {
+                    } else if val > 450 {
                         st.desired_dir = DIR_RIGHT;
                     }
                 } else if b == 1 {
-                    if val < -16_000 {
+                    if val < -450 {
                         st.desired_dir = DIR_UP;
-                    } else if val > 16_000 {
+                    } else if val > 450 {
                         st.desired_dir = DIR_DOWN;
                     }
                 }
@@ -2187,6 +2218,50 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
         }
     }
 
+    // Estado continuo por frame del mando 0 (cualquier mando SDL3, zona muerta propia del juego).
+    let mut pad_raw = [0u8; 24];
+    if unsafe { gamepad_state(0, pad_raw.as_mut_ptr() as i32) } == 1 {
+        st.gamepad_active = true;
+        let buttons = u32::from_le_bytes([pad_raw[4], pad_raw[5], pad_raw[6], pad_raw[7]]);
+        let pressed = buttons & !st.prev_pad_buttons;
+        st.prev_pad_buttons = buttons;
+        if pressed != 0 {
+            st.gamepad_pulse = 1.0;
+        }
+        if (pressed & ((1u32 << 0) | (1u32 << 6))) != 0 {
+            restart_pressed = true;
+        }
+        if (pressed & (1u32 << 1)) != 0 {
+            st.cam_mode = (st.cam_mode + 1) % 3;
+        }
+        if (buttons & (1u32 << 11)) != 0 {
+            st.desired_dir = DIR_UP;
+        } else if (buttons & (1u32 << 12)) != 0 {
+            st.desired_dir = DIR_DOWN;
+        } else if (buttons & (1u32 << 13)) != 0 {
+            st.desired_dir = DIR_LEFT;
+        } else if (buttons & (1u32 << 14)) != 0 {
+            st.desired_dir = DIR_RIGHT;
+        }
+        let lx = i16::from_le_bytes([pad_raw[8], pad_raw[9]]);
+        let ly = i16::from_le_bytes([pad_raw[10], pad_raw[11]]);
+        let deadzone: i16 = 450;
+        let ax = lx.abs();
+        let ay = ly.abs();
+        if ax >= deadzone || ay >= deadzone {
+            st.gamepad_pulse = 1.0;
+            if ax >= ay {
+                st.desired_dir = if lx < 0 { DIR_LEFT } else { DIR_RIGHT };
+            } else {
+                st.desired_dir = if ly < 0 { DIR_UP } else { DIR_DOWN };
+            }
+        }
+    } else {
+        st.gamepad_active = false;
+        st.prev_pad_buttons = 0;
+    }
+
+    st.gamepad_pulse = (st.gamepad_pulse - dt * 3.0).max(0.0);
     st.time_sec += dt;
 
     // Decaimiento de FX (siempre activo, incluso durante hitstop)

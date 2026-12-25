@@ -11,8 +11,8 @@ pub use protocol::{
     TAG_AUDIO_EOF, TAG_AUDIO_FRAME_OK, TAG_AUDIO_OPEN_OK, TAG_BYE, TAG_BYE_OK, TAG_ERR, TAG_HELLO,
     TAG_HELLO_OK, TAG_NEXT_AUDIO_FRAME, TAG_NEXT_VIDEO_FRAME, TAG_OPEN_AUDIO, TAG_OPEN_MP4,
     TAG_OPEN_VIDEO, TAG_RANGE_OK, TAG_RANGE_REQ, TAG_RELEASE_AUDIO_FRAME, TAG_RELEASE_OK,
-    TAG_RELEASE_VIDEO_FRAME, TAG_SOURCE_READ_REQ, TAG_SOURCE_READ_RES, TAG_TRACKS_OK,
-    TAG_VIDEO_EOF, TAG_VIDEO_FRAME_OK, TAG_VIDEO_FRAME_SHM_OK, TAG_VIDEO_OPEN_OK,
+    TAG_RELEASE_VIDEO_FRAME, TAG_SEEK, TAG_SEEK_OK, TAG_SOURCE_READ_REQ, TAG_SOURCE_READ_RES,
+    TAG_TRACKS_OK, TAG_VIDEO_EOF, TAG_VIDEO_FRAME_OK, TAG_VIDEO_FRAME_SHM_OK, TAG_VIDEO_OPEN_OK,
     VIDEO_FRAME_HEADER_BYTES, VideoFramePoll, VideoStreamInfo,
 };
 
@@ -634,6 +634,68 @@ impl MediaService {
             active_lease: audio.active_lease.is_some(),
             helper_requests: audio.helper_requests,
         })
+    }
+
+    pub fn seek_streams(
+        &mut self,
+        session: SessionId,
+        handle: u64,
+        position_ms: u64,
+        read_range: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, MediaError>,
+    ) -> Result<(), MediaError> {
+        let Some(slot) = self.helpers.get_mut(&handle) else {
+            return Err(MediaError::DecoderNotFound);
+        };
+        if slot.owner != session {
+            return Err(MediaError::WrongOwner);
+        }
+        if slot.video.is_none() && slot.audio.is_none() {
+            return Err(MediaError::InvalidState);
+        }
+        if slot
+            .video
+            .as_ref()
+            .is_some_and(|v| v.active_lease.is_some())
+            || slot
+                .audio
+                .as_ref()
+                .is_some_and(|a| a.active_lease.is_some())
+        {
+            return Err(MediaError::BufferFull);
+        }
+        let source_size = slot
+            .video
+            .as_ref()
+            .map(|v| v.source_size)
+            .or_else(|| slot.audio.as_ref().map(|a| a.source_size))
+            .ok_or(MediaError::InvalidState)?;
+        if let Some(video) = slot.video.as_mut() {
+            video.reads = 0;
+            video.total_bytes = 0;
+        }
+        if let Some(audio) = slot.audio.as_mut() {
+            audio.reads = 0;
+            audio.total_bytes = 0;
+        }
+        let mut reads = 0usize;
+        let mut total_bytes = 0u64;
+        self.total_requests = self.total_requests.saturating_add(1);
+        match slot.process.seek_streams(
+            source_size,
+            position_ms,
+            read_range,
+            &mut reads,
+            &mut total_bytes,
+        ) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                self.record_error(err.kind);
+                if let Some(dead) = self.helpers.remove(&handle) {
+                    drop(dead.process);
+                }
+                Err(err.err)
+            }
+        }
     }
 
     pub fn close_helper_session(
