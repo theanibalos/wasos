@@ -52,6 +52,9 @@ jobs:
             fi
           fi
 
+      - name: Descargar dependencias fijadas en Cargo.lock
+        run: cargo fetch --locked
+
       - name: Validar perfil y puertas de seguridad
         run: |
           set -euo pipefail
