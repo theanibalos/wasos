@@ -44,7 +44,7 @@ jobs:
         run: python3 scripts/test-fuzz.py -v
       - name: Publicar informe corto de fuzzing
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v3
         with:
           name: fuzz-short-report
           path: target/fuzz-short-report.json
@@ -67,7 +67,7 @@ jobs:
             --report target/fuzz-nightly-report.json
       - name: Publicar informe y artefactos reproducibles
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v3
         with:
           name: fuzz-nightly-artifacts
           path: |
