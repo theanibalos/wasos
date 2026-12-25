@@ -446,13 +446,13 @@ fn draw_speaker(x: usize, cy: usize, vol: u8, active: bool) {
     fill_rect(x, cy.saturating_sub(3), 4, 6, col);
     draw_tri(x + 4, cy, 6, true, col);
     if vol == 0 {
-        // Silencio: marca roja
         let r = rgba(248, 113, 113, 255);
-        fill_rect(x + 12, cy - 3, 2, 2, r);
-        fill_rect(x + 14, cy - 1, 2, 2, r);
-        fill_rect(x + 16, cy + 1, 2, 2, r);
-        fill_rect(x + 16, cy - 3, 2, 2, r);
-        fill_rect(x + 12, cy + 1, 2, 2, r);
+        let mut d = 0usize;
+        while d <= 4 {
+            fill_rect(x + 12 + d, cy - 3 + d, 2, 2, r);
+            fill_rect(x + 16 - d, cy - 3 + d, 2, 2, r);
+            d += 2;
+        }
     } else {
         fill_rect(x + 12, cy - 2, 1, 4, if active { ORANGE } else { MUTED });
         if vol > 40 {
@@ -829,6 +829,14 @@ unsafe fn destroy_gpu_slot(h: &mut i32) {
 
 unsafe fn close_media_and_file(st: &mut State) {
     unsafe {
+        if st.inflight_req > 0 {
+            let _ = resource_read_cancel(st.inflight_req);
+            st.inflight_req = 0;
+        }
+        if st.stream_id > 0 {
+            let _ = audio_close(st.stream_id);
+            st.stream_id = 0;
+        }
         destroy_gpu_slot(&mut st.mp4_pipeline);
         if st.pipeline == 0 {
             destroy_gpu_slot(&mut st.vbuf);
@@ -860,14 +868,6 @@ unsafe fn close_media_and_file(st: &mut State) {
 
 unsafe fn enter_error(st: &mut State) {
     unsafe {
-        if st.inflight_req > 0 {
-            let _ = resource_read_cancel(st.inflight_req);
-            st.inflight_req = 0;
-        }
-        if st.stream_id > 0 {
-            let _ = audio_close(st.stream_id);
-            st.stream_id = 0;
-        }
         close_media_and_file(st);
         st.phase = PHASE_ERROR;
         if !st.error_shown {
@@ -899,14 +899,6 @@ unsafe fn start_pick_file(st: &mut State) {
 
 unsafe fn open_picked_file(st: &mut State, file_handle: i64) {
     unsafe {
-        if st.inflight_req > 0 {
-            let _ = resource_read_cancel(st.inflight_req);
-            st.inflight_req = 0;
-        }
-        if st.stream_id > 0 {
-            let _ = audio_close(st.stream_id);
-            st.stream_id = 0;
-        }
         close_media_and_file(st);
     }
     let mh = unsafe { media_open(file_handle) };
@@ -1157,14 +1149,6 @@ fn fit_ui_size(width: usize, height: usize) -> (usize, usize) {
 pub extern "C" fn wasos_init(width: i32, height: i32) {
     unsafe {
         let st = &mut *STATE.0.get();
-        if st.inflight_req > 0 {
-            let _ = resource_read_cancel(st.inflight_req);
-            st.inflight_req = 0;
-        }
-        if st.stream_id > 0 {
-            let _ = audio_close(st.stream_id);
-            st.stream_id = 0;
-        }
         close_media_and_file(st);
         let (nw, nh) = fit_ui_size(width.max(0) as usize, height.max(0) as usize);
         st.ui_w = nw;
@@ -1417,10 +1401,12 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
                 meta.as_mut_ptr() as i32,
                 MEDIA_ABI_FRAME_META_BYTES,
             );
+            let mut new_video_frame = false;
             if rc == MEDIA_ABI_OK {
                 let lease_id = read_i64_le(&meta, 0);
                 let generation = read_i64_le(&meta, 16);
                 let _ = media_release_frame(st.media_handle, lease_id, generation);
+                new_video_frame = true;
             } else if rc == MEDIA_ABI_EOF {
                 st.media_eof = true;
             } else if rc < 0 {
@@ -1439,6 +1425,7 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
             };
 
             if st.media_has_video {
+                let mut need_submit = new_video_frame;
                 let mut p_buf = [0u8; 20];
                 if media_video_planes(
                     st.media_handle,
@@ -1470,19 +1457,19 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
                             st.mp4_pipeline = pipe;
                             st.mp4_planes = planes;
                             st.mp4_quad_w = 0;
+                            need_submit = true;
                         }
                     }
                     if vw != st.vid_w || vh != st.vid_h {
                         st.vid_w = vw;
                         st.vid_h = vh;
                         st.mp4_quad_w = 0;
+                        need_submit = true;
                     }
                 }
-                if st.mp4_pipeline > 0 {
-                    if st.mp4_quad_w != st.ui_w || st.mp4_quad_h != st.ui_h {
-                        update_mp4_quad(st);
-                    }
-                    let _ = submit_pipeline(st.mp4_pipeline, st.vbuf);
+                if st.mp4_pipeline > 0 && (st.mp4_quad_w != st.ui_w || st.mp4_quad_h != st.ui_h) {
+                    update_mp4_quad(st);
+                    need_submit = true;
                 }
 
                 if !st.media_opening && !st.media_eof && !st.paused && !st.seeking && !st.vol_dragging
@@ -1496,6 +1483,7 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
                     || st.seeking
                     || st.vol_dragging;
                 let cur_tick = st.media_pos_ms / 1000;
+                let mut show_ui = false;
                 if osd_vis {
                     if st.ui_dirty
                         || !st.osd_was_visible
@@ -1507,10 +1495,20 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
                         st.last_ui_mode = cur_mode;
                         st.last_ui_tick = cur_tick;
                         render_video_overlay(st);
+                        need_submit = true;
                     }
-                    present_ui();
-                } else {
+                    show_ui = need_submit;
+                } else if st.osd_was_visible {
                     st.osd_was_visible = false;
+                    need_submit = true;
+                }
+                if need_submit {
+                    if st.mp4_pipeline > 0 {
+                        let _ = submit_pipeline(st.mp4_pipeline, st.vbuf);
+                    }
+                    if show_ui {
+                        present_ui();
+                    }
                 }
             } else {
                 let cur_tick = st.media_pos_ms / 120;

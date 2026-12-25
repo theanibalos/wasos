@@ -401,6 +401,20 @@ pub(super) fn run_desktop_window(
     };
 
     let mut wait_for_input = false;
+    let mut last_gpu_frame: Option<(
+        wasos_protocol::SessionId,
+        Option<wasos_protocol::AbiInstanceId>,
+        u32,
+        u32,
+        usize,
+        usize,
+        bool,
+        bool,
+        bool,
+        String,
+        String,
+        Option<String>,
+    )> = None;
     'desktop: loop {
         let mut close_batch = wasos_display::TabCloseBatch::new();
         let events = if wait_for_input {
@@ -1180,8 +1194,23 @@ pub(super) fn run_desktop_window(
                 }
             }
         }
+        let gpu_frame_key = (
+            active.session,
+            active.instance,
+            w,
+            h,
+            tabs.len(),
+            active_idx,
+            address_editing,
+            host_dialog,
+            pending_confirm.is_some(),
+            bar.address_text.clone(),
+            bar.badge.clone(),
+            bar.alert.clone(),
+        );
         if composited_process {
             // Frame ya compuesto por SDL3 con barra confiable encima.
+            last_gpu_frame = Some(gpu_frame_key);
         } else if let Some(ref pixels) = chrome
             && (submitted || media_gpu)
         {
@@ -1235,7 +1264,17 @@ pub(super) fn run_desktop_window(
                 eprintln!("error presentando escena 3D: {err:?}");
                 return std::process::ExitCode::FAILURE;
             }
+            last_gpu_frame = Some(gpu_frame_key);
+        } else if !submitted
+            && !media_gpu
+            && !presented_2d
+            && active.instance.is_some()
+            && !active.gpu_halted
+            && last_gpu_frame.as_ref() == Some(&gpu_frame_key)
+        {
+            // Conserva el último frame GPU/vídeo sin sobrescribirlo con la superficie 2D.
         } else if active.instance.is_some() && !active.gpu_halted {
+            last_gpu_frame = None;
             let (fb_w, fb_h) = host
                 .surface_dimensions(active.session, active.surface)
                 .unwrap_or((cfg.width, cfg.height));
@@ -1278,6 +1317,7 @@ pub(super) fn run_desktop_window(
                 return std::process::ExitCode::FAILURE;
             }
         } else {
+            last_gpu_frame = None;
             let dest_line = format!("Destino: {}", active.url);
             let alert_line = active.alert.as_deref().unwrap_or("");
             let is_error = active.badge == "ERROR" || active.gpu_halted;
