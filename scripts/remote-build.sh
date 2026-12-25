@@ -12,7 +12,7 @@ builder=$PWD/infra/builder
 for file in inventory.ini known_hosts private/id_ed25519; do
     [[ -s "$builder/$file" ]] || { echo "Falta infra/builder/$file. Consulta docs/DESARROLLO.md" >&2; exit 1; }
 done
-ip=$(awk '/^([0-9]+\.){3}[0-9]+ / {print $1}' "$builder/inventory.ini")
+ip=$(awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+ / {print $1}' "$builder/inventory.ini")
 [[ $ip =~ ^192\.168\.1\.[0-9]+$ ]] || exit 1
 remote=anibalos@$ip
 opts=(-F /dev/null -i "$builder/private/id_ed25519" -o IdentitiesOnly=yes -o ConnectTimeout=8 -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$builder/known_hosts" -o ServerAliveInterval=30)
