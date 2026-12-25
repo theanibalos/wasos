@@ -381,6 +381,7 @@ pub mod fs {
         Error(i64),
     }
 
+    #[cfg(target_arch = "wasm32")]
     fn decode_pick(code: i64) -> PickStatus {
         if code == 0 {
             PickStatus::Pending

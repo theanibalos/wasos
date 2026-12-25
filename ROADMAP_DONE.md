@@ -593,7 +593,7 @@ Punto de partida en [ST01](docs/evidence/ST01.md), [ST02](docs/evidence/ST02.md)
 
 ## M30 · Crear y publicar en laboratorio (cierres)
 
-*`UX01` (bloqueo físico) y `MED08` siguen en [ROADMAP_CHECKLIST.md](ROADMAP_CHECKLIST.md).*
+*`UX01` (bloqueo físico) sigue en [ROADMAP_CHECKLIST.md](ROADMAP_CHECKLIST.md).*
 
 - [x] **PUB01 · examples, docs/DESARROLLO.md, scripts de prueba, A/tests** Documentar y probar el camino desde un directorio vacío hasta un único Wasm compatible, sin SDK obligatorio. `publish_minimal_wasm` verifica el artefacto con el navegador. `publish_unknown_import` comprueba que un import incompatible falla con diagnóstico sin ejecutar el módulo. Retirar la plantilla sin afectar al host. [Ficha](docs/ENTREGAS.md#pub01) · [Evidencia](docs/evidence/PUB01.md)
 
@@ -604,3 +604,61 @@ Punto de partida en [ST01](docs/evidence/ST01.md), [ST02](docs/evidence/ST02.md)
 - [x] **GPU04 · P/src/gpu.rs, Q, W, A/tests** Añadir primitivas GPU necesarias para UI inmediata (`egui`) y CAD/3D: *alpha blending* opcional en pipelines, comando `SetScissorRect` en `GpuCommand` y topología `LineList` (aristas, wireframe y rejillas). `gpu_blend_scissor_lines` verifica mezcla alfa, recorte de panel y líneas 3D en un mismo frame. `gpu_scissor_bounds_attack` rechaza recortes inválidos o desbordados y flags desconocidos sin afectar a otra sesión. Repetir `remove_gpu`. [Evidencia](docs/evidence/GPU04.md)
 - [x] **ABI04 · P/src/abi.rs, W, A/src/{host/abi,desktop}.rs, A/tests** Soportar perfiles de cuotas configurables por el host para apps pesadas (CAD 3D tipo SolidCraft, emuladores 3D): elevar techos admitidos en protocolo (RAM lineal hasta 256 MiB, `.wasm` hasta 16 MiB, VRAM y fuel configurables) conservando los valores conservadores por defecto y sin autoridad del guest para ampliarlos. `abi_heavy_profile_limits` carga y ejecuta un módulo con perfil ampliado y libera memoria al cerrar. `abi_heavy_profile_escape_attack` comprueba que el guest no supera su cuota asignada ni afecta a otra pestaña. Repetir `remove_abi`. [Evidencia](docs/evidence/ABI04.md)
 - [x] **SDK01 · examples/egui_demo (o adaptador guest), docs/DESARROLLO.md, A/tests** Construir un adaptador reutilizable `egui-wasos` sobre `wasos_v0` (traduciendo `input_poll`, `time_now_ms`, `gpu_*` con blending/scissor y `fs_*`, sin `eframe` ni `wasm-bindgen`) como base para portar apps Rust 3D tipo SolidCraft. `egui_wasos_panel_and_3d_viewport` renderiza un panel interactivo sobre un viewport 3D con aristas en la misma pestaña. `egui_wasos_isolation_attack` verifica cero autoridad ambiental ni imports fuera de `wasos_v0`. Retirar el adaptador sin tocar el host. [Evidencia](docs/evidence/SDK01.md)
+
+## M29 · Pendiente físico (cierre)
+
+- [x] **OS05 · D, A/src/desktop.rs, P/src/display.rs** Detectar conexión, desconexión y polling SDL3 con índices y ejes de IS02. `desktop_gamepad_hotplug` observa mando físico en la pestaña activa. `desktop_gamepad_activation_attack` comprueba que no activa navegación, archivos ni portapapeles y que no deja botones pulsados. Retirar input y display. [Ficha](docs/ENTREGAS.md#os05) · [Evidencia](docs/evidence/OS05.md)
+
+## M30 · Vídeo 4K (cierre)
+
+- [x] **MED08 · wasos-media, P/src/media.rs, A/src/host/media.rs, A/tests/player.rs** Habilitar reproducción de vídeo 4K (`3840×2160`, ~11,9 MiB/frame YUV420p) antes del endurecimiento M31 mediante `memfd`/shm, códecs HEVC (H.265) y AV1 y HW decode opcional con *fallback* por CPU. `media_4k_playback` y `media_4k_oversize_attack`. [Evidencia](docs/evidence/MED08.md)
+
+## M31 · Autoridad y transporte entre padre e hijo
+
+- [x] **IPC01 · W** Definir versión, clase, correlación, longitudes y errores tipados. `abi_rpc_roundtrip` y `abi_rpc_malformed_attack`. [Ficha](docs/ENTREGAS.md#ipc01) · [Evidencia](docs/evidence/IPC01.md)
+- [x] **IPC02 · W** Cubrir escritura, lectura y cierre con un plazo absoluto. `abi_rpc_deadline_progress` y `abi_rpc_stalled_pipe_attack`. [Ficha](docs/ENTREGAS.md#ipc02) · [Evidencia](docs/evidence/IPC02.md)
+- [x] **IPC03 · W, A/src/host y wiring de ABI** Despachar llamadas correlacionadas durante spawn y step. `abi_rpc_init_frame_destroy` y `abi_rpc_replay_flood_attack`. [Ficha](docs/ENTREGAS.md#ipc03) · [Evidencia](docs/evidence/IPC03.md)
+- [x] **IPC04 · A, W** Consumir en el padre una activación de ratón o teclado por frame y sesión. `abi_parent_activation_once` y `abi_child_forged_gesture_attack`. [Ficha](docs/ENTREGAS.md#ipc04) · [Evidencia](docs/evidence/IPC04.md)
+- [x] **DEP01 · scripts, CI, SECURITY.md** Inventariar `Cargo.lock` y dependencias nativas. `audit_clean_lock` y `audit_stale_or_flagged_fixture`. [Ficha](docs/ENTREGAS.md#dep01) · [Evidencia](docs/evidence/DEP01.md)
+- [x] **TLS01 · wasos-https** Resolver los cuatro usos obsoletos de `ring::default_provider`. [Ficha](docs/ENTREGAS.md#tls01) · [Evidencia](docs/evidence/TLS01.md)
+- [x] **FZ01 · scripts, CI, arnés externo a producción** Corpus mínimo y prueba corta/nocturna reproducible. `fuzz_seed_replay` y `fuzz_failure_capture`. [Ficha](docs/ENTREGAS.md#fz01) · [Evidencia](docs/evidence/FZ01.md)
+- [x] **BR01 · resources** `child_verified_resource_read` y `child_resource_stale_attack`. [Ficha](docs/ENTREGAS.md#br01) · [Evidencia](docs/evidence/M31.md)
+- [x] **BR02 · audio** `child_pcm_clock_mute` y `child_pcm_overflow_attack`. [Ficha](docs/ENTREGAS.md#br02) · [Evidencia](docs/evidence/M31.md)
+- [x] **BR03 · fetch** `child_fetch_granted` y `child_fetch_destination_attack`. [Ficha](docs/ENTREGAS.md#br03) · [Evidencia](docs/evidence/M31.md)
+- [x] **BR04 · ws** `child_ws_echo_close` y `child_ws_queue_attack`. [Ficha](docs/ENTREGAS.md#br04) · [Evidencia](docs/evidence/M31.md)
+- [x] **BR05 · fs** `child_file_grant_cycle` y `child_file_rights_attack`. [Ficha](docs/ENTREGAS.md#br05) · [Evidencia](docs/evidence/M31.md)
+- [x] **BR06 · clipboard** `child_clipboard_gesture` y `child_clipboard_replay_attack`. [Ficha](docs/ENTREGAS.md#br06) · [Evidencia](docs/evidence/M31.md)
+- [x] **BR07 · gpu** `child_gpu_texture_present` y `child_gpu_foreign_handle_attack`. [Ficha](docs/ENTREGAS.md#br07) · [Evidencia](docs/evidence/M31.md)
+- [x] **BR08 · media** `child_media_playback` y `child_media_stale_lease_attack`. [Ficha](docs/ENTREGAS.md#br08) · [Evidencia](docs/evidence/M31.md)
+- [x] **BR09 · storage** `child_storage_roundtrip` y `child_storage_origin_oob_attack`. [Ficha](docs/ENTREGAS.md#br09) · [Evidencia](docs/evidence/M31.md)
+- [x] **UI01 · A/src/{desktop,wiring/mod}.rs, W** `desktop_pending_frame_progress` y `desktop_late_frame_attack`. [Ficha](docs/ENTREGAS.md#ui01) · [Evidencia](docs/evidence/M31.md)
+- [x] **UI02 · A/src/{desktop,wiring/mod,wiring/abi}.rs** `desktop_process_default` y `desktop_child_failure_no_fallback`. [Ficha](docs/ENTREGAS.md#ui02) · [Evidencia](docs/evidence/M31.md)
+
+## M32 · Confinamiento Linux y presentación
+
+- [x] **LX00 · A/tests/{process,abi_process}.rs** `sandbox_filter_inheritance` y `sandbox_missing_filter_rejected`. [Evidencia](docs/evidence/M32.md)
+- [x] **LX01 · W** `child_linux_hardening_state` y `child_inherited_authority_attack`. [Evidencia](docs/evidence/M32.md)
+- [x] **LX02 · W** `child_namespace_isolation` y `child_namespace_denied_attack`. [Evidencia](docs/evidence/M32.md)
+- [x] **LX03 · W, A** `child_long_session_budget` y `child_aggregate_exhaustion_attack`. [Evidencia](docs/evidence/M32.md)
+- [x] **FB01 · W, A** `frame_transport_baseline` y `frame_oversize_rejected`. [Evidencia](docs/evidence/M32.md)
+- [x] **FB02 · W, A** `shared_frame_alternation` y `shared_frame_mutation_attack`. [Evidencia](docs/evidence/M32.md)
+- [x] **FB03 · A, D, W** `desktop_shared_frame_benchmark` y `desktop_shared_frame_crash_attack`. [Evidencia](docs/evidence/M32.md)
+
+## M33 · GPU fuera del proceso de confianza
+
+- [x] **GP01 · A, D** `desktop_cpu_composition` y `gpu_content_bounds_attack`. [Evidencia](docs/evidence/M33.md)
+- [x] **GP02 · Q, A** `gpu_process_render` y `gpu_process_crash_attack`. [Evidencia](docs/evidence/M33.md)
+- [x] **GP03 · Q, A** `gpu_budget_recovery` y `gpu_watchdog_timeout_attack`. [Evidencia](docs/evidence/M33.md)
+
+## M34 · Puerta para terceros
+
+- [x] **REL01 · SECURITY.md, manual, scripts y A/tests** `release_supported_profile` y `release_missing_control_rejected`. [Evidencia](docs/evidence/M34.md)
+
+## M35 · Integración y verificación final
+
+- [x] **REL02 · A/src, A/tests/{release,removal}.rs, scripts y gate** `release_desktop_profile` y `release_desktop_override_rejected`. [Ficha](docs/ENTREGAS.md#rel02) · [Evidencia](docs/evidence/REL02.md)
+- [x] **GP03A · Q/src/{lib,bridge,present}.rs, A/src/host/{abi,media/fixture}.rs y A/tests/gpu_window.rs** `gpu_window_continuous`, `gpu_window_quota_guard`, `gpu_window_desktop_apps` y `gpu_window_video`. [Ficha](docs/ENTREGAS.md#gp03a) · [Evidencia](docs/evidence/GP03A.md)
+- [x] **PERF02 · examples/egui_demo y www/egui_demo.wasm** `demo_frame_meter` y `demo_frame_meter_isolation`. [Ficha](docs/ENTREGAS.md#perf02) · [Evidencia](docs/evidence/PERF02.md)
+- [x] **GP04 · A, D, Q** `gpu_window_process_compose` y `gpu_window_process_crash_attack`. [Ficha](docs/ENTREGAS.md#gp04) · [Evidencia](docs/evidence/GP04.md)
+- [x] **DEP02 · scripts y CI** Sincronizar avisos Rust y nativos y bloquear fuentes vacías, incompletas o caducadas. [Ficha](docs/ENTREGAS.md#dep02) · [Evidencia](docs/evidence/DEP02.md)
+- [x] **SDK02 · sdk, scripts y CI** Verificar el contrato monohilo y la ausencia de reentrada en host y `wasm32`. [Ficha](docs/ENTREGAS.md#sdk02) · [Evidencia](docs/evidence/SDK02.md)

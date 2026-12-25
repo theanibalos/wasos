@@ -73,11 +73,19 @@ jobs:
       - name: Descargar dependencias fijadas en Cargo.lock
         run: cargo fetch --locked
 
-      - name: Validar perfil y puertas de seguridad
+      - name: Compilar release y validar puertas de seguridad
         run: |
           set -euo pipefail
-          ./dev --local check
-          ./dev --local case wasos-app release_ --test release --all-features
+          cargo fmt --all -- --check
+          python3 scripts/check-release-gate.py --quiet
+          python3 scripts/gen-ai-context.py --check
+          ./dev --local release
+          # Nota: dentro de contenedores Docker sin privilegios el perfil seccomp bloquea
+          # clone3(CLONE_NEWUSER|...), por lo que `release_supported_profile` (que arranca
+          # `wasos-abi-child` aislado) se valida en host Linux real (`./dev gate`), mientras
+          # aquí verificamos el binario release, el perfil `--third-party` y la puerta REL01.
+          ./target/wasos-desktop --desktop --third-party --check-profile
+          cargo test --release --locked -p wasos-app --all-features --test release -- --skip release_supported_profile
 
       - name: Empaquetar release (Linux x86_64)
         id: pkg
@@ -88,7 +96,7 @@ jobs:
           else
             VERSION="${GITHUB_REF_NAME}"
           fi
-          ./scripts/package-release.sh "$VERSION"
+          ./scripts/package-release.sh "$VERSION" --skip-build
           ./scripts/package-appimage.sh "$VERSION" --skip-build
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tarball=dist/wasos-${VERSION}-linux-x86_64.tar.gz" >> "$GITHUB_OUTPUT"

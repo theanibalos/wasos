@@ -14,6 +14,10 @@ En este repositorio conviven **dos mundos separados**:
 
 La compilación local es la predeterminada. Usa `./dev up` para compilar y abrir WasOS, `./dev --remote up` para compilar en el Xeon y abrir aquí, o `./dev run` para usar la última compilación. Cada comando selecciona su propio destino.
 
+- **Distribución (Linux `x86_64`):** `./scripts/package-appimage.sh` genera un AppImage portable (`dist/WasOS-<ver>-x86_64.AppImage`) y `./scripts/package-release.sh` genera el tarball (`dist/wasos-<ver>-linux-x86_64.tar.gz`) con `SHA256SUMS.txt` (automatizados en `.github/workflows/release.yml`).
+- **Atajos útiles:** `Ctrl+T` nueva pestaña · `Ctrl+D` duplicar pestaña · `Ctrl+W` cerrar pestaña · `L` barra de direcciones (`Ctrl+C`/`Ctrl+X`/`Ctrl+V`) · `R` recargar · `F11` pantalla completa.
+- **Licencia:** el núcleo de WasOS se distribuye bajo **`GPL-3.0-or-later`** ([LICENSE](LICENSE)). El SDK (`sdk/wasos-sdk`, `sdk/template`) se distribuye bajo **`MIT OR Apache-2.0`**.
+
 ## 2. Herramientas para crear y publicar apps `.wasm` (Guest / Ecosistema)
 
 - **Rutas:** [sdk/](sdk/README.md) (workspace independiente `wasos-sdk` + plantilla `template` sin `extern "C"` ni `unsafe`), [examples/](examples/README.md) (apps `.wasm` de referencia en `wasm32-unknown-unknown`) y `www/` (binarios compilados servidos en el laboratorio).
