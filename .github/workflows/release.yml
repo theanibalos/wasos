@@ -60,7 +60,8 @@ jobs:
                 | tar -xz -C /tmp
               cmake -S /tmp/SDL3-3.2.8 -B /tmp/sdl3-build \
                 -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_INSTALL_PREFIX=/usr/local \
+                -DCMAKE_INSTALL_PREFIX=/usr \
+                -DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu \
                 -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF
               cmake --build /tmp/sdl3-build -j2
               $SUDO cmake --install /tmp/sdl3-build
