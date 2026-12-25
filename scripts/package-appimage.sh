@@ -69,7 +69,6 @@ cat > "$APPDIR/AppRun" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec "$HERE/usr/bin/wasos-desktop" --desktop --third-party "$@"
 EOF
 chmod 0755 "$APPDIR/AppRun"
@@ -125,6 +124,22 @@ for bin in "$APPDIR/usr/bin/wasos-desktop" "$APPDIR/usr/bin/wasos-abi-child" "$A
     fi
   done < <(ldd "$bin")
 done
+
+if ! command -v patchelf >/dev/null 2>&1; then
+  echo "Error: se requiere 'patchelf' para fijar RPATH (\$ORIGIN/../lib) en el AppImage" >&2
+  exit 1
+fi
+patchelf --set-rpath '$ORIGIN/../lib' \
+  "$APPDIR/usr/bin/wasos-desktop" \
+  "$APPDIR/usr/bin/wasos-abi-child" \
+  "$APPDIR/usr/bin/wasos-media-helper"
+shopt -s nullglob
+for lib in "$APPDIR/usr/lib/"*.so*; do
+  if [[ -f "$lib" ]]; then
+    patchelf --set-rpath '$ORIGIN' "$lib" 2>/dev/null || true
+  fi
+done
+shopt -u nullglob
 
 APPIMAGETOOL=""
 if command -v appimagetool >/dev/null 2>&1; then
