@@ -24,6 +24,12 @@
 #include <libavutil/opt.h>
 #include <libswresample/swresample.h>
 
+#if LIBAVUTIL_VERSION_MAJOR >= 58
+#define WASOS_FRAME_DURATION(f) ((f)->duration)
+#else
+#define WASOS_FRAME_DURATION(f) ((f)->pkt_duration)
+#endif
+
 #if defined(__linux__)
 #include <linux/audit.h>
 #include <linux/filter.h>
@@ -1012,7 +1018,7 @@ static int handle_next_video_frame(VideoSession *vs, uint64_t corr, uint32_t ple
                 }
                 vs->sw_frame->pts = raw->pts;
                 vs->sw_frame->best_effort_timestamp = raw->best_effort_timestamp;
-                vs->sw_frame->duration = raw->duration;
+                WASOS_FRAME_DURATION(vs->sw_frame) = WASOS_FRAME_DURATION(raw);
                 f = vs->sw_frame;
             }
             if (f->format != AV_PIX_FMT_YUV420P
@@ -1092,7 +1098,8 @@ static int handle_next_video_frame(VideoSession *vs, uint64_t corr, uint32_t ple
                 pts = 0;
             }
             uint64_t pts_ms = ticks_to_ms(pts, vs->tb_num, vs->tb_den);
-            uint64_t dur_ticks = (f->duration > 0) ? (uint64_t)f->duration : 0u;
+            int64_t frame_dur = WASOS_FRAME_DURATION(f);
+            uint64_t dur_ticks = (frame_dur > 0) ? (uint64_t)frame_dur : 0u;
             if (f == vs->sw_frame) {
                 av_frame_unref(vs->sw_frame);
             }
