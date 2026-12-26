@@ -33,3 +33,5 @@ Leer el [manual de desarrollo](docs/DESARROLLO.md). El ID activo se obtiene de R
 - Limitaciones, bloqueos y próximo ID habilitado.
 
 Para una pieza posterior al núcleo, concretar primero su ficha usando la plantilla del checklist. Mantener los demás módulos en espera. No asumir que otra sesión recuerda conversaciones previas.
+
+Antes de preparar un release o si `scripts/deps-advisories.json` supera 14 días (`STALE_DB`), revisar avisos (RustSec y dependencias nativas) y actualizarlo con `scripts/sync-deps-advisories.py` antes de validar `scripts/check-release-gate.py`.
