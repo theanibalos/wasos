@@ -23,6 +23,25 @@ En este repositorio conviven **dos mundos separados**:
 - **Documentación:** [Guía para crear y publicar apps `.wasm`](docs/GUIA_APPS.md) · [SDK independiente (`wasos-sdk`)](sdk/README.md) · [Instrucciones para agentes (SDK)](sdk/AGENTS.md) · [Índice de ejemplos](examples/README.md)
 - **Sin acoplamiento:** cualquier lenguaje que compile a `wasm32` (Rust `no_std`, C, Zig, AssemblyScript, WAT) puede publicar un `.wasm` compatible con `wasos_v0` sin WASI ni dependencias del host.
 
+### Getting Started con IA (copiar y pegar)
+
+Abre una carpeta vacía con tu agente de IA y pega este prompt sustituyendo la última línea por tu idea:
+
+```text
+Crea una aplicación WebAssembly independiente para WasOS en esta carpeta.
+
+1. Lee primero la guía autocontenida del SDK y la plantilla de referencia:
+   - https://raw.githubusercontent.com/theanibalos/wasos/main/sdk/AGENTS.md
+   - https://raw.githubusercontent.com/theanibalos/wasos/main/sdk/template/src/lib.rs
+2. Crea un proyecto Rust `#![no_std]` con `crate-type = ["cdylib"]` usando:
+   `wasos-sdk = { git = "https://github.com/theanibalos/wasos", package = "wasos-sdk" }`
+   (sin `std`, sin WASI, sin `unsafe` ni `extern "C"`, implementando `wasos_sdk::App` y `wasos_sdk::export_app!`).
+3. Respeta estrictamente las cuotas por defecto de WasOS (`<= 1 MiB` de `.wasm`, `<= 8 MiB` de memoria lineal, sin llamadas de red/archivos/portapapeles dentro de `wasos_init`).
+4. Instala el target si falta (`rustup target add wasm32-unknown-unknown`), compila con `cargo build --target wasm32-unknown-unknown --release`, verifica que el `.wasm` final pesa `<= 1 MiB` y muéstrame la ruta exacta del archivo `.wasm` generado para abrirlo en WasOS.
+
+La app debe hacer lo siguiente: [DESCRIBE AQUÍ QUÉ QUIERES QUE HAGA TU APP]
+```
+
 ### Crear tu primera app en 4 pasos (Rust `wasos-sdk`)
 
 1. **Instalar el target `wasm32` (una vez):**
