@@ -690,3 +690,19 @@ fn desktop_nav_back_blocked_in_loopback_only_destroys_stale_instance_without_wro
 
     host.close_tab(tab_id).unwrap();
 }
+
+#[test]
+fn desktop_open_tab_fits_default_shell_layout() {
+    let host = crate::boot().unwrap();
+    let cfg = wasos_protocol::DisplayConfig::new(800, 532, 68, 1).unwrap();
+    let origin = VerifiedOrigin::http_loopback("localhost", Some(8080)).unwrap();
+    let tab = open_desktop_tab(
+        &host,
+        cfg,
+        origin,
+        "Directorio".to_owned(),
+        "http://localhost:8080/index.wasm".to_owned(),
+    )
+    .expect("chrome_height(68) + height(532) == 600 debe caber en el layout por defecto");
+    host.close_tab(tab.tab).unwrap();
+}

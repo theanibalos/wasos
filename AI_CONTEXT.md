@@ -49,7 +49,7 @@
 - `blocks.rs` (407 líneas): `BlockError`, `Blake3Hash`, `ResourceId`, `ReadRequestId`, `ReadPoll`, `AsyncBlockLimits`, `BlockDiskCacheLimits`, `BlockDiskCacheStats` (+10)
 - `cache.rs` (144 líneas): `ContentHash`, `StagingId`, `CacheError`, `CacheLimits`
 - `data.rs` (106 líneas): `BufferHandle`, `LeaseId`, `BufferRights`, `BufferError`, `BufferRange`, `DataPlaneLimits`
-- `display.rs` (182 líneas): `DisplayError`, `DisplayConfig`, `DisplayEvent`, `ChromeTabBarItem`, `ChromeBarState`, `LoadSource`, `LoadError`, `LoadedWasmApp`
+- `display.rs` (197 líneas): `DisplayError`, `DisplayConfig`, `DisplayEvent`, `ChromeTabBarItem`, `ChromeBarState`, `LoadSource`, `LoadError`, `LoadedWasmApp`
 - `fs.rs` (394 líneas): `FileHandle`, `DirHandle`, `FilePickKind`, `FilePickRequestId`, `FilePickRequest`, `FilePickPoll`, `DirPickPoll`, `DirEntryKind` (+5)
 - `gpu.rs` (723 líneas): `GpuSharedSurfaceDesc`, `GpuHandle`, `GpuTextureFormat`, `GpuTextureDesc`, `GpuTextureCommand`, `GpuBufferUsage`, `GpuVertexLayout`, `GpuPipelineDesc` (+6)
 - `https.rs` (52 líneas): `HttpsError`, `HttpsLimits`, `DownloadResult`
@@ -69,7 +69,7 @@
 
 - `crates/wasos-app/src/lib.rs` (23 líneas): fachada pública y re-exportaciones.
 - `crates/wasos-app/src/wiring/`: `abi.rs` (2120), `audio.rs` (135), `blocks.rs` (291), `cache.rs` (169), `data.rs` (123), `display.rs` (25), `fs.rs` (169), `gpu.rs` (591), `https.rs` (83), `input.rs` (154), `media.rs` (250), `mod.rs` (340), `nav.rs` (97), `net.rs` (322), `shell.rs` (79), `storage.rs` (95), `surface.rs` (133), `worker.rs` (39)
-- `crates/wasos-app/src/desktop/` (2972 líneas)
+- `crates/wasos-app/src/desktop/` (3306 líneas)
 - `crates/wasos-app/src/serve.rs` (33 líneas)
 - `crates/wasos-app/src/main.rs` (126 líneas)
 - `crates/wasos-app/src/host/`:

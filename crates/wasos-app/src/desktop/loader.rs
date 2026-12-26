@@ -18,12 +18,6 @@ pub(super) fn short_hash(hash: &ContentHash) -> String {
     format!("{:02x}{:02x}{:02x}", b[0], b[1], b[2])
 }
 
-pub(super) fn char_to_byte(s: &str, char_idx: usize) -> usize {
-    s.char_indices()
-        .nth(char_idx)
-        .map_or(s.len(), |(idx, _)| idx)
-}
-
 pub(super) fn format_entry_url(origin: &VerifiedOrigin, route: &AppRoute) -> String {
     format!("{}{}", origin.as_str(), route.as_relative_url())
 }

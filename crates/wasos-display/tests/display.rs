@@ -760,3 +760,286 @@ fn display_bg_pin_switch_chrome() {
     assert!(img_pinned[sample_idx + 1] > img_pinned[sample_idx]);
     assert!(img_pinned[sample_idx + 1] > img_pinned[sample_idx + 2]);
 }
+
+#[test]
+fn ux01_confirm_modal_render_and_hit_test() {
+    use wasos_display::{
+        ConfirmModalSpec, ModalAccent, ModalHit, ModalUiState, compose_rgba_over,
+        confirm_modal_layout, hit_test_confirm_modal, render_confirm_modal_rgba,
+    };
+
+    let win_w = 800u32;
+    let win_h = 608u32;
+    let chrome_h = 68u32;
+    let content_h = win_h - chrome_h;
+    let layout = confirm_modal_layout(win_w, content_h);
+    assert!(layout.card.w >= 280.0 && layout.card.w <= 480.0);
+    assert!(layout.accept_btn.x > layout.deny_btn.x);
+
+    let spec = ConfirmModalSpec {
+        badge: "RED LOCAL".to_owned(),
+        title: "¿Autorizar servicio local?".to_owned(),
+        subtitle: "127.0.0.1:8080".to_owned(),
+        body: "Esta pestaña pasará a MODO LOCAL hasta que pulses Ctrl+E.".to_owned(),
+        accept_label: "Autorizar".to_owned(),
+        deny_label: "Rechazar".to_owned(),
+        accent: ModalAccent::Amber,
+    };
+    let modal = render_confirm_modal_rgba(
+        win_w,
+        content_h,
+        &spec,
+        &ModalUiState {
+            hover: Some(ModalHit::Accept),
+            pressed: None,
+            enter_t: 1.0,
+            nudge_t: 0.25,
+        },
+    );
+    assert_eq!(modal.len(), (win_w * content_h * 4) as usize);
+    // El backdrop oscurecido tiene alfa semitransparente (> 0 y < 255).
+    assert!(modal[3] > 100 && modal[3] < 240);
+    // Composición sobre fondo sólido no falla y cambia el píxel.
+    let mut dst = vec![20u8; 4 * 4];
+    let src = [
+        200u8, 100, 50, 128, 0, 0, 0, 0, 255, 255, 255, 255, 10, 20, 30, 255,
+    ];
+    compose_rgba_over(&mut dst, &src);
+    assert!(dst[0] > 80);
+    assert_eq!(&dst[4..8], &[20, 20, 20, 20]);
+    assert_eq!(&dst[8..12], &[255, 255, 255, 255]);
+
+    // Hit-test exacto para Accept, Deny, Card y Backdrop.
+    let acc_cx = layout.accept_btn.x + layout.accept_btn.w * 0.5;
+    let acc_cy = chrome_h as f32 + layout.accept_btn.y + layout.accept_btn.h * 0.5;
+    let deny_cx = layout.deny_btn.x + layout.deny_btn.w * 0.5;
+    let deny_cy = chrome_h as f32 + layout.deny_btn.y + layout.deny_btn.h * 0.5;
+    assert_eq!(
+        hit_test_confirm_modal(win_w, win_h, chrome_h, acc_cx, acc_cy),
+        Some(ModalHit::Accept)
+    );
+    assert_eq!(
+        hit_test_confirm_modal(win_w, win_h, chrome_h, deny_cx, deny_cy),
+        Some(ModalHit::Deny)
+    );
+    assert_eq!(
+        hit_test_confirm_modal(
+            win_w,
+            win_h,
+            chrome_h,
+            layout.card.x + 10.0,
+            chrome_h as f32 + layout.card.y + 10.0
+        ),
+        Some(ModalHit::Card)
+    );
+    assert_eq!(
+        hit_test_confirm_modal(win_w, win_h, chrome_h, 10.0, chrome_h as f32 + 10.0),
+        Some(ModalHit::Backdrop)
+    );
+}
+
+#[test]
+fn ux01_confirm_modal_blocks_guest_and_preserves_chrome_attack() {
+    use wasos_display::{
+        ChromeHit, ModalHit, SCANCODE_ESCAPE, SCANCODE_L, SCANCODE_RETURN, hit_test_chrome,
+        hit_test_confirm_modal, map_confirm_scancode,
+    };
+
+    let cfg = DisplayConfig::new(800, 540, 68, 1).unwrap();
+    // Clics en la barra superior siguen alcanzables aunque el modal esté abierto.
+    assert_eq!(hit_test_confirm_modal(800, 608, 68, 12.0, 12.0), None);
+    assert_eq!(
+        hit_test_chrome(cfg, 800, 1, 12.0, 12.0),
+        Some(ChromeHit::Back)
+    );
+
+    // Clics inválidos / NaN / fuera de ventana jamás devuelven Accept.
+    for (x, y) in [
+        (-5.0, 200.0),
+        (f32::NAN, 200.0),
+        (900.0, 200.0),
+        (400.0, 700.0),
+    ] {
+        assert_ne!(
+            hit_test_confirm_modal(800, 608, 68, x, y),
+            Some(ModalHit::Accept)
+        );
+    }
+
+    // Teclado bajo confirmación: Enter confirma, Esc deniega, otras teclas bloqueadas.
+    assert_eq!(
+        map_confirm_scancode(SCANCODE_RETURN, true),
+        Some(DisplayEvent::HostConfirm)
+    );
+    assert_eq!(
+        map_confirm_scancode(SCANCODE_ESCAPE, true),
+        Some(DisplayEvent::HostDeny)
+    );
+    assert_eq!(map_confirm_scancode(SCANCODE_L, true), None);
+}
+
+#[test]
+fn ux02_address_editor_mouse_drag_selection_and_shortcuts() {
+    use wasos_display::{
+        AddressEditor, SCANCODE_A, SCANCODE_LEFT, SCANCODE_RIGHT, SCANCODE_TAB,
+        map_address_scancode_full, map_shortcut_scancode_with_mods,
+    };
+
+    let mut ed = AddressEditor::new();
+    ed.set_text_and_select_all("http://localhost:8080/index.wasm");
+    assert_eq!(ed.selected_text(), Some("http://localhost:8080/index.wasm"));
+
+    // Reemplazar selección al escribir.
+    ed.insert_text("https://example.com/app.wasm");
+    assert_eq!(ed.text, "https://example.com/app.wasm");
+    assert_eq!(ed.selected_range(), None);
+
+    // Arrastre con el ratón desde x=0 hasta ~60 px selecciona prefijo.
+    ed.mouse_down(0.0, 1, 13.5);
+    ed.mouse_drag(60.0, 13.5);
+    ed.mouse_up();
+    let dragged = ed.selected_text().expect("arrastre debe crear selección");
+    assert!(dragged.starts_with("http"));
+
+    // Doble clic selecciona palabra y triple clic / Ctrl+A selecciona todo.
+    ed.mouse_down(120.0, 2, 13.5);
+    assert!(ed.selected_text().is_some());
+    ed.mouse_down(10.0, 3, 13.5);
+    assert_eq!(ed.selected_text(), Some(ed.text.as_str()));
+
+    // Copy y Cut respetan selección (salto por palabra consume el separador "://").
+    ed.move_home(false);
+    ed.move_word_right(true);
+    assert_eq!(ed.selected_text(), Some("https://"));
+    assert_eq!(ed.copy_text(), Some("https://"));
+    assert_eq!(ed.cut_text().as_deref(), Some("https://"));
+    assert_eq!(ed.text, "example.com/app.wasm");
+
+    // Atajos completos de edición y pestañas.
+    assert_eq!(
+        map_address_scancode_full(SCANCODE_A, true, true, false, false),
+        Some(DisplayEvent::AddressSelectAll)
+    );
+    assert_eq!(
+        map_address_scancode_full(SCANCODE_LEFT, true, false, true, false),
+        Some(DisplayEvent::AddressCursorLeftSelect)
+    );
+    assert_eq!(
+        map_address_scancode_full(SCANCODE_RIGHT, true, true, true, false),
+        Some(DisplayEvent::AddressWordRight { select: true })
+    );
+    assert_eq!(
+        map_shortcut_scancode_with_mods(SCANCODE_TAB, true, true, false, false),
+        Some(DisplayEvent::SwitchTabNext)
+    );
+    assert_eq!(
+        map_shortcut_scancode_with_mods(SCANCODE_TAB, true, true, true, false),
+        Some(DisplayEvent::SwitchTabPrev)
+    );
+}
+
+#[test]
+fn ux02_address_editor_unicode_and_oversize_paste_attack() {
+    use wasos_display::{ADDRESS_MAX_BYTES, AddressEditor};
+
+    let mut ed = AddressEditor::new();
+    let payload = format!("\0\r\n\thttps://niño.local/{}", "á".repeat(400));
+    ed.insert_text(&payload);
+    assert!(ed.text.len() <= ADDRESS_MAX_BYTES);
+    assert!(!ed.text.contains('\0'));
+    assert!(!ed.text.contains('\n'));
+    assert!(ed.text.is_char_boundary(ed.text.len()));
+
+    // Índices invertidos o fuera de rango nunca provocan panic.
+    ed.anchor = Some(9999);
+    ed.cursor = 2;
+    assert!(ed.selected_text().is_some());
+    ed.delete_selection();
+    ed.mouse_drag(-100.0, 13.5);
+    ed.mouse_up();
+    ed.ensure_cursor_visible(100.0, 13.5);
+}
+
+#[test]
+fn ux03_antialiased_font_icons_and_error_card_hits() {
+    use wasos_display::{
+        ChromeUiState, ErrorCardHit, error_card_layout, hit_test_error_card, measure_text,
+        render_chrome_rgba_with_ui, render_empty_content_rgba_with_state,
+    };
+    use wasos_protocol::{ChromeBarState, ChromeTabBarItem, EgressMode};
+
+    // Tipografía proporcional escala con el tamaño y distingue anchos ('i' < 'W').
+    assert!(measure_text("W", 14.0) > measure_text("i", 14.0));
+    assert!(measure_text("WasOS", 18.0) > measure_text("WasOS", 11.0));
+
+    let tabs = [ChromeTabBarItem {
+        label: "[1] Escena 3D".to_owned(),
+        active: true,
+    }];
+    let bar = ChromeBarState {
+        address_text: "http://localhost:8080/scene3d.wasm".to_owned(),
+        address_editing: true,
+        address_cursor: 10,
+        host_dialog: false,
+        egress_mode: EgressMode::Standard,
+        background_pinned: false,
+        badge: "AOT HIT".to_owned(),
+        alert: None,
+        confirm_prompt: None,
+    };
+    let chrome = render_chrome_rgba_with_ui(
+        800,
+        68,
+        &tabs,
+        &bar,
+        &ChromeUiState {
+            address_selection: Some((0, 7)),
+            aot_flash: 0.8,
+            loading_progress: Some(0.5),
+            ..ChromeUiState::default()
+        },
+    );
+    assert_eq!(chrome.len(), 800 * 68 * 4);
+    // La línea inferior de destello AOT HIT pinta verde brillante en y=67.
+    let bottom_idx = (67 * 800 + 10) * 4;
+    assert!(chrome[bottom_idx + 1] > chrome[bottom_idx]);
+
+    // Tarjeta de error con botones clicables [Reintentar] y [Cambiar a RED OK].
+    let err_img = render_empty_content_rgba_with_state(
+        800,
+        540,
+        "WasOS · Error en pestana",
+        &["MODO SOLO LOCAL: solo se permite 127.0.0.1"],
+        true,
+        true,
+        Some(ErrorCardHit::Retry),
+    );
+    assert_eq!(err_img.len(), 800 * 540 * 4);
+    let layout = error_card_layout(800, 540, true, true);
+    let r = layout.retry_btn.unwrap();
+    let a = layout.allow_net_btn.unwrap();
+    assert_eq!(
+        hit_test_error_card(
+            800,
+            608,
+            68,
+            true,
+            true,
+            r.x + r.w * 0.5,
+            68.0 + r.y + r.h * 0.5
+        ),
+        Some(ErrorCardHit::Retry)
+    );
+    assert_eq!(
+        hit_test_error_card(
+            800,
+            608,
+            68,
+            true,
+            true,
+            a.x + a.w * 0.5,
+            68.0 + a.y + a.h * 0.5
+        ),
+        Some(ErrorCardHit::AllowNetwork)
+    );
+}

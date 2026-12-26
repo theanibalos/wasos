@@ -39,8 +39,10 @@ pub const CHROME_TAB_MAX_SLOT_WIDTH: u32 = 180;
 pub const CHROME_NEW_TAB_WIDTH: u32 = 24;
 pub const CHROME_TAB_CLOSE_WIDTH: u32 = 18;
 pub const CHROME_TAB_CLOSE_MIN_TAB_WIDTH: u32 = 40;
-pub const CHROME_AIRGAP_WIDTH: u32 = 72;
-pub const CHROME_BG_PIN_WIDTH: u32 = 56;
+pub const CHROME_AIRGAP_WIDTH: u32 = 82;
+pub const CHROME_BG_PIN_WIDTH: u32 = 68;
+pub const CHROME_DISMISS_ALERT_WIDTH: u32 = 24;
+pub const ADDRESS_MAX_BYTES: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChromeHit {
@@ -53,6 +55,38 @@ pub enum ChromeHit {
     Forward,
     Reload,
     AddressBar,
+    DismissAlert,
+}
+
+/// Altura de la fila superior (navegación y pestañas) en función de `chrome_h`.
+/// Para `chrome_h <= 56` mantiene 26 px para compatibilidad con tests existentes.
+pub const fn chrome_top_row_height(chrome_h: u32) -> u32 {
+    if chrome_h <= 56 { 26 } else { chrome_h / 2 }
+}
+
+/// Rectángulo `(x, y, w, h)` de la barra de direcciones (y botones de modo alineados a su fila).
+pub fn chrome_addr_rect(win_w: u32, chrome_h: u32) -> (i32, i32, i32, i32) {
+    let top_h = chrome_top_row_height(chrome_h);
+    let addr_y = (top_h + 2) as i32;
+    let addr_h = (chrome_h as i32 - addr_y - 4).max(18);
+    let airgap_x = airgap_button_x(win_w);
+    let bg_pin_x = bg_pin_button_x(win_w);
+    let addr_w = match bg_pin_x.or(airgap_x) {
+        Some(bx) => (bx as i32 - 8).max(8),
+        None => (win_w as i32 - 8).max(8),
+    };
+    (4, addr_y, addr_w, addr_h)
+}
+
+/// Coordenada X donde comienza el texto de la URL dentro de la barra de direcciones.
+pub fn address_text_origin_x(_win_w: u32, _chrome_h: u32) -> f32 {
+    14.0
+}
+
+/// Coordenada X del botón `×` para descartar una alerta dentro de la barra de direcciones.
+pub fn dismiss_alert_button_x(win_w: u32, chrome_h: u32) -> Option<i32> {
+    let (ax, _, aw, _) = chrome_addr_rect(win_w, chrome_h);
+    (aw >= 80).then_some(ax + aw - CHROME_DISMISS_ALERT_WIDTH as i32 - 4)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,14 +176,26 @@ pub fn hit_test_chrome(
     win_x: f32,
     win_y: f32,
 ) -> Option<ChromeHit> {
+    hit_test_chrome_with_alert(cfg, win_w, tab_count, false, win_x, win_y)
+}
+
+pub fn hit_test_chrome_with_alert(
+    cfg: DisplayConfig,
+    win_w: u32,
+    tab_count: usize,
+    has_alert: bool,
+    win_x: f32,
+    win_y: f32,
+) -> Option<ChromeHit> {
     if !win_x.is_finite() || !win_y.is_finite() || win_x < 0.0 || win_y < 0.0 {
         return None;
     }
     if win_x >= win_w as f32 || win_y >= cfg.chrome_height as f32 {
         return None;
     }
-    if win_y < 26.0 {
-        if win_y < 4.0 || win_y >= 24.0 {
+    let top_h = chrome_top_row_height(cfg.chrome_height) as f32;
+    if win_y < top_h {
+        if win_y < 4.0 || win_y >= (top_h - 2.0) {
             return None;
         }
         if (4.0..28.0).contains(&win_x) {
@@ -201,6 +247,13 @@ pub fn hit_test_chrome(
             return Some(ChromeHit::BackgroundPin);
         }
     }
+    if has_alert
+        && let Some(dx) = dismiss_alert_button_x(win_w, cfg.chrome_height)
+        && win_x >= dx as f32
+        && win_x < (dx + CHROME_DISMISS_ALERT_WIDTH as i32) as f32
+    {
+        return Some(ChromeHit::DismissAlert);
+    }
     Some(ChromeHit::AddressBar)
 }
 
@@ -240,15 +293,47 @@ pub fn map_address_scancode_with_mods(
     down: bool,
     ctrl_held: bool,
 ) -> Option<DisplayEvent> {
+    map_address_scancode_full(scancode, down, ctrl_held, false, false)
+}
+
+pub fn map_address_scancode_full(
+    scancode: u32,
+    down: bool,
+    ctrl_held: bool,
+    shift_held: bool,
+    _alt_held: bool,
+) -> Option<DisplayEvent> {
     if !down {
         return None;
     }
     if ctrl_held {
         return match scancode {
+            SCANCODE_A => Some(DisplayEvent::AddressSelectAll),
             SCANCODE_C => Some(DisplayEvent::AddressCopy),
             SCANCODE_X => Some(DisplayEvent::AddressCut),
             SCANCODE_V => Some(DisplayEvent::AddressPaste),
+            SCANCODE_LEFT => Some(DisplayEvent::AddressWordLeft { select: shift_held }),
+            SCANCODE_RIGHT => Some(DisplayEvent::AddressWordRight { select: shift_held }),
+            SCANCODE_HOME => Some(if shift_held {
+                DisplayEvent::AddressHomeSelect
+            } else {
+                DisplayEvent::AddressHome
+            }),
+            SCANCODE_END => Some(if shift_held {
+                DisplayEvent::AddressEndSelect
+            } else {
+                DisplayEvent::AddressEnd
+            }),
             _ => None,
+        };
+    }
+    if shift_held {
+        return match scancode {
+            SCANCODE_LEFT => Some(DisplayEvent::AddressCursorLeftSelect),
+            SCANCODE_RIGHT => Some(DisplayEvent::AddressCursorRightSelect),
+            SCANCODE_HOME => Some(DisplayEvent::AddressHomeSelect),
+            SCANCODE_END => Some(DisplayEvent::AddressEndSelect),
+            _ => map_address_scancode(scancode, down),
         };
     }
     map_address_scancode(scancode, down)
@@ -360,11 +445,26 @@ pub fn hit_test_tab(cfg: DisplayConfig, tab_count: usize, win_x: f32, win_y: f32
 }
 
 pub fn map_shortcut_scancode(scancode: u32, down: bool, ctrl_held: bool) -> Option<DisplayEvent> {
+    map_shortcut_scancode_with_mods(scancode, down, ctrl_held, false, false)
+}
+
+pub fn map_shortcut_scancode_with_mods(
+    scancode: u32,
+    down: bool,
+    ctrl_held: bool,
+    shift_held: bool,
+    alt_held: bool,
+) -> Option<DisplayEvent> {
     if ctrl_held {
         if !down {
             return None;
         }
         return match scancode {
+            SCANCODE_TAB => Some(if shift_held {
+                DisplayEvent::SwitchTabPrev
+            } else {
+                DisplayEvent::SwitchTabNext
+            }),
             SCANCODE_B => Some(DisplayEvent::ToggleBackgroundPin),
             SCANCODE_D => Some(DisplayEvent::DuplicateTab),
             SCANCODE_E => Some(DisplayEvent::ToggleAirgap),
@@ -378,6 +478,9 @@ pub fn map_shortcut_scancode(scancode: u32, down: bool, ctrl_held: bool) -> Opti
             SCANCODE_3 => Some(DisplayEvent::SwitchTab(2)),
             _ => None,
         };
+    }
+    if alt_held && down && scancode == SCANCODE_D {
+        return Some(DisplayEvent::FocusAddressBar);
     }
     map_scancode(scancode, down)
 }
