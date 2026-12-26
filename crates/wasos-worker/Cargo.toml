@@ -1,11 +1,11 @@
 [package]
 name = "wasos-worker"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 publish = false
 
 [dependencies]
-wasos-protocol = { path = "../wasos-protocol", version = "0.1" }
+wasos-protocol = { path = "../wasos-protocol", version = "0.2" }
 wasmtime = { version = "51", default-features = false, features = ["runtime", "std", "cranelift", "threads"] }
 wasmparser = { version = "0.264", default-features = false, features = ["std", "validate", "simd"] }
 

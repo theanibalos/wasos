@@ -55,9 +55,11 @@ La primera orden imprime los IDs registrados y termina antes de SDL, del almacen
 
 ## 4. Recursos medidos y cuotas por defecto
 
-- Memoria lineal por instancia: `8 MiB` (`8_388_608` B).
-- Fuel por frame: `20_000_000`.
-- Tamaño `.wasm` por defecto: `1 MiB` (`1_048_576` B).
+- Memoria lineal por instancia: `64 MiB` (`67_108_864` B) por defecto; `256 MiB` en perfil pesado (`heavy_app_profile`, máximo `1024 MiB` configurable).
+- Presupuesto global multipestaña (`RT02`): `512 MiB` de RAM y `256 MiB` de VRAM con suspensión automática de pestañas inactivas y rechazo estricto al agotarse.
+- Cuotas de CPU/tiempo (`RT01`): `max_init_ms = 1_000 ms`, `max_frame_ms = 250 ms` (perfil pesado: `5_000 ms` / `1_000 ms`); fuel por defecto `2_000_000` init / `20_000_000` frame (perfil pesado: `100_000_000` / `200_000_000`).
+- Hilos invitados (`THR01`): `0` por defecto (memoria compartida rechazada), `4` en perfil pesado (máximo `8` configurable).
+- Tamaño `.wasm`: `8 MiB` (`8_388_608` B) por defecto; `32 MiB` en perfil pesado.
 - Límite agregado de superficies: `64 MiB` (`67_108_864` B).
 - IPC v1: control `64 KiB`, datos grandes `8 MiB - 20 B`, `0 B` RGBA en canal de control usando `memfd` (`M32`).
 - Auxiliar multimedia 4K: `RLIMIT_AS = 1024 MiB`, `RLIMIT_CPU = 14400 s` (`MED08`).
