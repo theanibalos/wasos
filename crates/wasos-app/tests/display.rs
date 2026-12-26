@@ -366,10 +366,11 @@ fn desktop_tab_limit_and_stale_close_attack() {
 
     let host = wasos_app::boot().unwrap();
     let mut tabs = Vec::new();
-    for i in 0..16 {
+    for i in 0..wasos_shell::DEFAULT_MAX_TABS {
         let origin = VerifiedOrigin::https(&format!("tab{i}.wasos.local"), None).unwrap();
         tabs.push(host.open_tab(origin).unwrap());
     }
+    assert_eq!(tabs.len(), 32);
     assert_eq!(
         host.open_tab(VerifiedOrigin::https("overflow.wasos.local", None).unwrap()),
         Err(ShellError::TabLimitReached)
@@ -868,7 +869,7 @@ mod ui00_suite {
             Ok(Some(_))
         ));
         let loop_err = host.step_tab_frame_isolated(s1, &mut loop_inst, surf1, 16, 140, &[]);
-        assert_eq!(loop_err, Err(wasos_protocol::AbiError::OutOfFuel));
+        assert_eq!(loop_err, Err(wasos_protocol::AbiError::Timeout));
         assert!(loop_inst.is_none());
         assert_eq!(host.abi_session_instances(s1), Ok(0));
         assert_eq!(host.audio_stats().unwrap().active_streams, 0);

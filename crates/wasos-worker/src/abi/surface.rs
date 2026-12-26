@@ -1,6 +1,6 @@
-//! Hostcalls núcleo de `wasos_v0`: surface, input, time, log y nav.
+//! Hostcalls núcleo de `wasos_v0`: surface, input, time, log, nav y threads.
 
-use super::{AbiHostState, guest_memory};
+use super::{AbiHostState, guest_read_vec, guest_write_slice};
 use wasmtime::{Caller, Linker};
 use wasos_protocol::{
     ABI_EVENT_BYTES, ABI_MAX_NAV_BYTES, ABI_MODULE, AbiError, AbiEventKind, AbiNavRequest, NavMode,
@@ -18,20 +18,9 @@ pub(super) fn register_core_hostcalls(linker: &mut Linker<AbiHostState>) -> Resu
                 let Ok(byte_len) = caller.data().limits.validate_surface_bytes(w_u32, h_u32) else {
                     return -1;
                 };
-                let Ok(start) = usize::try_from(ptr) else {
+                let Some(copied) = guest_read_vec(&mut caller, ptr, byte_len) else {
                     return -2;
                 };
-                let Some(end) = start.checked_add(byte_len) else {
-                    return -2;
-                };
-                let Some(mem) = guest_memory(&mut caller) else {
-                    return -2;
-                };
-                let data = mem.data(&caller);
-                let Some(slice) = data.get(start..end) else {
-                    return -2;
-                };
-                let copied = slice.to_vec();
                 let state = caller.data_mut();
                 state.frame_seq = state.frame_seq.saturating_add(1);
                 state.pending_frame = Some((w_u32, h_u32, copied));
@@ -51,10 +40,7 @@ pub(super) fn register_core_hostcalls(linker: &mut Linker<AbiHostState>) -> Resu
                 let Some(end) = start.checked_add(ABI_EVENT_BYTES) else {
                     return -2;
                 };
-                let Some(mem) = guest_memory(&mut caller) else {
-                    return -2;
-                };
-                if end > mem.data(&caller).len() {
+                if end > super::guest_memory_len(&mut caller).unwrap_or(0) {
                     return -2;
                 }
                 let Some(ev) = caller.data_mut().events.pop_front() else {
@@ -66,8 +52,9 @@ pub(super) fn register_core_hostcalls(linker: &mut Linker<AbiHostState>) -> Resu
                     caller.data_mut().user_activated = true;
                 }
                 let encoded = ev.encode();
-                let data = mem.data_mut(&mut caller);
-                data[start..end].copy_from_slice(&encoded);
+                if !guest_write_slice(&mut caller, out_ptr, &encoded) {
+                    return -2;
+                }
                 caller.data_mut().events_consumed += 1;
                 1
             },
@@ -82,22 +69,11 @@ pub(super) fn register_core_hostcalls(linker: &mut Linker<AbiHostState>) -> Resu
                 if !(0..4).contains(&pad) {
                     return -1;
                 }
-                let Ok(start) = usize::try_from(out_ptr) else {
-                    return -2;
-                };
-                let Some(end) = start.checked_add(wasos_protocol::GAMEPAD_STATE_BYTES) else {
-                    return -2;
-                };
-                let Some(mem) = guest_memory(&mut caller) else {
-                    return -2;
-                };
-                if end > mem.data(&caller).len() {
-                    return -2;
-                }
                 let snap = caller.data().gamepads[pad as usize];
                 let encoded = snap.encode();
-                let data = mem.data_mut(&mut caller);
-                data[start..end].copy_from_slice(&encoded);
+                if !guest_write_slice(&mut caller, out_ptr, &encoded) {
+                    return -2;
+                }
                 i32::from(snap.connected)
             },
         )
@@ -118,7 +94,7 @@ pub(super) fn register_core_hostcalls(linker: &mut Linker<AbiHostState>) -> Resu
             ABI_MODULE,
             "log",
             |mut caller: Caller<'_, AbiHostState>, ptr: i32, len: i32| -> i32 {
-                let (Ok(start), Ok(byte_len)) = (usize::try_from(ptr), usize::try_from(len)) else {
+                let Ok(byte_len) = usize::try_from(len) else {
                     return -2;
                 };
                 let (max_len, max_logs, current_logs) = {
@@ -132,26 +108,16 @@ pub(super) fn register_core_hostcalls(linker: &mut Linker<AbiHostState>) -> Resu
                 if byte_len > max_len || current_logs >= max_logs {
                     return -1;
                 }
-                let Some(end) = start.checked_add(byte_len) else {
+                let Some(slice) = guest_read_vec(&mut caller, ptr, byte_len) else {
                     return -2;
                 };
-                let Some(mem) = guest_memory(&mut caller) else {
-                    return -2;
+                let Ok(text) = std::str::from_utf8(&slice) else {
+                    return -3;
                 };
-                let msg = {
-                    let data = mem.data(&caller);
-                    let Some(slice) = data.get(start..end) else {
-                        return -2;
-                    };
-                    let Ok(text) = std::str::from_utf8(slice) else {
-                        return -3;
-                    };
-                    if text.chars().any(|c| c.is_control() && c != '\t') {
-                        return -3;
-                    }
-                    text.to_owned()
-                };
-                caller.data_mut().logs.push(msg);
+                if text.chars().any(|c| c.is_control() && c != '\t') {
+                    return -3;
+                }
+                caller.data_mut().logs.push(text.to_owned());
                 len
             },
         )
@@ -173,36 +139,78 @@ pub(super) fn register_core_hostcalls(linker: &mut Linker<AbiHostState>) -> Resu
                     1 => NavMode::Replace,
                     _ => return -1,
                 };
-                let (Ok(start), Ok(byte_len)) = (usize::try_from(ptr), usize::try_from(len)) else {
+                let Ok(byte_len) = usize::try_from(len) else {
                     return -2;
                 };
                 if byte_len == 0 || byte_len > ABI_MAX_NAV_BYTES {
                     return -1;
                 }
-                let Some(end) = start.checked_add(byte_len) else {
+                let Some(slice) = guest_read_vec(&mut caller, ptr, byte_len) else {
                     return -2;
                 };
-                let Some(mem) = guest_memory(&mut caller) else {
-                    return -2;
+                let Ok(raw) = std::str::from_utf8(&slice) else {
+                    return -3;
                 };
-                let req = {
-                    let data = mem.data(&caller);
-                    let Some(slice) = data.get(start..end) else {
-                        return -2;
-                    };
-                    let Ok(raw) = std::str::from_utf8(slice) else {
-                        return -3;
-                    };
-                    let Ok(parsed) = AbiNavRequest::parse(raw, nav_mode) else {
-                        return -3;
-                    };
-                    parsed
+                let Ok(req) = AbiNavRequest::parse(raw, nav_mode) else {
+                    return -3;
                 };
                 let st = caller.data_mut();
                 st.user_activated = false;
                 st.activation_used_in_frame = true;
                 st.pending_nav = Some(req);
                 1
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
+    Ok(())
+}
+
+pub(super) fn register_thread_hostcalls(linker: &mut Linker<AbiHostState>) -> Result<(), AbiError> {
+    linker
+        .func_wrap(
+            ABI_MODULE,
+            "thread_spawn",
+            |caller: Caller<'_, AbiHostState>, arg: i32| -> i32 {
+                let st = caller.data();
+                if !st.limits.wasm_threads_enabled() {
+                    return -1;
+                }
+                let (Some(pool), Some(module), Some(shared_mem)) = (
+                    st.thread_pool.as_ref(),
+                    st.thread_module.as_ref(),
+                    st.shared_memory.as_ref(),
+                ) else {
+                    return -1;
+                };
+                let deadline = st.frame_deadline.unwrap_or_else(std::time::Instant::now);
+                pool.spawn_task(
+                    caller.engine(),
+                    module,
+                    shared_mem,
+                    st.limits,
+                    arg,
+                    st.now_ms,
+                    deadline,
+                )
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
+    linker
+        .func_wrap(
+            ABI_MODULE,
+            "thread_join",
+            |caller: Caller<'_, AbiHostState>, handle: i32| -> i32 {
+                let st = caller.data();
+                if !st.limits.wasm_threads_enabled() {
+                    return -1;
+                }
+                let Some(pool) = st.thread_pool.as_ref() else {
+                    return -1;
+                };
+                let deadline = st.frame_deadline.unwrap_or_else(std::time::Instant::now);
+                pool.join_until(handle, caller.engine(), deadline)
             },
         )
         .map_err(|_| AbiError::ExecutionFailed)?;

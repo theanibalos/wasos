@@ -27,7 +27,7 @@ pub const GPU_PROCESS_PROVIDER_ID: u64 = 22;
 
 const IPC_VERSION: u16 = 1;
 const IPC_HEADER_LEN: usize = 16;
-const IPC_MAX_PAYLOAD: usize = 32 * 1024 * 1024;
+const IPC_MAX_PAYLOAD: usize = 65 * 1024 * 1024;
 
 const OP_INIT: u16 = 1;
 const OP_CREATE_BUFFER: u16 = 2;
@@ -47,6 +47,8 @@ const OP_RENDER_OFFSCREEN_SHM: u16 = 15;
 const OP_RENDER_DMABUF: u16 = 16;
 const OP_COMPLETE_INFLIGHT: u16 = 17;
 const OP_WRITE_TEXTURE_SHM: u16 = 18;
+const OP_SET_SESSION_LIMITS: u16 = 19;
+const OP_CLEAR_SESSION_LIMITS: u16 = 20;
 #[cfg(target_os = "linux")]
 const GPU_SHM_FD: i32 = 3;
 #[cfg(target_os = "linux")]
@@ -330,6 +332,7 @@ pub struct ProcessGpuService {
     failed: bool,
     next_corr: u64,
     session_counts: BTreeMap<u64, ProcSessionCounts>,
+    session_limits: BTreeMap<u64, GpuLimits>,
     session_faults: BTreeMap<u64, u32>,
     tripped_sessions: std::collections::BTreeSet<u64>,
     handles: BTreeMap<u32, (SessionId, HandleKind)>,
@@ -400,6 +403,7 @@ impl ProcessGpuService {
             failed: false,
             next_corr: 1,
             session_counts: BTreeMap::new(),
+            session_limits: BTreeMap::new(),
             session_faults: BTreeMap::new(),
             tripped_sessions: std::collections::BTreeSet::new(),
             handles: BTreeMap::new(),
@@ -421,6 +425,54 @@ impl ProcessGpuService {
 
     pub fn total_vram_bytes(&self) -> usize {
         self.total_vram_bytes
+    }
+
+    pub fn session_vram_bytes(&self, session: SessionId) -> usize {
+        self.session_counts
+            .get(&session.0)
+            .map_or(0, |c| c.vram_bytes)
+    }
+
+    pub fn session_limits(&self, session: SessionId) -> GpuLimits {
+        self.effective_session_limits(session)
+    }
+
+    fn effective_session_limits(&self, session: SessionId) -> GpuLimits {
+        self.session_limits
+            .get(&session.0)
+            .copied()
+            .unwrap_or(self.limits)
+    }
+
+    fn effective_total_vram_limit(&self) -> usize {
+        self.limits.max_total_vram_bytes.max(
+            self.session_limits
+                .values()
+                .map(|l| l.max_total_vram_bytes)
+                .max()
+                .unwrap_or(0),
+        )
+    }
+
+    pub fn set_session_limits(
+        &mut self,
+        session: SessionId,
+        limits: GpuLimits,
+    ) -> Result<(), GpuError> {
+        let validated = limits.validate()?;
+        if self.child.is_some() {
+            let payload = encode_session_limits_payload(session, &validated);
+            let _ = self.call(OP_SET_SESSION_LIMITS, &payload)?;
+        }
+        self.session_limits.insert(session.0, validated);
+        Ok(())
+    }
+
+    pub fn clear_session_limits(&mut self, session: SessionId) {
+        self.session_limits.remove(&session.0);
+        if self.child.is_some() {
+            let _ = self.call(OP_CLEAR_SESSION_LIMITS, &session.0.to_le_bytes());
+        }
     }
 
     pub fn active_buffers(&self) -> usize {
@@ -501,6 +553,30 @@ impl ProcessGpuService {
         let init_payload = encode_init_payload(&self.limits, &self.budget);
         match child.exchange(OP_INIT, corr, &init_payload, deadline) {
             Ok(Ok(_)) => {
+                let to_sync: Vec<(u64, GpuLimits)> = self
+                    .session_limits
+                    .iter()
+                    .map(|(&sid, &lim)| (sid, lim))
+                    .collect();
+                for (sid, lim) in to_sync {
+                    let sync_corr = self.next_corr();
+                    let sync_payload = encode_session_limits_payload(SessionId(sid), &lim);
+                    let sync_deadline =
+                        Instant::now() + Duration::from_millis(self.budget.watchdog_timeout_ms);
+                    match child.exchange(
+                        OP_SET_SESSION_LIMITS,
+                        sync_corr,
+                        &sync_payload,
+                        sync_deadline,
+                    ) {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(err)) | Err(err) => {
+                            child.kill_and_reap();
+                            self.failed = true;
+                            return Err(err);
+                        }
+                    }
+                }
                 self.child = Some(child);
                 Ok(())
             }
@@ -812,6 +888,7 @@ impl ProcessGpuService {
     pub fn clear_all(&mut self) {
         self.session_faults.clear();
         self.tripped_sessions.clear();
+        self.session_limits.clear();
         self.failed = false;
         self.reset_tracking();
         if self.child.is_some() {
@@ -834,20 +911,22 @@ impl GpuBridge for ProcessGpuService {
             .checked_add(3)
             .map(|v| v & !3)
             .ok_or(GpuError::QuotaExceeded)?;
-        if aligned > self.limits.max_buffer_bytes {
+        let sess_limits = self.effective_session_limits(session);
+        let total_limit = self.effective_total_vram_limit();
+        if aligned > sess_limits.max_buffer_bytes {
             return Err(GpuError::QuotaExceeded);
         }
         let cur = self.session_counts.get(&session.0);
         let cur_buffers = cur.map_or(0, |c| c.buffers + c.textures);
         let cur_vram = cur.map_or(0, |c| c.vram_bytes);
-        if cur_buffers >= self.limits.max_buffers_per_session
+        if cur_buffers >= sess_limits.max_buffers_per_session
             || cur_vram
                 .checked_add(aligned)
-                .is_none_or(|v| v > self.limits.max_session_vram_bytes)
+                .is_none_or(|v| v > sess_limits.max_session_vram_bytes)
             || self
                 .total_vram_bytes
                 .checked_add(aligned)
-                .is_none_or(|v| v > self.limits.max_total_vram_bytes)
+                .is_none_or(|v| v > total_limit)
         {
             return Err(GpuError::QuotaExceeded);
         }
@@ -888,13 +967,15 @@ impl GpuBridge for ProcessGpuService {
         session: SessionId,
         desc: GpuTextureDesc,
     ) -> Result<GpuHandle, GpuError> {
+        let mut effective = self.effective_session_limits(session);
+        effective.max_total_vram_bytes = self.effective_total_vram_limit();
         let cur = self.session_counts.get(&session.0);
         let cur_vram = cur.map_or(0, |c| c.vram_bytes);
         let cur_count = cur.map_or(0, |c| c.buffers + c.textures);
-        if cur_count >= self.limits.max_buffers_per_session {
+        if cur_count >= effective.max_buffers_per_session {
             return Err(GpuError::QuotaExceeded);
         }
-        let bytes = desc.vram_bytes(&self.limits, cur_vram, self.total_vram_bytes)?;
+        let bytes = desc.vram_bytes(&effective, cur_vram, self.total_vram_bytes)?;
         let mut payload = Vec::with_capacity(20);
         payload.extend_from_slice(&session.0.to_le_bytes());
         payload.extend_from_slice(&desc.width.to_le_bytes());
@@ -973,11 +1054,12 @@ impl GpuBridge for ProcessGpuService {
         if wgsl.is_empty() {
             return Err(GpuError::ShaderInvalid);
         }
-        if wgsl.len() > self.limits.max_shader_bytes {
+        let sess_limits = self.effective_session_limits(session);
+        if wgsl.len() > sess_limits.max_shader_bytes {
             return Err(GpuError::QuotaExceeded);
         }
         let cur = self.session_counts.get(&session.0);
-        if cur.map_or(0, |c| c.shaders) >= self.limits.max_shaders_per_session
+        if cur.map_or(0, |c| c.shaders) >= sess_limits.max_shaders_per_session
             || cur.map_or(0, |c| c.shader_compiles) >= self.budget.max_shader_compiles_per_session
             || self.total_shader_compiles >= self.budget.max_shader_compiles_global
         {
@@ -1002,8 +1084,9 @@ impl GpuBridge for ProcessGpuService {
         session: SessionId,
         desc: GpuPipelineDesc,
     ) -> Result<GpuHandle, GpuError> {
+        let sess_limits = self.effective_session_limits(session);
         let cur = self.session_counts.get(&session.0);
-        if cur.map_or(0, |c| c.pipelines) >= self.limits.max_pipelines_per_session {
+        if cur.map_or(0, |c| c.pipelines) >= sess_limits.max_pipelines_per_session {
             return Err(GpuError::QuotaExceeded);
         }
         let mut payload = Vec::with_capacity(20);
@@ -1027,7 +1110,8 @@ impl GpuBridge for ProcessGpuService {
         {
             return Err(GpuError::QuotaExceeded);
         }
-        if cmd_bytes.len() > self.limits.max_cmd_bytes {
+        let sess_limits = self.effective_session_limits(session);
+        if cmd_bytes.len() > sess_limits.max_cmd_bytes {
             return Err(GpuError::QuotaExceeded);
         }
         let mut payload = Vec::with_capacity(8 + cmd_bytes.len());
@@ -1379,6 +1463,18 @@ fn handle_child_op(
             svc.close_session(SessionId(read_u64(p, 0)?));
             Ok(Vec::new())
         }
+        OP_SET_SESSION_LIMITS => {
+            let (session, limits) = decode_session_limits_payload(p)?;
+            svc.set_session_limits(session, limits)?;
+            Ok(Vec::new())
+        }
+        OP_CLEAR_SESSION_LIMITS => {
+            if p.len() != 8 {
+                return Err(GpuError::InvalidArgument);
+            }
+            svc.clear_session_limits(SessionId(read_u64(p, 0)?));
+            Ok(Vec::new())
+        }
         OP_COMPLETE_INFLIGHT => {
             if p.len() != 8 {
                 return Err(GpuError::InvalidArgument);
@@ -1421,6 +1517,47 @@ fn harden_gpu_child(keep_shm_fd: bool, keep_upload_fd: bool) {
     }
     #[cfg(not(target_os = "linux"))]
     let _ = (keep_shm_fd, keep_upload_fd);
+}
+
+fn encode_session_limits_payload(session: SessionId, limits: &GpuLimits) -> Vec<u8> {
+    let mut out = Vec::with_capacity(11 * 8);
+    out.extend_from_slice(&session.0.to_le_bytes());
+    for val in [
+        limits.max_buffer_bytes as u64,
+        limits.max_session_vram_bytes as u64,
+        limits.max_total_vram_bytes as u64,
+        limits.max_buffers_per_session as u64,
+        limits.max_shaders_per_session as u64,
+        limits.max_pipelines_per_session as u64,
+        limits.max_shader_bytes as u64,
+        limits.max_cmd_bytes as u64,
+        limits.max_draw_calls_per_frame as u64,
+        limits.max_vertices_per_frame as u64,
+    ] {
+        out.extend_from_slice(&val.to_le_bytes());
+    }
+    out
+}
+
+fn decode_session_limits_payload(p: &[u8]) -> Result<(SessionId, GpuLimits), GpuError> {
+    if p.len() != 11 * 8 {
+        return Err(GpuError::InvalidLimits);
+    }
+    let session = SessionId(read_u64(p, 0)?);
+    let u = |idx: usize| read_u64(p, (idx + 1) * 8);
+    let limits = GpuLimits::new(
+        u(0)? as usize,
+        u(1)? as usize,
+        u(2)? as usize,
+        u(3)? as usize,
+        u(4)? as usize,
+        u(5)? as usize,
+        u(6)? as usize,
+        u(7)? as usize,
+        u(8)? as usize,
+        u(9)? as u32,
+    )?;
+    Ok((session, limits))
 }
 
 fn encode_init_payload(limits: &GpuLimits, budget: &GpuExecutionBudget) -> Vec<u8> {

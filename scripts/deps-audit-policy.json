@@ -22,7 +22,9 @@
       "component": "wasos-display",
       "link_mode": "dynamic-ffi",
       "license_note": "zlib (verificar versión instalada en host)",
-      "purpose": "Ventana nativa, eventos, portapapeles, IME, mando y diálogos"
+      "purpose": "Ventana nativa, eventos, portapapeles, IME, mando y diálogos",
+      "debian_source": "libsdl3",
+      "debian_13_version": "3.2.10+ds-1"
     },
     {
       "name": "ALSA",
@@ -30,7 +32,9 @@
       "component": "wasos-audio (vía cpal)",
       "link_mode": "dynamic",
       "license_note": "LGPL-2.1+ (sistema Linux)",
-      "purpose": "Salida de audio PCM en Linux"
+      "purpose": "Salida de audio PCM en Linux",
+      "debian_source": "alsa-lib",
+      "debian_13_version": "1.2.14-1"
     },
     {
       "name": "Vulkan",
@@ -38,7 +42,9 @@
       "component": "wasos-gpu (vía wgpu)",
       "link_mode": "dynamic-loader",
       "license_note": "Apache-2.0 (loader) / driver del sistema",
-      "purpose": "Presentación GPU opcional de laboratorio (hasta M33)"
+      "purpose": "Presentación GPU opcional de laboratorio (hasta M33)",
+      "debian_source": "vulkan-loader",
+      "debian_13_version": "1.4.309.0-1"
     },
     {
       "name": "libavformat",
@@ -46,7 +52,9 @@
       "component": "wasos-media-helper",
       "link_mode": "dynamic-helper-only",
       "license_note": "Revisar build FFmpeg (GPL no redistribuible en laboratorio actual)",
-      "purpose": "Demuxing MP4/WebM/MP3 en proceso auxiliar aislado"
+      "purpose": "Demuxing MP4/WebM/MP3 en proceso auxiliar aislado",
+      "debian_source": "ffmpeg",
+      "debian_13_version": "7:7.1.6-0+deb13u1"
     },
     {
       "name": "libavcodec",
@@ -54,7 +62,9 @@
       "component": "wasos-media-helper",
       "link_mode": "dynamic-helper-only",
       "license_note": "Revisar build FFmpeg (GPL no redistribuible en laboratorio actual)",
-      "purpose": "Decodificación H.264/HEVC/AV1/VP9/AAC/Opus/MP3 en auxiliar aislado"
+      "purpose": "Decodificación H.264/HEVC/AV1/VP9/AAC/Opus/MP3 en auxiliar aislado",
+      "debian_source": "ffmpeg",
+      "debian_13_version": "7:7.1.6-0+deb13u1"
     },
     {
       "name": "libavutil",
@@ -62,7 +72,9 @@
       "component": "wasos-media-helper",
       "link_mode": "dynamic-helper-only",
       "license_note": "Revisar build FFmpeg (GPL no redistribuible en laboratorio actual)",
-      "purpose": "Utilidades y buffers de frames en auxiliar aislado"
+      "purpose": "Utilidades y buffers de frames en auxiliar aislado",
+      "debian_source": "ffmpeg",
+      "debian_13_version": "7:7.1.6-0+deb13u1"
     },
     {
       "name": "libswresample",
@@ -70,7 +82,9 @@
       "component": "wasos-media-helper",
       "link_mode": "dynamic-helper-only",
       "license_note": "Revisar build FFmpeg (GPL no redistribuible en laboratorio actual)",
-      "purpose": "Remuestreo PCM f32le en auxiliar aislado"
+      "purpose": "Remuestreo PCM f32le en auxiliar aislado",
+      "debian_source": "ffmpeg",
+      "debian_13_version": "7:7.1.6-0+deb13u1"
     },
     {
       "name": "libc",
@@ -78,7 +92,9 @@
       "component": "wasos-worker, wasos-media, wasos-fs",
       "link_mode": "system",
       "license_note": "Sistema Linux (glibc/musl)",
-      "purpose": "Syscalls de sandbox, seccomp, poll, memfd y rlimit"
+      "purpose": "Syscalls de sandbox, seccomp, poll, memfd y rlimit",
+      "debian_source": "glibc",
+      "debian_13_version": "2.41-12+deb13u6"
     }
   ],
   "exceptions": []

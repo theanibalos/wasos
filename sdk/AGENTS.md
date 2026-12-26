@@ -4,29 +4,43 @@ Este archivo es autocontenido: contiene todo lo necesario para que una persona o
 
 ## 1. Contrato mínimo y reglas estrictas
 
-- **Sin WASI, sin `env`, sin `std`:** `wasos-sdk` es `#![no_std]` y cero dependencias externas.
+- **Sin WASI, sin `env`, sin `std`:** `wasos-sdk` es `#![no_std]` y cero dependencias externas. **WasOS no impone ningún toolkit gráfico:** puedes renderizar con `Canvas`, `gpu` (WGSL/wgpu), o portar tu propia biblioteca (`egui`, SQLite, emuladores, kernels geométricos) usando `no_std + alloc` (`sdk/template-alloc/`).
 - **Monohilo obligatorio:** `wasos-sdk` rechaza en tiempo de compilación `wasm32` con `target_feature = "atomics"`.
 - **Sin `unsafe` ni `extern "C"` en la app:** implementa el trait `wasos_sdk::App` y exporta con `wasos_sdk::export_app!(MiApp, MiApp::new());`.
   - Si la app solo usa `surface_present`, `input_poll` y `nav_request` (sin imports asíncronos ni red/archivos/media), puedes añadir `, on_demand` para exportar `wasos_on_demand()`.
 - **Exports obligatorios en el `.wasm` resultante:**
-  - `memory` (memoria lineal)
+  - `memory` (memoria lineal perezosa)
   - `wasos_init(width: i32, height: i32) -> ()` — **provisional:** no hagas llamadas de red, archivos, recursos ni portapapeles aquí.
   - `wasos_frame(dt_ms: i32) -> ()` — bucle por frame.
 - **Formato de píxeles:** RGBA little-endian (`u32::from_le_bytes([r, g, b, a])`, helper `wasos_sdk::rgba`).
 
-## 2. Cuotas vigentes del runtime
+## 2. Cuotas vigentes, tiempo real y diagnóstico (`RT01` / `RT02` / `AOT01` / `GP06`)
 
-El navegador de escritorio (`wasos-desktop`) arranca por defecto con `AbiLimits::default()`. Existe un perfil ampliado `AbiLimits::heavy_app_profile()` en el motor, pero **solo es asignable por el host** (todavía no hay flag ni diálogo por defecto en el escritorio).
+El runtime usa interrupción por tiempo real (`epoch_interruption` con SIMD 128-bit activo y **0 wakeups en reposo**) en lugar de cortar por fuel bajo, asignación física perezosa de páginas y caché AOT verificada (`AOT01`). Cuando una pestaña supera su cuota, el host muestra un diagnóstico claro (`AbiError::diagnostic_es`) y permite activar el perfil pesado mediante **consentimiento explícito del usuario** desde la barra confiable.
 
-| Límite | `AbiLimits::default()` *(activo por defecto)* | `AbiLimits::heavy_app_profile()` *(solo host)* |
+| Límite | `AbiLimits::default()` *(por defecto)* | `AbiLimits::heavy_app_profile()` *(consentido por usuario)* |
 | --- | --- | --- |
-| Tamaño `.wasm` | **1 MiB** (`1_048_576` B) | **16 MiB** (`16_777_216` B) |
-| Memoria lineal | **8 MiB** (`8_388_608` B) | **256 MiB** (`268_435_456` B) |
-| Fuel en `wasos_init` | **2 000 000** | **100 000 000** |
-| Fuel por frame | **20 000 000** | **200 000 000** |
+| Tamaño `.wasm` | **8 MiB** (`8_388_608` B) | **32 MiB** (`33_554_432` B) |
+| Memoria lineal (perezosa) | **64 MiB** (`67_108_864` B) | **256 MiB** *(ampliable por host hasta **1 GiB**)* |
+| Tiempo `wasos_init` | **1 000 ms** *(SIMD 128-bit)* | **5 000 ms** *(SIMD 128-bit)* |
+| Tiempo `wasos_frame` | **250 ms** *(SIMD 128-bit)* | **1 000 ms** *(SIMD 128-bit)* |
 | Superficie máx. | `1920 × 1080` | `1920 × 1080` |
+| VRAM por sesión / global | **32 MiB** / **128 MiB** *(buffer `16 MiB`)* | **256 MiB** / **512 MiB** *(buffer `64 MiB`)* |
+| Buffers / shaders / pipelines | `64` / `16` / `16` | `256` / `64` / `64` |
+| Pestañas simultáneas | **32** *(presupuesto global `512 MiB` RAM / `256 MiB` VRAM)* | Mismo presupuesto global; suspensión automática `[Z]` de inactivas más antiguas (respeta activa y `[FONDO]`) |
 
-Consejo: en apps `#![no_std]` con buffers fijos en el estado (`struct App`), vigila que la suma de arrays estáticos + pila quepa holgadamente en **8 MiB** mientras el perfil por defecto siga activo.
+### Heap opcional (`no_std + alloc`) sin WASI
+
+Si portas crates de Rust/C que necesitan `Vec`, `String` o `Box` sin WASI ni `std`:
+
+- Usa `wasos_sdk::use_default_allocator!();` en la raíz de tu app (ver **`sdk/template-alloc/`**).
+- Respaldado por `wasos_sdk::heap::WasmLinearAllocator` (`FreeListHeap` con coalescencia de bloques vecinos y crecimiento en páginas de 64 KiB vía `memory.grow`).
+- Si una asignación desbocada supera `AbiLimits::max_memory_bytes`, `memory.grow` falla, `GlobalAlloc::alloc` devuelve nulo y el trap `unreachable()` contiene el OOM dentro de la pestaña sin afectar al host ni a otras pestañas.
+
+### Helpers rápidos de `Canvas` y GPU 3D
+
+- **`Canvas`:** además de `clear`, `set_pixel` y `fill_rect`, dispone de `copy_within` (copia interna con soporte de solapamiento vertical y horizontal sin heap), `scroll_y`, `blit_row`, `get_pixel`, `pixels` y `pixels_mut`.
+- **`gpu`:** helpers `CommandBuffer`, `VertexLayout`, `TextureFormat` y flags `PIPELINE_DEPTH_TEST`, `PIPELINE_CULL_BACK`, `PIPELINE_ALPHA_BLEND` y `PIPELINE_LINE_LIST` (con depth buffer y `CompareFunction::LessEqual` para aristas CAD coplanares sin *z-fighting*, manteniendo oclusión trasera).
 
 ## 3. Mapa completo de los 62 imports de `wasos_v0`
 
@@ -34,9 +48,9 @@ Todos están envueltos de forma segura en `wasos-sdk` (`wasos-sdk/src/raw.rs` + 
 
 | Módulo `wasos_sdk` | Imports `wasos_v0` | Total | Notas |
 | --- | --- | --- | --- |
-| Raíz | `surface_present`, `time_now_ms`, `log`, `nav_request` | 4 | Helpers: `App`, `export_app!`, `Canvas`, `rgba` |
+| Raíz | `surface_present`, `time_now_ms`, `log`, `nav_request` | 4 | Helpers: `App`, `export_app!`, `use_default_allocator!`, `Canvas` (`copy_within`, `scroll_y`, `blit_row`), `rgba`, `heap` |
 | `input` | `input_poll`, `gamepad_state` | 2 | `input::poll() -> Option<Event>`, `input::gamepad_state(pad)` |
-| `gpu` | `gpu_create_buffer`, `gpu_write_buffer`, `gpu_create_texture`, `gpu_write_texture`, `gpu_create_texture_pipeline`, `gpu_create_shader`, `gpu_create_pipeline`, `gpu_submit`, `gpu_destroy` | 9 | Vulkan/wgpu + WGSL; `BufferUsage::{Vertex, Uniform, Index}` |
+| `gpu` | `gpu_create_buffer`, `gpu_write_buffer`, `gpu_create_texture`, `gpu_write_texture`, `gpu_create_texture_pipeline`, `gpu_create_shader`, `gpu_create_pipeline`, `gpu_submit`, `gpu_destroy` | 9 | Vulkan/wgpu + WGSL; `CommandBuffer`, `VertexLayout`, `TextureFormat`, `PIPELINE_*` (depth buffer y wireframe `LessEqual`) |
 | `resources` | `resource_info`, `resource_read_start`, `resource_read_poll`, `resource_read_cancel` | 4 | Recursos grandes verificados con manifiesto `.wasman` |
 | `audio` | `audio_open`, `audio_write_pcm`, `audio_clock_ms`, `audio_close` | 4 | Salida PCM aislada por sesión |
 | `net` | `fetch_start`, `fetch_poll`, `fetch_cancel`, `ws_open`, `ws_send`, `ws_recv`, `ws_close` | 7 | HTTP/HTTPS y WebSocket autorizados por el host |
@@ -109,14 +123,15 @@ cargo test --manifest-path sdk/Cargo.toml -p wasos-sdk --locked
 cargo build --manifest-path sdk/Cargo.toml --target wasm32-unknown-unknown --release
 ```
 
-Artefacto generado:
+Artefactos generados:
 ```text
 sdk/target/wasm32-unknown-unknown/release/wasos_template.wasm
+sdk/target/wasm32-unknown-unknown/release/wasos_template_alloc.wasm
 ```
 
 Probar en WasOS desde la raíz del repo:
 ```sh
-cp sdk/target/wasm32-unknown-unknown/release/wasos_template.wasm www/app.wasm
+cp sdk/target/wasm32-unknown-unknown/release/wasos_template_alloc.wasm www/app.wasm
 ./dev run http://localhost:8080/app.wasm
 ```
 
@@ -125,4 +140,4 @@ cp sdk/target/wasm32-unknown-unknown/release/wasos_template.wasm www/app.wasm
 - [ ] No contiene `extern "C"`, `unsafe`, WASI ni imports fuera de `wasos_v0`.
 - [ ] No realiza red, archivos, recursos ni portapapeles dentro de `App::init`.
 - [ ] Compila limpio con `cargo build --manifest-path sdk/Cargo.toml --target wasm32-unknown-unknown --release`.
-- [ ] Tamaño `.wasm <= 1 MiB` y memoria lineal `<= 8 MiB` (para funcionar con `AbiLimits::default()`).
+- [ ] Tamaño `.wasm <= 8 MiB` y memoria lineal `<= 64 MiB` (para funcionar con `AbiLimits::default()`; o documentar si requiere perfil pesado consentido).

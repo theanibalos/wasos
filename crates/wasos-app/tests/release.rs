@@ -260,6 +260,79 @@ fn release_missing_control_rejected() {
         None
     );
 
+    // (g) Base de avisos placeholder sin cobertura acreditada (IS-01: sha256=0*64, advisories=[]).
+    let placeholder_adv = tmp.join("placeholder_advisories.json");
+    std::fs::write(
+        &placeholder_adv,
+        r#"{
+            "schema_version": 2,
+            "source": "placeholder",
+            "updated_at": "2026-12-25",
+            "feeds": {
+                "rust": {
+                    "source": "rustsec-advisory-db",
+                    "updated_at": "2026-12-25",
+                    "record_count": 750,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                },
+                "native": {
+                    "source": "debian-13-security-tracker",
+                    "updated_at": "2026-12-25",
+                    "record_count": 120,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                }
+            },
+            "advisories": []
+        }"#,
+    )
+    .unwrap();
+    let (st, out) = run_release_gate(
+        &root,
+        &root.join("scripts/release-profile.json"),
+        Some(&placeholder_adv),
+        Some("2026-12-26"),
+    );
+    assert!(
+        !st.success(),
+        "debe bloquear base placeholder sin cobertura: {out}"
+    );
+    assert!(out.contains("DEP_AUDIT_BLOCKED"), "{out}");
+
+    // (h) Base con cobertura acreditada pero aviso aplicable inyectado sobre libc -> bloquea REL01.
+    let mut accredited: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("scripts/deps-advisories.json"))
+            .expect("leer deps-advisories.json"),
+    )
+    .expect("json válido");
+    accredited["advisories"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "RUSTSEC-2026-9998",
+            "ecosystem": "rust",
+            "crate": "libc",
+            "versions": ["*"],
+            "severity": "high",
+            "summary": "aviso sintético para prueba REL01"
+        }));
+    let flagged_adv = tmp.join("flagged_accredited.json");
+    std::fs::write(
+        &flagged_adv,
+        serde_json::to_vec_pretty(&accredited).unwrap(),
+    )
+    .unwrap();
+    let (st, out) = run_release_gate(
+        &root,
+        &root.join("scripts/release-profile.json"),
+        Some(&flagged_adv),
+        Some("2026-12-26"),
+    );
+    assert!(
+        !st.success(),
+        "debe bloquear aviso aplicable con cobertura acreditada: {out}"
+    );
+    assert!(out.contains("DEP_AUDIT_BLOCKED"), "{out}");
+
     let _ = std::fs::remove_dir_all(&tmp);
 }
 

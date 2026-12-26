@@ -71,7 +71,7 @@ pub(super) fn load_local_into_tab(
         return;
     };
     let max_wasm_bytes = host
-        .abi_limits()
+        .session_abi_limits(tab.session)
         .map_or(MAX_DESKTOP_WASM_BYTES, |l| l.max_module_bytes as u64);
     if meta.len() > max_wasm_bytes {
         let label = if max_wasm_bytes.is_multiple_of(1024 * 1024) {
@@ -79,7 +79,9 @@ pub(super) fn load_local_into_tab(
         } else {
             format!("{max_wasm_bytes} B")
         };
-        tab.alert = Some(format!("BLOQUEADO: el modulo supera {label}"));
+        tab.alert = Some(format!(
+            "BLOQUEADO: el modulo supera {label} (pulsa Enter si se solicita perfil pesado)"
+        ));
         return;
     }
     let Ok(local_bytes) = std::fs::read(file_path) else {
@@ -105,6 +107,7 @@ pub(super) fn load_local_into_tab(
             tab.origin = loaded.origin;
             tab.label = "Local".to_owned();
             tab.url = raw_path.to_owned();
+            tab.suspended = false;
             tab.badge = if host.storage_is_persistent() {
                 format!("LOCAL·EFIMERO {}", short_hash(&loaded.hash))
             } else {
@@ -118,7 +121,12 @@ pub(super) fn load_local_into_tab(
             tab.gpu_scene_dirty = false;
         }
         Err(err) => {
-            tab.alert = Some(format!("BLOQUEADO: {err:?}"));
+            let limits = host.session_abi_limits(tab.session).unwrap_or_default();
+            let msg = match err {
+                wasos_protocol::LoadError::Abi(abi_err) => abi_err.diagnostic_es(&limits),
+                other => format!("{other:?}"),
+            };
+            tab.alert = Some(format!("BLOQUEADO: {msg}"));
         }
     }
 }
@@ -194,6 +202,7 @@ pub(super) fn load_url_into_tab(
                 tab.label = parsed.host().to_owned();
             }
             tab.url = raw_url.to_owned();
+            tab.suspended = false;
             tab.badge = format!("{kind}·{tag} {}", short_hash(&loaded.hash));
             tab.alert = None;
             tab.pending_resize = Some(content_size);
@@ -369,5 +378,7 @@ pub(super) fn open_desktop_tab(
         gpu_halted: false,
         has_gpu_scene: false,
         gpu_scene_dirty: false,
+        heavy_profile: false,
+        suspended: false,
     })
 }

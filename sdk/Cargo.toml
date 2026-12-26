@@ -1,5 +1,5 @@
 [workspace]
-members = ["wasos-sdk", "template"]
+members = ["wasos-sdk", "template", "template-alloc"]
 resolver = "2"
 
 [profile.release]

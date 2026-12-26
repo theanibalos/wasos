@@ -3,7 +3,7 @@ use crate::input::{GamepadEvent, ImeEvent, InputEvent, KeyAction, PointerAction}
 use crate::kernel::SessionId;
 use crate::nav::{AppRoute, NavMode};
 use crate::net::NetUrl;
-use crate::shell::{VerifiedOrigin, is_disallowed_format_or_control};
+use crate::shell::{TabId, VerifiedOrigin, is_disallowed_format_or_control};
 
 pub const ABI_MODULE: &str = "wasos_v0";
 /// Export opcional () -> () que solo se inspecciona, nunca se ejecuta.
@@ -14,11 +14,28 @@ pub const ABI_MAX_LOG_BYTES: usize = 256;
 pub const ABI_MAX_NAV_BYTES: usize = 512;
 const ABI_MAX_SURFACE_BYTES: usize = 64 * 1024 * 1024;
 pub const ABI_MIN_MEMORY_BYTES: usize = 65536;
-pub const ABI_MAX_MEMORY_BYTES: usize = 256 * 1024 * 1024;
-pub const ABI_DEFAULT_MODULE_BYTES: usize = 1024 * 1024;
-pub const ABI_MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
+pub const ABI_DEFAULT_MAX_INSTANCES: usize = 32;
+pub const ABI_DEFAULT_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+pub const ABI_HEAVY_MEMORY_BYTES: usize = 256 * 1024 * 1024;
+pub const ABI_MAX_MEMORY_BYTES: usize = 1024 * 1024 * 1024;
+pub const ABI_DEFAULT_MODULE_BYTES: usize = 8 * 1024 * 1024;
+pub const ABI_MAX_MODULE_BYTES: usize = 32 * 1024 * 1024;
+pub const ABI_DEFAULT_GLOBAL_RAM_BUDGET_BYTES: usize = 512 * 1024 * 1024;
+pub const ABI_DEFAULT_GLOBAL_VRAM_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+pub const ABI_MAX_AOT_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
+pub const ABI_DEFAULT_AOT_CACHE_MAX_ENTRIES: usize = 64;
+pub const ABI_DEFAULT_AOT_CACHE_MAX_ENTRY_BYTES: usize = ABI_MAX_AOT_ARTIFACT_BYTES;
+pub const ABI_DEFAULT_AOT_CACHE_MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 pub const ABI_MAX_FUEL_PER_INIT: u64 = 1_000_000_000;
 pub const ABI_MAX_FUEL_PER_FRAME: u64 = 1_000_000_000;
+pub const ABI_DEFAULT_INIT_MS: u32 = 1_000;
+pub const ABI_DEFAULT_FRAME_MS: u32 = 250;
+pub const ABI_MAX_INIT_MS: u32 = 10_000;
+pub const ABI_MAX_FRAME_MS: u32 = 5_000;
+pub const ABI_DEFAULT_GUEST_THREADS: u32 = 0;
+pub const ABI_HEAVY_GUEST_THREADS: u32 = 4;
+pub const ABI_MAX_GUEST_THREADS: u32 = 8;
+pub const ABI_THREAD_ENTRY_EXPORT: &str = "wasos_thread_entry";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AbiInstanceId(pub u64);
@@ -184,6 +201,7 @@ pub enum AbiError {
     MissingExport,
     MemoryOutOfBounds,
     OutOfFuel,
+    Timeout,
     InvalidSurfaceDimensions,
     InvalidLog,
     InvalidNavTarget,
@@ -193,6 +211,43 @@ pub enum AbiError {
     WrongOwner,
     ExecutionFailed,
     Unavailable,
+}
+
+impl AbiError {
+    /// Diagnóstico legible en español del límite o fallo ABI alcanzado.
+    pub fn diagnostic_es(&self, limits: &AbiLimits) -> String {
+        let mem_mib = limits.max_memory_bytes / (1024 * 1024);
+        let mod_mib = limits.max_module_bytes / (1024 * 1024);
+        match self {
+            AbiError::InvalidModule => {
+                format!("modulo invalido o supera cuota .wasm ({mod_mib} MiB)")
+            }
+            AbiError::MemoryOutOfBounds => {
+                format!("acceso fuera de memoria lineal (cuota {mem_mib} MiB)")
+            }
+            AbiError::OutOfFuel => {
+                format!("limite de fuel excedido (frame {} ms)", limits.max_frame_ms)
+            }
+            AbiError::Timeout => format!(
+                "tiempo excedido (init {} ms / frame {} ms)",
+                limits.max_init_ms, limits.max_frame_ms
+            ),
+            AbiError::InstanceLimitExceeded => {
+                format!(
+                    "cuota global de pestanas/memoria alcanzada (max {} instancias)",
+                    limits.max_instances
+                )
+            }
+            AbiError::ExecutionFailed => {
+                format!("fallo de ejecucion o cuota RAM ({mem_mib} MiB)")
+            }
+            AbiError::InvalidSurfaceDimensions => format!(
+                "superficie invalida (max {}x{})",
+                limits.max_surface_width, limits.max_surface_height
+            ),
+            other => format!("{other:?}"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -245,10 +300,13 @@ pub struct AbiLimits {
     pub max_module_bytes: usize,
     pub max_fuel_per_init: u64,
     pub max_fuel_per_frame: u64,
+    pub max_init_ms: u32,
+    pub max_frame_ms: u32,
     pub max_surface_width: u32,
     pub max_surface_height: u32,
     pub max_log_bytes: usize,
     pub max_logs_per_frame: usize,
+    pub max_guest_threads: u32,
 }
 
 impl AbiLimits {
@@ -269,10 +327,13 @@ impl AbiLimits {
             max_module_bytes: ABI_DEFAULT_MODULE_BYTES,
             max_fuel_per_init,
             max_fuel_per_frame,
+            max_init_ms: ABI_DEFAULT_INIT_MS,
+            max_frame_ms: ABI_DEFAULT_FRAME_MS,
             max_surface_width,
             max_surface_height,
             max_log_bytes,
             max_logs_per_frame,
+            max_guest_threads: ABI_DEFAULT_GUEST_THREADS,
         }
         .validate()
     }
@@ -285,6 +346,36 @@ impl AbiLimits {
         self.validate()
     }
 
+    pub const fn with_max_memory_bytes(
+        mut self,
+        max_memory_bytes: usize,
+    ) -> Result<Self, AbiError> {
+        self.max_memory_bytes = max_memory_bytes;
+        self.validate()
+    }
+
+    pub const fn with_timeouts(
+        mut self,
+        max_init_ms: u32,
+        max_frame_ms: u32,
+    ) -> Result<Self, AbiError> {
+        self.max_init_ms = max_init_ms;
+        self.max_frame_ms = max_frame_ms;
+        self.validate()
+    }
+
+    pub const fn with_max_guest_threads(
+        mut self,
+        max_guest_threads: u32,
+    ) -> Result<Self, AbiError> {
+        self.max_guest_threads = max_guest_threads;
+        self.validate()
+    }
+
+    pub const fn wasm_threads_enabled(&self) -> bool {
+        self.max_guest_threads > 0
+    }
+
     pub const fn validate(&self) -> Result<Self, AbiError> {
         if self.max_instances == 0
             || self.max_memory_bytes < ABI_MIN_MEMORY_BYTES
@@ -295,11 +386,16 @@ impl AbiLimits {
             || self.max_fuel_per_init > ABI_MAX_FUEL_PER_INIT
             || self.max_fuel_per_frame == 0
             || self.max_fuel_per_frame > ABI_MAX_FUEL_PER_FRAME
+            || self.max_init_ms == 0
+            || self.max_init_ms > ABI_MAX_INIT_MS
+            || self.max_frame_ms == 0
+            || self.max_frame_ms > ABI_MAX_FRAME_MS
             || self.max_surface_width == 0
             || self.max_surface_height == 0
             || self.max_log_bytes == 0
             || self.max_log_bytes > ABI_MAX_LOG_BYTES
             || self.max_logs_per_frame == 0
+            || self.max_guest_threads > ABI_MAX_GUEST_THREADS
         {
             return Err(AbiError::InvalidLimits);
         }
@@ -320,15 +416,18 @@ impl AbiLimits {
     /// Perfil ampliado para apps pesadas (CAD 3D, emuladores), solo asignable por el host.
     pub const fn heavy_app_profile() -> Self {
         Self {
-            max_instances: 8,
-            max_memory_bytes: ABI_MAX_MEMORY_BYTES,
+            max_instances: ABI_DEFAULT_MAX_INSTANCES,
+            max_memory_bytes: ABI_HEAVY_MEMORY_BYTES,
             max_module_bytes: ABI_MAX_MODULE_BYTES,
             max_fuel_per_init: 100_000_000,
             max_fuel_per_frame: 200_000_000,
+            max_init_ms: 5_000,
+            max_frame_ms: 1_000,
             max_surface_width: 1920,
             max_surface_height: 1080,
             max_log_bytes: 256,
             max_logs_per_frame: 16,
+            max_guest_threads: ABI_HEAVY_GUEST_THREADS,
         }
     }
 
@@ -356,15 +455,155 @@ impl AbiLimits {
 impl Default for AbiLimits {
     fn default() -> Self {
         Self {
-            max_instances: 8,
-            max_memory_bytes: 8 * 1024 * 1024,
+            max_instances: ABI_DEFAULT_MAX_INSTANCES,
+            max_memory_bytes: ABI_DEFAULT_MEMORY_BYTES,
             max_module_bytes: ABI_DEFAULT_MODULE_BYTES,
             max_fuel_per_init: 2_000_000,
             max_fuel_per_frame: 20_000_000,
+            max_init_ms: ABI_DEFAULT_INIT_MS,
+            max_frame_ms: ABI_DEFAULT_FRAME_MS,
             max_surface_width: 1920,
             max_surface_height: 1080,
             max_log_bytes: 256,
             max_logs_per_frame: 16,
+            max_guest_threads: ABI_DEFAULT_GUEST_THREADS,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TabMemoryEntry {
+    tab: TabId,
+    ram_bytes: usize,
+    vram_bytes: usize,
+    last_active_seq: u64,
+}
+
+/// Presupuesto global multi-pestaña de RAM/VRAM para decidir suspensiones LRU
+/// sin tocar nunca la pestaña activa ni las fijadas en `[FONDO]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MultiTabMemoryBudget {
+    max_ram_bytes: usize,
+    max_vram_bytes: usize,
+    next_seq: u64,
+    entries: Vec<TabMemoryEntry>,
+}
+
+impl Default for MultiTabMemoryBudget {
+    fn default() -> Self {
+        Self {
+            max_ram_bytes: ABI_DEFAULT_GLOBAL_RAM_BUDGET_BYTES,
+            max_vram_bytes: ABI_DEFAULT_GLOBAL_VRAM_BUDGET_BYTES,
+            next_seq: 1,
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl MultiTabMemoryBudget {
+    pub const fn new(max_ram_bytes: usize, max_vram_bytes: usize) -> Result<Self, AbiError> {
+        if max_ram_bytes == 0 || max_vram_bytes == 0 {
+            return Err(AbiError::InvalidLimits);
+        }
+        Ok(Self {
+            max_ram_bytes,
+            max_vram_bytes,
+            next_seq: 1,
+            entries: Vec::new(),
+        })
+    }
+
+    pub const fn max_ram_bytes(&self) -> usize {
+        self.max_ram_bytes
+    }
+
+    pub const fn max_vram_bytes(&self) -> usize {
+        self.max_vram_bytes
+    }
+
+    pub fn total_ram_bytes(&self) -> usize {
+        self.entries
+            .iter()
+            .fold(0usize, |acc, e| acc.saturating_add(e.ram_bytes))
+    }
+
+    pub fn total_vram_bytes(&self) -> usize {
+        self.entries
+            .iter()
+            .fold(0usize, |acc, e| acc.saturating_add(e.vram_bytes))
+    }
+
+    pub fn touch(&mut self, tab: TabId) {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.tab == tab) {
+            entry.last_active_seq = seq;
+        }
+    }
+
+    pub fn record(&mut self, tab: TabId, ram_bytes: usize, vram_bytes: usize) {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.tab == tab) {
+            entry.ram_bytes = ram_bytes;
+            entry.vram_bytes = vram_bytes;
+            entry.last_active_seq = seq;
+        } else {
+            self.entries.push(TabMemoryEntry {
+                tab,
+                ram_bytes,
+                vram_bytes,
+                last_active_seq: seq,
+            });
+        }
+    }
+
+    pub fn remove(&mut self, tab: TabId) {
+        self.entries.retain(|e| e.tab != tab);
+    }
+
+    /// Calcula las pestañas inactivas más antiguas (no activas ni `[FONDO]`) a suspender
+    /// para acomodar `(incoming_ram, incoming_vram)` dentro del presupuesto global.
+    pub fn plan_evictions(
+        &self,
+        active_tab: Option<TabId>,
+        is_pinned: impl Fn(TabId) -> bool,
+        incoming_ram: usize,
+        incoming_vram: usize,
+    ) -> Result<Vec<TabId>, AbiError> {
+        let mut ram = self.total_ram_bytes();
+        let mut vram = self.total_vram_bytes();
+        if ram.saturating_add(incoming_ram) <= self.max_ram_bytes
+            && vram.saturating_add(incoming_vram) <= self.max_vram_bytes
+        {
+            return Ok(Vec::new());
+        }
+        let mut candidates: Vec<TabMemoryEntry> = self
+            .entries
+            .iter()
+            .copied()
+            .filter(|e| Some(e.tab) != active_tab && !is_pinned(e.tab))
+            .collect();
+        candidates.sort_by_key(|e| (e.last_active_seq, e.tab.0));
+
+        let mut victims = Vec::new();
+        for cand in candidates {
+            if ram.saturating_add(incoming_ram) <= self.max_ram_bytes
+                && vram.saturating_add(incoming_vram) <= self.max_vram_bytes
+            {
+                break;
+            }
+            ram = ram.saturating_sub(cand.ram_bytes);
+            vram = vram.saturating_sub(cand.vram_bytes);
+            victims.push(cand.tab);
+        }
+
+        if ram.saturating_add(incoming_ram) <= self.max_ram_bytes
+            && vram.saturating_add(incoming_vram) <= self.max_vram_bytes
+        {
+            Ok(victims)
+        } else {
+            Err(AbiError::InstanceLimitExceeded)
         }
     }
 }
@@ -412,6 +651,55 @@ impl AbiResourceInfo {
             size,
         })
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AotCacheLimits {
+    pub max_entries: usize,
+    pub max_entry_bytes: usize,
+    pub max_total_bytes: usize,
+}
+
+impl AotCacheLimits {
+    pub const fn new(
+        max_entries: usize,
+        max_entry_bytes: usize,
+        max_total_bytes: usize,
+    ) -> Result<Self, crate::CacheError> {
+        if max_entries == 0
+            || max_entry_bytes == 0
+            || max_total_bytes == 0
+            || max_entry_bytes > max_total_bytes
+            || max_entry_bytes > ABI_MAX_AOT_ARTIFACT_BYTES
+        {
+            return Err(crate::CacheError::InvalidLimits);
+        }
+        Ok(Self {
+            max_entries,
+            max_entry_bytes,
+            max_total_bytes,
+        })
+    }
+}
+
+impl Default for AotCacheLimits {
+    fn default() -> Self {
+        Self {
+            max_entries: ABI_DEFAULT_AOT_CACHE_MAX_ENTRIES,
+            max_entry_bytes: ABI_DEFAULT_AOT_CACHE_MAX_ENTRY_BYTES,
+            max_total_bytes: ABI_DEFAULT_AOT_CACHE_MAX_TOTAL_BYTES,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AotCacheStats {
+    pub entries: usize,
+    pub total_bytes: u64,
+    pub hits: u64,
+    pub misses: u64,
+    pub evictions: u64,
+    pub rejections: u64,
 }
 
 pub trait ResourceBridge {

@@ -257,6 +257,26 @@ impl crate::GpuBackend for ProcessGpuAdapter {
         self.inner.close_session(session);
     }
 
+    fn session_vram_bytes(&self, session: wasos_protocol::SessionId) -> usize {
+        self.inner.session_vram_bytes(session)
+    }
+
+    fn session_limits(&self, session: wasos_protocol::SessionId) -> wasos_protocol::GpuLimits {
+        self.inner.session_limits(session)
+    }
+
+    fn set_session_limits(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        limits: wasos_protocol::GpuLimits,
+    ) -> Result<(), wasos_protocol::GpuError> {
+        self.inner.set_session_limits(session, limits)
+    }
+
+    fn clear_session_limits(&mut self, session: wasos_protocol::SessionId) {
+        self.inner.clear_session_limits(session);
+    }
+
     fn clear_all(&mut self) {
         self.inner.clear_all();
     }
@@ -441,6 +461,26 @@ impl crate::GpuBackend for GpuAdapter {
 
     fn close_session(&mut self, session: wasos_protocol::SessionId) {
         self.inner.close_session(session);
+    }
+
+    fn session_vram_bytes(&self, session: wasos_protocol::SessionId) -> usize {
+        self.inner.session_vram_bytes(session)
+    }
+
+    fn session_limits(&self, session: wasos_protocol::SessionId) -> wasos_protocol::GpuLimits {
+        self.inner.session_limits(session)
+    }
+
+    fn set_session_limits(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        limits: wasos_protocol::GpuLimits,
+    ) -> Result<(), wasos_protocol::GpuError> {
+        self.inner.set_session_limits(session, limits)
+    }
+
+    fn clear_session_limits(&mut self, session: wasos_protocol::SessionId) {
+        self.inner.clear_session_limits(session);
     }
 
     fn complete_session_inflight(&mut self, session: wasos_protocol::SessionId) {

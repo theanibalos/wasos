@@ -1,0 +1,182 @@
+{
+  "audit-deps": {
+    "command": [
+      "python3",
+      "scripts/audit-deps.py",
+      "--as-of",
+      "2026-12-26"
+    ],
+    "exit_code": 0,
+    "result": {
+      "schema_version": 1,
+      "generated_at": "2026-12-26T17:46:53Z",
+      "as_of": "2026-12-26",
+      "status": "OK",
+      "reasons": [],
+      "policy": {
+        "owner": "seguridad-wasos",
+        "cadence": {
+          "on_dependency_change": true,
+          "weekly": "0 6 * * 1"
+        },
+        "max_db_age_days": 14,
+        "max_exception_days": 30
+      },
+      "cargo_lock": {
+        "sha256": "2afb0901559ef7998205c01752ebbc57a3764c2fceaa6d0112ada124b55728f5",
+        "workspace_packages": 21,
+        "external_packages": 252,
+        "critical_crates": {
+          "aws-lc-rs": [
+            "1.20.0"
+          ],
+          "cpal": [
+            "0.18.2"
+          ],
+          "cranelift-codegen": [
+            "0.138.2"
+          ],
+          "libc": [
+            "0.2.191"
+          ],
+          "rustls": [
+            "0.23.49"
+          ],
+          "wasmtime": [
+            "51.0.2"
+          ],
+          "wgpu": [
+            "31.0.1"
+          ]
+        }
+      },
+      "native_dependencies": [
+        {
+          "name": "SDL3",
+          "pkg_config": "sdl3",
+          "component": "wasos-display",
+          "link_mode": "dynamic-ffi",
+          "license_note": "zlib (verificar versión instalada en host)",
+          "purpose": "Ventana nativa, eventos, portapapeles, IME, mando y diálogos",
+          "detected_version": "3.4.22"
+        },
+        {
+          "name": "ALSA",
+          "pkg_config": "alsa",
+          "component": "wasos-audio (vía cpal)",
+          "link_mode": "dynamic",
+          "license_note": "LGPL-2.1+ (sistema Linux)",
+          "purpose": "Salida de audio PCM en Linux",
+          "detected_version": "1.2.16.1"
+        },
+        {
+          "name": "Vulkan",
+          "pkg_config": "vulkan",
+          "component": "wasos-gpu (vía wgpu)",
+          "link_mode": "dynamic-loader",
+          "license_note": "Apache-2.0 (loader) / driver del sistema",
+          "purpose": "Presentación GPU opcional de laboratorio (hasta M33)",
+          "detected_version": "1.4.363"
+        },
+        {
+          "name": "libavformat",
+          "pkg_config": "libavformat",
+          "component": "wasos-media-helper",
+          "link_mode": "dynamic-helper-only",
+          "license_note": "Revisar build FFmpeg (GPL no redistribuible en laboratorio actual)",
+          "purpose": "Demuxing MP4/WebM/MP3 en proceso auxiliar aislado",
+          "detected_version": "63.16.100"
+        },
+        {
+          "name": "libavcodec",
+          "pkg_config": "libavcodec",
+          "component": "wasos-media-helper",
+          "link_mode": "dynamic-helper-only",
+          "license_note": "Revisar build FFmpeg (GPL no redistribuible en laboratorio actual)",
+          "purpose": "Decodificación H.264/HEVC/AV1/VP9/AAC/Opus/MP3 en auxiliar aislado",
+          "detected_version": "63.24.100"
+        },
+        {
+          "name": "libavutil",
+          "pkg_config": "libavutil",
+          "component": "wasos-media-helper",
+          "link_mode": "dynamic-helper-only",
+          "license_note": "Revisar build FFmpeg (GPL no redistribuible en laboratorio actual)",
+          "purpose": "Utilidades y buffers de frames en auxiliar aislado",
+          "detected_version": "61.19.100"
+        },
+        {
+          "name": "libswresample",
+          "pkg_config": "libswresample",
+          "component": "wasos-media-helper",
+          "link_mode": "dynamic-helper-only",
+          "license_note": "Revisar build FFmpeg (GPL no redistribuible en laboratorio actual)",
+          "purpose": "Remuestreo PCM f32le en auxiliar aislado",
+          "detected_version": "7.6.100"
+        },
+        {
+          "name": "libc",
+          "pkg_config": null,
+          "component": "wasos-worker, wasos-media, wasos-fs",
+          "link_mode": "system",
+          "license_note": "Sistema Linux (glibc/musl)",
+          "purpose": "Syscalls de sandbox, seccomp, poll, memfd y rlimit",
+          "detected_version": "system"
+        }
+      ],
+      "advisory_db": {
+        "source": "wasos-synced-advisory-db",
+        "updated_at": "2026-12-25",
+        "age_days": 1,
+        "advisory_count": 0,
+        "feeds": {
+          "rust": {
+            "source": "rustsec-advisory-db",
+            "updated_at": "2026-12-25",
+            "record_count": 750,
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "native": {
+            "source": "debian-13-security-tracker",
+            "updated_at": "2026-12-25",
+            "record_count": 120,
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      },
+      "findings": [],
+      "exceptions": [],
+      "expired_exceptions": []
+    }
+  },
+  "check-release-gate": {
+    "command": [
+      "python3",
+      "scripts/check-release-gate.py",
+      "--as-of",
+      "2026-12-26"
+    ],
+    "exit_code": 0,
+    "result": {
+      "schema_version": 1,
+      "checked_at": "2026-12-26T17:46:53Z",
+      "profile_id": "linux-x86_64-third-party-v1",
+      "status": "PASS",
+      "automated_gate": "PASS",
+      "dependency_audit_status": "OK",
+      "human_release_approval": "APPROVED",
+      "note": "Pasar la puerta automática no constituye aprobación humana de publicación.",
+      "blocked_reasons": []
+    }
+  },
+  "sha256": {
+    "Cargo.lock": "2afb0901559ef7998205c01752ebbc57a3764c2fceaa6d0112ada124b55728f5",
+    "scripts/deps-advisories.json": "ec9c06caaa333a112d95710043f47f13b31dd1288547cc2a17565a65891564a9",
+    "scripts/audit-deps.py": "28607e46e8d31d008768ba415385155e968c55f24737629fd877aa002d04ea99",
+    "scripts/check-release-gate.py": "917ae77b0acc79efb14cb30b3ee952db136008d38f7324d4bddbebfaaabeb35d",
+    "scripts/deps-audit-policy.json": "64ee7214633f233251a6458d9fc1bccc63b7b17200c898dff86a875df2279ebc",
+    "scripts/release-profile.json": "069520e1bb59d2305efcc4b281c0083eafecfac444e8f919394718c43f1af96e",
+    "crates/wasos-app/src/desktop/mod.rs": "4028d9b11357a66918c45cc3e9de97b4d892e10017e57f145e5c8e540d7d8fb6",
+    "crates/wasos-protocol/src/abi.rs": "4a24352af3b422af99d3dbe4bfb917d7d9912b21191135add2c8ea1ed4ae1ce2"
+  }
+}

@@ -129,6 +129,7 @@ pub struct GpuService {
     presenter: Option<WindowPresenter>,
     state: Option<GpuDeviceState>,
     session_counts: BTreeMap<u64, SessionCounts>,
+    session_limits: BTreeMap<u64, GpuLimits>,
     total_vram_bytes: usize,
     total_shader_compiles: usize,
     total_command_submissions: usize,
@@ -161,6 +162,7 @@ impl GpuService {
             state: None,
             presenter: None,
             session_counts: BTreeMap::new(),
+            session_limits: BTreeMap::new(),
             total_vram_bytes: 0,
             total_shader_compiles: 0,
             total_command_submissions: 0,
@@ -204,12 +206,48 @@ impl GpuService {
             state: None,
             presenter: None,
             session_counts: BTreeMap::new(),
+            session_limits: BTreeMap::new(),
             total_vram_bytes: 0,
             total_shader_compiles: 0,
             total_command_submissions: 0,
             total_inflight_work: 0,
             pending_frames: BTreeMap::new(),
         })
+    }
+
+    pub fn set_session_limits(
+        &mut self,
+        session: SessionId,
+        limits: GpuLimits,
+    ) -> Result<(), GpuError> {
+        let validated = limits.validate()?;
+        self.session_limits.insert(session.0, validated);
+        Ok(())
+    }
+
+    pub fn clear_session_limits(&mut self, session: SessionId) {
+        self.session_limits.remove(&session.0);
+    }
+
+    pub fn session_limits(&self, session: SessionId) -> GpuLimits {
+        self.effective_session_limits(session)
+    }
+
+    pub(crate) fn effective_session_limits(&self, session: SessionId) -> GpuLimits {
+        self.session_limits
+            .get(&session.0)
+            .copied()
+            .unwrap_or(self.limits)
+    }
+
+    pub(crate) fn effective_total_vram_limit(&self) -> usize {
+        self.limits.max_total_vram_bytes.max(
+            self.session_limits
+                .values()
+                .map(|l| l.max_total_vram_bytes)
+                .max()
+                .unwrap_or(0),
+        )
     }
 
     pub fn host_vulkan_initialized(&self) -> bool {
@@ -313,6 +351,7 @@ impl GpuService {
     pub fn clear_all(&mut self) {
         self.pending_frames.clear();
         self.session_counts.clear();
+        self.session_limits.clear();
         self.total_vram_bytes = 0;
         self.total_shader_compiles = 0;
         self.total_command_submissions = 0;

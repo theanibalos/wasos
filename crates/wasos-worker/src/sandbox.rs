@@ -405,7 +405,13 @@ mod linux {
         }
     }
 
-    pub fn apply_sandbox_with_config(cfg: SandboxConfig) -> io::Result<()> {
+    pub fn apply_sandbox_with_config_and_hook<F, T>(
+        cfg: SandboxConfig,
+        before_seccomp: F,
+    ) -> io::Result<T>
+    where
+        F: FnOnce() -> io::Result<T>,
+    {
         // 1. Recolección garantizada si muere el padre.
         // SAFETY: prctl sin punteros.
         check(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) })?;
@@ -429,8 +435,17 @@ mod linux {
         // 6. Impedir ptrace/core dump y nuevos privilegios.
         check(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) })?;
         check(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) })?;
+        // Gancho previo a seccomp (p. ej. crear hilo ticker y pool de hilos guest antes de TSYNC).
+        let value = before_seccomp()?;
+        // Impedir creación de nuevos hilos/procesos tras pre-crear el pool acotado.
+        set_limit(libc::RLIMIT_NPROC, 0)?;
         // 7. Instalar filtro seccomp-bpf estricto (TSYNC).
-        install_seccomp()
+        install_seccomp()?;
+        Ok(value)
+    }
+
+    pub fn apply_sandbox_with_config(cfg: SandboxConfig) -> io::Result<()> {
+        apply_sandbox_with_config_and_hook(cfg, || Ok(()))
     }
 
     pub fn apply_sandbox_with_cpu(cpu_limit_secs: Option<u64>) -> io::Result<()> {
@@ -696,16 +711,27 @@ mod linux {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use linux::{
-    NamespacedChild, apply_sandbox, apply_sandbox_with_config, apply_sandbox_with_cpu,
-    install_allow_all_seccomp_for_test, spawn_isolated_process,
+    NamespacedChild, apply_sandbox, apply_sandbox_with_config, apply_sandbox_with_config_and_hook,
+    apply_sandbox_with_cpu, install_allow_all_seccomp_for_test, spawn_isolated_process,
 };
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-pub fn apply_sandbox_with_config(_cfg: SandboxConfig) -> std::io::Result<()> {
+pub fn apply_sandbox_with_config_and_hook<F, T>(
+    _cfg: SandboxConfig,
+    _before_seccomp: F,
+) -> std::io::Result<T>
+where
+    F: FnOnce() -> std::io::Result<T>,
+{
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "sandbox solo disponible en Linux x86_64",
     ))
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub fn apply_sandbox_with_config(_cfg: SandboxConfig) -> std::io::Result<()> {
+    apply_sandbox_with_config_and_hook(_cfg, || Ok(()))
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]

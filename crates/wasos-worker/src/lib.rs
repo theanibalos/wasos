@@ -8,8 +8,8 @@ pub use execution::Worker;
 mod sandbox;
 pub use sandbox::{
     ABI_CPU_LIMIT_SECS, AS_LIMIT_BYTES, CPU_LIMIT_SECS, SandboxConfig, apply_sandbox,
-    apply_sandbox_with_config, apply_sandbox_with_cpu, install_allow_all_seccomp_for_test,
-    validate_status_no_capabilities,
+    apply_sandbox_with_config, apply_sandbox_with_config_and_hook, apply_sandbox_with_cpu,
+    install_allow_all_seccomp_for_test, validate_status_no_capabilities,
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use sandbox::{NamespacedChild, spawn_isolated_process};
@@ -18,13 +18,15 @@ pub use child::{ChildRunner, ProcessWorker, run_child_stdio};
 mod profile;
 pub use profile::ValidatedModule;
 mod abi;
-pub use abi::{ABI_PROVIDER_ID, AbiManager, ValidatedAbiModule};
+pub use abi::{ABI_PROVIDER_ID, AbiManager, ValidatedAbiModule, aot_engine_fingerprint};
+pub(crate) use abi::{EpochTicker, GuestThreadPool};
 mod abi_child;
 pub mod abi_ipc;
 pub mod abi_shm;
 pub use abi_child::{
     ABI_PROCESS_PROVIDER_ID, FrameTransportMode, FrameTransportStats, ProcessAbiManager,
-    run_abi_child_shm_stdio, run_abi_child_stdio,
+    parse_abi_child_args, run_abi_child_from_args, run_abi_child_shm_stdio,
+    run_abi_child_shm_stdio_with_threads, run_abi_child_stdio, run_abi_child_stdio_with_threads,
 };
 pub use abi_ipc::MAX_ABI_IPC_BYTES;
 use std::io::{self, Read};

@@ -14,9 +14,9 @@ La fuente de verdad del validador está en [crates/wasos-worker/src/abi/validate
 ### Exports requeridos
 | Export | Tipo | Descripción |
 | --- | --- | --- |
-| `memory` | `memory` | Memoria lineal del módulo (`8 MiB` por defecto; ampliable hasta `256 MiB` bajo perfil del host, `ABI04`) |
-| `wasos_init` | `(i32, i32) -> ()` | Recibe `(width, height)`. **Provisional:** sin red, archivos, recursos ni portapapeles |
-| `wasos_frame` | `(i32) -> ()` | Recibe `dt_ms`. Se ejecuta en cada frame (límite `20_000_000` fuel/frame) |
+| `memory` | `memory` | Memoria lineal perezosa del módulo (`64 MiB` por defecto; `256 MiB`–`1 GiB` con perfil pesado consentido, `RT02`) |
+| `wasos_init` | `(i32, i32) -> ()` | Recibe `(width, height)`. **Provisional:** sin red, archivos, recursos ni portapapeles (timeout `1 000 ms` por defecto) |
+| `wasos_frame` | `(i32) -> ()` | Recibe `dt_ms`. Se ejecuta en cada frame (tiempo real `epoch_interruption`: `250 ms`/frame por defecto + SIMD 128-bit, `RT01`) |
 
 Export opcional:
 - `wasos_on_demand () -> ()`: solo si la app no usa imports asíncronos y únicamente necesita redibujar tras eventos (ver [PERF01](evidence/PERF01.md)).
@@ -135,11 +135,11 @@ cp app.wasm www/
 
 1. **Alojamiento HTTPS:** sirve `app.wasm` por HTTPS con `Content-Type: application/wasm` (para pruebas locales vale `http://localhost:8080/`).
 2. **Sin WASI ni scripts de build:** sube únicamente el artefacto `.wasm` compilado; el navegador no ejecuta `build.rs`, JavaScript ni instaladores.
-3. **Respeta las cuotas vigentes:**
-   - **Perfil por defecto (`AbiLimits::default()`, el que usa `wasos-desktop`):** `.wasm` hasta `1 MiB` (`1_048_576` B), memoria lineal hasta `8 MiB` (`8_388_608` B), `2_000_000` fuel en `wasos_init` y `20_000_000` fuel/frame.
-   - **Perfil ampliado (`AbiLimits::heavy_app_profile()`, solo asignable por el host):** `.wasm` hasta `16 MiB`, memoria lineal hasta `256 MiB`, `100_000_000` fuel en `wasos_init` y `200_000_000` fuel/frame. Aún no está habilitado por defecto ni por flag en el escritorio.
+3. **Respeta las cuotas modernas vigentes (`RT01` / `RT02` / `AOT01` / `GP06`):**
+   - **Perfil por defecto (`AbiLimits::default()`):** `.wasm` hasta `8 MiB`, memoria lineal perezosa hasta `64 MiB`, `1 000 ms` en `wasos_init`, `250 ms` por frame (SIMD 128-bit activo, 0 wakeups en reposo), VRAM `32 MiB`/sesión (`128 MiB` global) y hasta `32` pestañas con presupuesto global (`512 MiB` RAM / `256 MiB` VRAM).
+   - **Perfil pesado consentido (`AbiLimits::heavy_app_profile()`):** si una pestaña alcanza su cuota, la barra confiable ofrece diagnóstico claro (`AbiError::diagnostic_es`) y activación consentida por el usuario (`.wasm` hasta `32 MiB`, memoria lineal `256 MiB`–`1 GiB`, `5 000 ms` init / `1 000 ms` frame, VRAM `256 MiB`/sesión y `512 MiB` global, buffer `64 MiB`).
 4. **Recursos grandes (opcional):** si tu app necesita datos externos mayores, publícalos mediante manifiesto `.wasman` con bloques verificados por SHA-256.
-5. **SDK oficial (`wasos-sdk`):** usa [sdk/README.md](../sdk/README.md), [sdk/AGENTS.md](../sdk/AGENTS.md) y la plantilla [sdk/template/](../sdk/template/src/lib.rs) para escribir apps en Rust `#![no_std]` sin `extern "C"` ni `unsafe`. Para UI basada en `egui`, tienes además la referencia `examples/egui_demo/egui_wasos.rs`.
+5. **Libertad de arquitectura y SDK opcional (`wasos-sdk`):** WasOS no impone ningún toolkit gráfico. Usa [sdk/README.md](../sdk/README.md), [sdk/AGENTS.md](../sdk/AGENTS.md), la plantilla sin heap [sdk/template/](../sdk/template/src/lib.rs) o la plantilla opcional **`no_std + alloc`** [sdk/template-alloc/](../sdk/template-alloc/src/lib.rs) (`use_default_allocator!()` + `Canvas::copy_within`/`scroll_y`) para portar crates existentes como `egui`, SQLite o kernels geométricos sin WASI. Para UI basada en `egui`, tienes además la referencia `examples/egui_demo/egui_wasos.rs`.
 
 ---
 
@@ -160,9 +160,10 @@ Reglas estrictas:
   (Si necesita portapapeles: clipboard_read(ptr, cap) -> i32, clipboard_write(ptr, len) -> i32.)
   (Si necesita storage: storage_get(kp, kl, op, oc) -> i32, storage_set(kp, kl, vp, vl) -> i32, storage_delete(kp, kl) -> i32.)
 - Debe exportar:
-  - `memory` (<= 8 MiB totales)
-  - `wasos_init(width: i32, height: i32)` (no usar red/archivos/portapapeles aquí)
-  - `wasos_frame(dt_ms: i32)` (mantener ligero; límite 20M fuel/frame)
+  - `memory` (<= 64 MiB por defecto; hasta 256 MiB–1 GiB con perfil pesado consentido)
+  - `wasos_init(width: i32, height: i32)` (no usar red/archivos/portapapeles aquí; timeout 1 000 ms)
+  - `wasos_frame(dt_ms: i32)` (tiempo real con `epoch_interruption`: 250 ms/frame y SIMD 128-bit activo)
+- Sin toolkit gráfico impuesto: puedes usar `Canvas` (con `copy_within`/`scroll_y`), `gpu_*` (WGSL/wgpu con depth buffer y wireframe) o tu propia librería con `no_std + alloc` (`sdk/template-alloc/`).
 - El framebuffer es RGBA little-endian (u32 = [R, G, B, A]).
 - Eventos de input_poll: 1=KeyDown, 2=KeyUp, 3=MouseMove, 4=MouseDown, 5=MouseUp, 6=Text (c=Unicode char), 7=Wheel (a=i32 delta), 8=Resize (a=w, b=h).
 - Teclas útiles en KeyDown: 1=Izq/A, 2=Der/D, 3=Arriba/W, 4=Abajo/S, 8=Backspace, 13=Enter, 32=Espacio.

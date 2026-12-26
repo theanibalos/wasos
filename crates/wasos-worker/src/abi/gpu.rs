@@ -3,22 +3,24 @@
 use super::{AbiHostState, guest_bytes, guest_memory};
 use wasmtime::{Caller, Linker};
 use wasos_protocol::{
-    ABI_MODULE, AbiError, GpuBufferUsage, GpuError, GpuHandle, GpuPipelineDesc, GpuTextureDesc,
-    GpuTextureFormat, GpuVertexLayout,
+    ABI_MODULE, AbiError, GPU_PIPELINE_FLAG_ALPHA_BLEND, GPU_PIPELINE_FLAG_CULL_BACK,
+    GPU_PIPELINE_FLAG_DEPTH_TEST, GPU_PIPELINE_FLAG_LINE_LIST, GPU_PIPELINE_FLAGS_MASK,
+    GpuBufferUsage, GpuError, GpuHandle, GpuPipelineDesc, GpuTextureDesc, GpuTextureFormat,
+    GpuVertexLayout,
 };
 
 fn gpu_pipeline_desc(shader: i32, layout: i32, flags: i32) -> Option<GpuPipelineDesc> {
     let flags = u32::try_from(flags).ok()?;
-    if (flags & !0b1111) != 0 {
+    if (flags & !GPU_PIPELINE_FLAGS_MASK) != 0 {
         return None;
     }
     Some(GpuPipelineDesc {
         shader: GpuHandle(u32::try_from(shader).ok()?),
         vertex_layout: GpuVertexLayout::from_u32(u32::try_from(layout).ok()?)?,
-        depth_test: flags & 1 != 0,
-        cull_back: flags & 2 != 0,
-        alpha_blend: flags & 4 != 0,
-        line_list: flags & 8 != 0,
+        depth_test: flags & GPU_PIPELINE_FLAG_DEPTH_TEST != 0,
+        cull_back: flags & GPU_PIPELINE_FLAG_CULL_BACK != 0,
+        alpha_blend: flags & GPU_PIPELINE_FLAG_ALPHA_BLEND != 0,
+        line_list: flags & GPU_PIPELINE_FLAG_LINE_LIST != 0,
     })
 }
 

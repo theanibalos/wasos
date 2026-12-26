@@ -1,20 +1,1087 @@
 {
   "schema_version": 2,
   "source": "wasos-synced-advisory-db",
-  "updated_at": "2026-12-25",
+  "updated_at": "2026-12-26",
   "feeds": {
     "rust": {
-      "source": "rustsec-advisory-db",
-      "updated_at": "2026-12-25",
-      "record_count": 750,
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      "source": "osv-crates.io-rustsec",
+      "source_uri": "https://api.osv.dev/v1/querybatch",
+      "updated_at": "2026-12-26",
+      "record_count": 252,
+      "sha256": "973efe56738965e682e86987fe1ef5ee260749e43b973efe53871ff219bf7062",
+      "filter_policy": "exact-crate-version-match"
     },
     "native": {
-      "source": "debian-13-security-tracker",
-      "updated_at": "2026-12-25",
-      "record_count": 120,
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      "source": "osv-debian-13-security-tracker",
+      "source_uri": "https://api.osv.dev/v1/querybatch",
+      "updated_at": "2026-12-26",
+      "record_count": 8,
+      "sha256": "127a07cc9944bc46d3e6ae5f8deb29d3a03c05ba1a5db76a26819ec7f47a7d57",
+      "filter_policy": "debian-dsa-open-for-target-version"
     }
+  },
+  "coverage": {
+    "cargo_lock_sha256": "2afb0901559ef7998205c01752ebbc57a3764c2fceaa6d0112ada124b55728f5",
+    "rust_packages_queried": [
+      {
+        "name": "addr2line",
+        "version": "0.26.1"
+      },
+      {
+        "name": "allocator-api2",
+        "version": "0.2.22"
+      },
+      {
+        "name": "alsa",
+        "version": "0.11.0"
+      },
+      {
+        "name": "alsa-sys",
+        "version": "0.4.0"
+      },
+      {
+        "name": "android_system_properties",
+        "version": "0.1.7"
+      },
+      {
+        "name": "anyhow",
+        "version": "1.0.105"
+      },
+      {
+        "name": "arbitrary",
+        "version": "1.5.0"
+      },
+      {
+        "name": "arrayvec",
+        "version": "0.7.9"
+      },
+      {
+        "name": "ash",
+        "version": "0.38.0+1.3.281"
+      },
+      {
+        "name": "async-trait",
+        "version": "0.1.92"
+      },
+      {
+        "name": "autocfg",
+        "version": "1.5.2"
+      },
+      {
+        "name": "aws-lc-rs",
+        "version": "1.20.0"
+      },
+      {
+        "name": "aws-lc-sys",
+        "version": "0.48.0"
+      },
+      {
+        "name": "bao",
+        "version": "0.13.1"
+      },
+      {
+        "name": "bit-set",
+        "version": "0.11.1"
+      },
+      {
+        "name": "bit-vec",
+        "version": "0.10.2"
+      },
+      {
+        "name": "bitflags",
+        "version": "2.13.2"
+      },
+      {
+        "name": "blake3",
+        "version": "1.8.9"
+      },
+      {
+        "name": "block-buffer",
+        "version": "0.10.4"
+      },
+      {
+        "name": "block2",
+        "version": "0.6.2"
+      },
+      {
+        "name": "bumpalo",
+        "version": "3.20.4"
+      },
+      {
+        "name": "bytemuck",
+        "version": "1.25.2"
+      },
+      {
+        "name": "bytemuck_derive",
+        "version": "1.12.1"
+      },
+      {
+        "name": "cc",
+        "version": "1.15.0"
+      },
+      {
+        "name": "cfg-if",
+        "version": "1.0.5"
+      },
+      {
+        "name": "cfg_aliases",
+        "version": "0.2.2"
+      },
+      {
+        "name": "cmake",
+        "version": "0.1.58"
+      },
+      {
+        "name": "cobs",
+        "version": "0.3.0"
+      },
+      {
+        "name": "codespan-reporting",
+        "version": "0.13.1"
+      },
+      {
+        "name": "concurrent-queue",
+        "version": "2.5.0"
+      },
+      {
+        "name": "constant_time_eq",
+        "version": "0.6.2"
+      },
+      {
+        "name": "coreaudio-rs",
+        "version": "0.14.2"
+      },
+      {
+        "name": "cpal",
+        "version": "0.18.2"
+      },
+      {
+        "name": "cpp_demangle",
+        "version": "0.5.1"
+      },
+      {
+        "name": "cpufeatures",
+        "version": "0.2.17"
+      },
+      {
+        "name": "cpufeatures",
+        "version": "0.3.2"
+      },
+      {
+        "name": "cranelift-assembler-x64",
+        "version": "0.138.2"
+      },
+      {
+        "name": "cranelift-assembler-x64-meta",
+        "version": "0.138.2"
+      },
+      {
+        "name": "cranelift-bforest",
+        "version": "0.138.2"
+      },
+      {
+        "name": "cranelift-bitset",
+        "version": "0.138.2"
+      },
+      {
+        "name": "cranelift-codegen",
+        "version": "0.138.2"
+      },
+      {
+        "name": "cranelift-codegen-meta",
+        "version": "0.138.2"
+      },
+      {
+        "name": "cranelift-codegen-shared",
+        "version": "0.138.2"
+      },
+      {
+        "name": "cranelift-control",
+        "version": "0.138.2"
+      },
+      {
+        "name": "cranelift-entity",
+        "version": "0.138.2"
+      },
+      {
+        "name": "cranelift-frontend",
+        "version": "0.138.2"
+      },
+      {
+        "name": "cranelift-isle",
+        "version": "0.138.2"
+      },
+      {
+        "name": "cranelift-native",
+        "version": "0.138.2"
+      },
+      {
+        "name": "cranelift-srcgen",
+        "version": "0.138.2"
+      },
+      {
+        "name": "crc32fast",
+        "version": "1.5.6"
+      },
+      {
+        "name": "crossbeam-utils",
+        "version": "0.8.23"
+      },
+      {
+        "name": "crunchy",
+        "version": "0.2.4"
+      },
+      {
+        "name": "crypto-common",
+        "version": "0.1.7"
+      },
+      {
+        "name": "dasp_sample",
+        "version": "0.11.0"
+      },
+      {
+        "name": "digest",
+        "version": "0.10.7"
+      },
+      {
+        "name": "dispatch2",
+        "version": "0.3.1"
+      },
+      {
+        "name": "document-features",
+        "version": "0.2.12"
+      },
+      {
+        "name": "dunce",
+        "version": "1.0.5"
+      },
+      {
+        "name": "either",
+        "version": "1.19.0"
+      },
+      {
+        "name": "embedded-io",
+        "version": "0.4.0"
+      },
+      {
+        "name": "embedded-io",
+        "version": "0.6.1"
+      },
+      {
+        "name": "equivalent",
+        "version": "1.0.3"
+      },
+      {
+        "name": "errno",
+        "version": "0.3.15"
+      },
+      {
+        "name": "find-msvc-tools",
+        "version": "0.1.18"
+      },
+      {
+        "name": "fnv",
+        "version": "1.0.7"
+      },
+      {
+        "name": "foldhash",
+        "version": "0.2.0"
+      },
+      {
+        "name": "futures",
+        "version": "0.3.34"
+      },
+      {
+        "name": "futures-channel",
+        "version": "0.3.34"
+      },
+      {
+        "name": "futures-core",
+        "version": "0.3.34"
+      },
+      {
+        "name": "futures-io",
+        "version": "0.3.34"
+      },
+      {
+        "name": "futures-sink",
+        "version": "0.3.34"
+      },
+      {
+        "name": "futures-task",
+        "version": "0.3.34"
+      },
+      {
+        "name": "futures-util",
+        "version": "0.3.34"
+      },
+      {
+        "name": "generic-array",
+        "version": "0.14.7"
+      },
+      {
+        "name": "getrandom",
+        "version": "0.2.17"
+      },
+      {
+        "name": "getrandom",
+        "version": "0.4.3"
+      },
+      {
+        "name": "gimli",
+        "version": "0.33.0"
+      },
+      {
+        "name": "gpu-allocator",
+        "version": "0.28.0"
+      },
+      {
+        "name": "half",
+        "version": "2.7.1"
+      },
+      {
+        "name": "hashbrown",
+        "version": "0.16.1"
+      },
+      {
+        "name": "hashbrown",
+        "version": "0.17.2"
+      },
+      {
+        "name": "heck",
+        "version": "0.5.0"
+      },
+      {
+        "name": "indexmap",
+        "version": "2.15.0"
+      },
+      {
+        "name": "itertools",
+        "version": "0.14.0"
+      },
+      {
+        "name": "itoa",
+        "version": "1.0.19"
+      },
+      {
+        "name": "jni",
+        "version": "0.22.5"
+      },
+      {
+        "name": "jni-macros",
+        "version": "0.22.5"
+      },
+      {
+        "name": "jni-sys",
+        "version": "0.3.1"
+      },
+      {
+        "name": "jni-sys",
+        "version": "0.4.1"
+      },
+      {
+        "name": "jni-sys-macros",
+        "version": "0.4.1"
+      },
+      {
+        "name": "jobserver",
+        "version": "0.1.35"
+      },
+      {
+        "name": "js-sys",
+        "version": "0.3.107"
+      },
+      {
+        "name": "leb128fmt",
+        "version": "0.1.0"
+      },
+      {
+        "name": "libc",
+        "version": "0.2.191"
+      },
+      {
+        "name": "libloading",
+        "version": "0.8.9"
+      },
+      {
+        "name": "libm",
+        "version": "0.2.16"
+      },
+      {
+        "name": "linux-raw-sys",
+        "version": "0.12.1"
+      },
+      {
+        "name": "litrs",
+        "version": "1.1.0"
+      },
+      {
+        "name": "lock_api",
+        "version": "0.4.14"
+      },
+      {
+        "name": "log",
+        "version": "0.4.35"
+      },
+      {
+        "name": "mach2",
+        "version": "0.6.0"
+      },
+      {
+        "name": "macro_rules_attribute",
+        "version": "0.2.3"
+      },
+      {
+        "name": "macro_rules_attribute-proc_macro",
+        "version": "0.2.3"
+      },
+      {
+        "name": "memchr",
+        "version": "2.8.4"
+      },
+      {
+        "name": "memfd",
+        "version": "0.6.6"
+      },
+      {
+        "name": "naga",
+        "version": "31.0.1"
+      },
+      {
+        "name": "naga-types",
+        "version": "31.0.1"
+      },
+      {
+        "name": "ndk",
+        "version": "0.9.0"
+      },
+      {
+        "name": "ndk-context",
+        "version": "0.1.1"
+      },
+      {
+        "name": "ndk-sys",
+        "version": "0.6.0+11769913"
+      },
+      {
+        "name": "num-derive",
+        "version": "0.4.2"
+      },
+      {
+        "name": "num-traits",
+        "version": "0.2.19"
+      },
+      {
+        "name": "num_enum",
+        "version": "0.7.6"
+      },
+      {
+        "name": "num_enum_derive",
+        "version": "0.7.6"
+      },
+      {
+        "name": "objc2",
+        "version": "0.6.5"
+      },
+      {
+        "name": "objc2-audio-toolbox",
+        "version": "0.3.2"
+      },
+      {
+        "name": "objc2-avf-audio",
+        "version": "0.3.2"
+      },
+      {
+        "name": "objc2-core-audio",
+        "version": "0.3.2"
+      },
+      {
+        "name": "objc2-core-audio-types",
+        "version": "0.3.2"
+      },
+      {
+        "name": "objc2-core-foundation",
+        "version": "0.3.2"
+      },
+      {
+        "name": "objc2-encode",
+        "version": "4.1.0"
+      },
+      {
+        "name": "objc2-foundation",
+        "version": "0.3.2"
+      },
+      {
+        "name": "objc2-metal",
+        "version": "0.3.2"
+      },
+      {
+        "name": "objc2-quartz-core",
+        "version": "0.3.2"
+      },
+      {
+        "name": "object",
+        "version": "0.40.0"
+      },
+      {
+        "name": "once_cell",
+        "version": "1.21.4"
+      },
+      {
+        "name": "ordered-float",
+        "version": "5.5.1"
+      },
+      {
+        "name": "parking_lot",
+        "version": "0.12.5"
+      },
+      {
+        "name": "parking_lot_core",
+        "version": "0.9.12"
+      },
+      {
+        "name": "pastey",
+        "version": "0.2.3"
+      },
+      {
+        "name": "pin-project-lite",
+        "version": "0.2.19"
+      },
+      {
+        "name": "pkg-config",
+        "version": "0.3.34"
+      },
+      {
+        "name": "portable-atomic",
+        "version": "1.15.0"
+      },
+      {
+        "name": "portable-atomic-util",
+        "version": "0.2.8"
+      },
+      {
+        "name": "postcard",
+        "version": "1.2.0"
+      },
+      {
+        "name": "presser",
+        "version": "0.3.1"
+      },
+      {
+        "name": "proc-macro-crate",
+        "version": "3.5.0"
+      },
+      {
+        "name": "proc-macro2",
+        "version": "1.0.107"
+      },
+      {
+        "name": "profiling",
+        "version": "1.0.18"
+      },
+      {
+        "name": "pulley-interpreter",
+        "version": "51.0.2"
+      },
+      {
+        "name": "pulley-macros",
+        "version": "51.0.2"
+      },
+      {
+        "name": "quote",
+        "version": "1.0.47"
+      },
+      {
+        "name": "r-efi",
+        "version": "6.0.0"
+      },
+      {
+        "name": "raw-window-handle",
+        "version": "0.6.2"
+      },
+      {
+        "name": "raw-window-metal",
+        "version": "1.1.0"
+      },
+      {
+        "name": "redox_syscall",
+        "version": "0.5.18"
+      },
+      {
+        "name": "regalloc2",
+        "version": "0.15.4"
+      },
+      {
+        "name": "renderdoc-sys",
+        "version": "1.1.0"
+      },
+      {
+        "name": "ring",
+        "version": "0.17.14"
+      },
+      {
+        "name": "rustc-demangle",
+        "version": "0.1.28"
+      },
+      {
+        "name": "rustc-hash",
+        "version": "1.1.0"
+      },
+      {
+        "name": "rustc-hash",
+        "version": "2.1.5"
+      },
+      {
+        "name": "rustc_version",
+        "version": "0.4.1"
+      },
+      {
+        "name": "rustix",
+        "version": "1.1.6"
+      },
+      {
+        "name": "rustls",
+        "version": "0.23.49"
+      },
+      {
+        "name": "rustls-pki-types",
+        "version": "1.16.0"
+      },
+      {
+        "name": "rustls-webpki",
+        "version": "0.103.17"
+      },
+      {
+        "name": "rustversion",
+        "version": "1.0.23"
+      },
+      {
+        "name": "scopeguard",
+        "version": "1.2.0"
+      },
+      {
+        "name": "semver",
+        "version": "1.0.28"
+      },
+      {
+        "name": "serde",
+        "version": "1.0.230"
+      },
+      {
+        "name": "serde_core",
+        "version": "1.0.230"
+      },
+      {
+        "name": "serde_derive",
+        "version": "1.0.230"
+      },
+      {
+        "name": "serde_json",
+        "version": "1.0.157"
+      },
+      {
+        "name": "sha2",
+        "version": "0.10.9"
+      },
+      {
+        "name": "shlex",
+        "version": "2.0.1"
+      },
+      {
+        "name": "simd_cesu8",
+        "version": "1.2.1"
+      },
+      {
+        "name": "simdutf8",
+        "version": "0.1.5"
+      },
+      {
+        "name": "slab",
+        "version": "0.4.12"
+      },
+      {
+        "name": "smallvec",
+        "version": "1.16.6"
+      },
+      {
+        "name": "spirv",
+        "version": "0.4.0+sdk-1.4.341.0"
+      },
+      {
+        "name": "stable_deref_trait",
+        "version": "1.2.1"
+      },
+      {
+        "name": "static_assertions",
+        "version": "1.1.0"
+      },
+      {
+        "name": "subtle",
+        "version": "2.6.1"
+      },
+      {
+        "name": "syn",
+        "version": "2.0.119"
+      },
+      {
+        "name": "syn",
+        "version": "3.0.10"
+      },
+      {
+        "name": "target-lexicon",
+        "version": "0.13.6"
+      },
+      {
+        "name": "termcolor",
+        "version": "1.4.1"
+      },
+      {
+        "name": "thiserror",
+        "version": "1.0.69"
+      },
+      {
+        "name": "thiserror",
+        "version": "2.0.21"
+      },
+      {
+        "name": "thiserror-impl",
+        "version": "1.0.69"
+      },
+      {
+        "name": "thiserror-impl",
+        "version": "2.0.21"
+      },
+      {
+        "name": "tokio",
+        "version": "1.54.2"
+      },
+      {
+        "name": "toml_datetime",
+        "version": "1.1.3+spec-1.1.0"
+      },
+      {
+        "name": "toml_edit",
+        "version": "0.25.22+spec-1.1.0"
+      },
+      {
+        "name": "toml_parser",
+        "version": "1.1.7+spec-1.1.0"
+      },
+      {
+        "name": "typenum",
+        "version": "1.20.1"
+      },
+      {
+        "name": "unicode-ident",
+        "version": "1.0.27"
+      },
+      {
+        "name": "unicode-width",
+        "version": "0.2.3"
+      },
+      {
+        "name": "untrusted",
+        "version": "0.9.0"
+      },
+      {
+        "name": "version_check",
+        "version": "0.9.5"
+      },
+      {
+        "name": "wasi",
+        "version": "0.11.1+wasi-snapshot-preview1"
+      },
+      {
+        "name": "wasm-bindgen",
+        "version": "0.2.130"
+      },
+      {
+        "name": "wasm-bindgen-futures",
+        "version": "0.4.80"
+      },
+      {
+        "name": "wasm-bindgen-macro",
+        "version": "0.2.130"
+      },
+      {
+        "name": "wasm-bindgen-macro-support",
+        "version": "0.2.130"
+      },
+      {
+        "name": "wasm-bindgen-shared",
+        "version": "0.2.130"
+      },
+      {
+        "name": "wasm-encoder",
+        "version": "0.263.0"
+      },
+      {
+        "name": "wasm-encoder",
+        "version": "0.264.0"
+      },
+      {
+        "name": "wasmparser",
+        "version": "0.263.0"
+      },
+      {
+        "name": "wasmparser",
+        "version": "0.264.0"
+      },
+      {
+        "name": "wasmprinter",
+        "version": "0.263.0"
+      },
+      {
+        "name": "wasmtime",
+        "version": "51.0.2"
+      },
+      {
+        "name": "wasmtime-environ",
+        "version": "51.0.2"
+      },
+      {
+        "name": "wasmtime-internal-component-util",
+        "version": "51.0.2"
+      },
+      {
+        "name": "wasmtime-internal-core",
+        "version": "51.0.2"
+      },
+      {
+        "name": "wasmtime-internal-cranelift",
+        "version": "51.0.2"
+      },
+      {
+        "name": "wasmtime-internal-fiber",
+        "version": "51.0.2"
+      },
+      {
+        "name": "wasmtime-internal-jit-debug",
+        "version": "51.0.2"
+      },
+      {
+        "name": "wasmtime-internal-jit-icache-coherence",
+        "version": "51.0.2"
+      },
+      {
+        "name": "wasmtime-internal-unwinder",
+        "version": "51.0.2"
+      },
+      {
+        "name": "wasmtime-internal-versioned-export-macros",
+        "version": "51.0.2"
+      },
+      {
+        "name": "wast",
+        "version": "264.0.0"
+      },
+      {
+        "name": "wat",
+        "version": "1.264.0"
+      },
+      {
+        "name": "web-sys",
+        "version": "0.3.107"
+      },
+      {
+        "name": "wgpu",
+        "version": "31.0.1"
+      },
+      {
+        "name": "wgpu-core",
+        "version": "31.0.1"
+      },
+      {
+        "name": "wgpu-core-deps-linux-android-bsd",
+        "version": "31.0.1"
+      },
+      {
+        "name": "wgpu-core-deps-windows",
+        "version": "31.0.1"
+      },
+      {
+        "name": "wgpu-hal",
+        "version": "31.0.1"
+      },
+      {
+        "name": "wgpu-naga-bridge",
+        "version": "31.0.1"
+      },
+      {
+        "name": "wgpu-sync",
+        "version": "31.0.1"
+      },
+      {
+        "name": "wgpu-types",
+        "version": "31.0.1"
+      },
+      {
+        "name": "winapi-util",
+        "version": "0.1.11"
+      },
+      {
+        "name": "windows",
+        "version": "0.62.2"
+      },
+      {
+        "name": "windows-collections",
+        "version": "0.3.2"
+      },
+      {
+        "name": "windows-core",
+        "version": "0.62.2"
+      },
+      {
+        "name": "windows-future",
+        "version": "0.3.2"
+      },
+      {
+        "name": "windows-implement",
+        "version": "0.60.2"
+      },
+      {
+        "name": "windows-interface",
+        "version": "0.59.3"
+      },
+      {
+        "name": "windows-link",
+        "version": "0.100.0"
+      },
+      {
+        "name": "windows-link",
+        "version": "0.2.1"
+      },
+      {
+        "name": "windows-numerics",
+        "version": "0.3.1"
+      },
+      {
+        "name": "windows-result",
+        "version": "0.4.1"
+      },
+      {
+        "name": "windows-strings",
+        "version": "0.5.1"
+      },
+      {
+        "name": "windows-sys",
+        "version": "0.52.0"
+      },
+      {
+        "name": "windows-sys",
+        "version": "0.61.2"
+      },
+      {
+        "name": "windows-targets",
+        "version": "0.52.6"
+      },
+      {
+        "name": "windows-threading",
+        "version": "0.2.1"
+      },
+      {
+        "name": "windows_aarch64_gnullvm",
+        "version": "0.52.6"
+      },
+      {
+        "name": "windows_aarch64_msvc",
+        "version": "0.52.6"
+      },
+      {
+        "name": "windows_i686_gnu",
+        "version": "0.52.6"
+      },
+      {
+        "name": "windows_i686_gnullvm",
+        "version": "0.52.6"
+      },
+      {
+        "name": "windows_i686_msvc",
+        "version": "0.52.6"
+      },
+      {
+        "name": "windows_x86_64_gnu",
+        "version": "0.52.6"
+      },
+      {
+        "name": "windows_x86_64_gnullvm",
+        "version": "0.52.6"
+      },
+      {
+        "name": "windows_x86_64_msvc",
+        "version": "0.52.6"
+      },
+      {
+        "name": "winnow",
+        "version": "1.0.5"
+      },
+      {
+        "name": "zerocopy",
+        "version": "0.8.66"
+      },
+      {
+        "name": "zerocopy-derive",
+        "version": "0.8.66"
+      },
+      {
+        "name": "zeroize",
+        "version": "1.9.2"
+      },
+      {
+        "name": "zmij",
+        "version": "1.0.23"
+      }
+    ],
+    "native_packages_queried": [
+      {
+        "name": "ALSA",
+        "pkg_config": "alsa",
+        "source_package": "alsa-lib",
+        "target_version": "1.2.14-1"
+      },
+      {
+        "name": "libavcodec",
+        "pkg_config": "libavcodec",
+        "source_package": "ffmpeg",
+        "target_version": "7:7.1.6-0+deb13u1"
+      },
+      {
+        "name": "libavformat",
+        "pkg_config": "libavformat",
+        "source_package": "ffmpeg",
+        "target_version": "7:7.1.6-0+deb13u1"
+      },
+      {
+        "name": "libavutil",
+        "pkg_config": "libavutil",
+        "source_package": "ffmpeg",
+        "target_version": "7:7.1.6-0+deb13u1"
+      },
+      {
+        "name": "libc",
+        "pkg_config": null,
+        "source_package": "glibc",
+        "target_version": "2.41-12+deb13u6"
+      },
+      {
+        "name": "libswresample",
+        "pkg_config": "libswresample",
+        "source_package": "ffmpeg",
+        "target_version": "7:7.1.6-0+deb13u1"
+      },
+      {
+        "name": "SDL3",
+        "pkg_config": "sdl3",
+        "source_package": "libsdl3",
+        "target_version": "3.2.10+ds-1"
+      },
+      {
+        "name": "Vulkan",
+        "pkg_config": "vulkan",
+        "source_package": "vulkan-loader",
+        "target_version": "1.4.309.0-1"
+      }
+    ]
   },
   "advisories": []
 }

@@ -16,6 +16,11 @@ use wasos_protocol::{AbiError, AbiEvent, AbiEventKind, AbiFrameReport, VerifiedO
 enum PendingHostConfirm {
     ExternalNav(String),
     LocalPort(u16),
+    HeavyProfile {
+        target: String,
+        is_url: bool,
+        reason: String,
+    },
 }
 
 struct ActiveNativePick {
@@ -40,6 +45,151 @@ struct DesktopTab {
     gpu_halted: bool,
     has_gpu_scene: bool,
     gpu_scene_dirty: bool,
+    heavy_profile: bool,
+    suspended: bool,
+}
+
+#[allow(dead_code)]
+fn tab_budget_ram_bytes(host: &Host, tab: &DesktopTab) -> usize {
+    host.session_abi_limits(tab.session)
+        .map(|l| l.max_memory_bytes)
+        .unwrap_or(wasos_protocol::ABI_DEFAULT_MEMORY_BYTES)
+}
+
+fn suspend_desktop_tab(
+    host: &Host,
+    tab: &mut DesktopTab,
+    budget: &mut wasos_protocol::MultiTabMemoryBudget,
+) {
+    if let Some(inst) = tab.instance.take() {
+        let _ = host.destroy_abi_app(tab.session, inst);
+    }
+    host.close_gpu_session(tab.session);
+    tab.has_gpu_scene = false;
+    tab.gpu_scene_dirty = false;
+    tab.pending_resize = None;
+    tab.suspended = true;
+    tab.badge = "SUSPENDIDA".to_owned();
+    budget.remove(tab.tab);
+}
+
+#[allow(dead_code)]
+fn enforce_tab_memory_budget(
+    host: &Host,
+    tabs: &mut [DesktopTab],
+    budget: &mut wasos_protocol::MultiTabMemoryBudget,
+    bg_scheduler: &wasos_protocol::BackgroundTabScheduler,
+    active_tab: wasos_protocol::TabId,
+    incoming_ram: usize,
+    incoming_vram: usize,
+) -> Result<Vec<wasos_protocol::TabId>, AbiError> {
+    let victims = budget.plan_evictions(
+        Some(active_tab),
+        |id| bg_scheduler.is_pinned(id),
+        incoming_ram,
+        incoming_vram,
+    )?;
+    for victim_id in &victims {
+        if let Some(tab) = tabs.iter_mut().find(|t| t.tab == *victim_id) {
+            suspend_desktop_tab(host, tab, budget);
+        }
+    }
+    Ok(victims)
+}
+
+#[allow(dead_code)]
+fn try_resume_suspended_tab_with_budget<F>(
+    host: &Host,
+    tabs: &mut [DesktopTab],
+    active_idx: usize,
+    mem_budget: &mut wasos_protocol::MultiTabMemoryBudget,
+    bg_scheduler: &wasos_protocol::BackgroundTabScheduler,
+    loader: F,
+) -> Result<Vec<wasos_protocol::TabId>, AbiError>
+where
+    F: FnOnce(&mut DesktopTab),
+{
+    let target_id = tabs[active_idx].tab;
+    let incoming_ram = tab_budget_ram_bytes(host, &tabs[active_idx]);
+    let victims = match enforce_tab_memory_budget(
+        host,
+        tabs,
+        mem_budget,
+        bg_scheduler,
+        target_id,
+        incoming_ram,
+        0,
+    ) {
+        Ok(v) => v,
+        Err(err) => {
+            let limits = host
+                .session_abi_limits(tabs[active_idx].session)
+                .unwrap_or_default();
+            tabs[active_idx].alert = Some(format!(
+                "PRESUPUESTO DE MEMORIA AGOTADO: {}",
+                err.diagnostic_es(&limits)
+            ));
+            return Err(err);
+        }
+    };
+    loader(&mut tabs[active_idx]);
+    if tabs[active_idx].instance.is_some() {
+        mem_budget.record(target_id, incoming_ram, 0);
+    }
+    Ok(victims)
+}
+
+#[allow(dead_code)]
+fn try_confirm_heavy_profile_with_budget<F>(
+    host: &Host,
+    tabs: &mut [DesktopTab],
+    active_idx: usize,
+    mem_budget: &mut wasos_protocol::MultiTabMemoryBudget,
+    bg_scheduler: &wasos_protocol::BackgroundTabScheduler,
+    loader: F,
+) -> Result<Vec<wasos_protocol::TabId>, AbiError>
+where
+    F: FnOnce(&mut DesktopTab),
+{
+    let sid = tabs[active_idx].session;
+    let tid = tabs[active_idx].tab;
+    if let Err(err) = host.session_abi_limits(sid) {
+        tabs[active_idx].alert = Some(format!("NO SE PUDO ACTIVAR PERFIL PESADO: {err:?}"));
+        return Err(err);
+    }
+    let heavy_limits = wasos_protocol::AbiLimits::heavy_app_profile();
+    let incoming_vram = host.gpu_session_vram_bytes(sid).unwrap_or(0);
+    let victims = match enforce_tab_memory_budget(
+        host,
+        tabs,
+        mem_budget,
+        bg_scheduler,
+        tid,
+        heavy_limits.max_memory_bytes,
+        incoming_vram,
+    ) {
+        Ok(v) => v,
+        Err(err) => {
+            tabs[active_idx].alert = Some(format!(
+                "PRESUPUESTO DE MEMORIA AGOTADO PARA PERFIL PESADO: {}",
+                err.diagnostic_es(&heavy_limits)
+            ));
+            return Err(err);
+        }
+    };
+    let limits = match host.grant_session_heavy_profile(sid, None) {
+        Ok(l) => l,
+        Err(err) => {
+            tabs[active_idx].alert = Some(format!("NO SE PUDO ACTIVAR PERFIL PESADO: {err:?}"));
+            return Err(err);
+        }
+    };
+    tabs[active_idx].heavy_profile = true;
+    loader(&mut tabs[active_idx]);
+    if tabs[active_idx].instance.is_some() {
+        mem_budget.record(tid, limits.max_memory_bytes, incoming_vram);
+    }
+    Ok(victims)
 }
 
 #[allow(dead_code)]
@@ -169,9 +319,28 @@ fn step_active_tab_frame(
             tab.has_gpu_scene = false;
             tab.gpu_scene_dirty = false;
             tab.badge = "ERROR".to_owned();
+            let limits = host.session_abi_limits(tab.session).unwrap_or_default();
+            let detail = err.diagnostic_es(&limits);
             tab.alert = Some(format!(
-                "ERROR EN FRAME: {err:?} (R recargar, Ctrl+W cerrar)"
+                "ERROR EN FRAME: {detail} (R recargar, Ctrl+W cerrar)"
             ));
+            if !tab.heavy_profile
+                && matches!(
+                    err,
+                    AbiError::ExecutionFailed
+                        | AbiError::MemoryOutOfBounds
+                        | AbiError::InvalidModule
+                        | AbiError::Timeout
+                )
+                && !tab.url.is_empty()
+                && pending_confirm.is_none()
+            {
+                *pending_confirm = Some(PendingHostConfirm::HeavyProfile {
+                    target: tab.url.clone(),
+                    is_url: is_web_url(&tab.url),
+                    reason: detail,
+                });
+            }
             let cleared_confirm = pending_confirm.take().is_some();
             TabFrameOutcome::TabFailed { cleared_confirm }
         }
@@ -385,6 +554,12 @@ pub(super) fn run_desktop_window(
     let _ = host.activate_tab(tabs[active_idx].tab);
     let mut bg_scheduler = BackgroundTabScheduler::new(BackgroundTabPolicy::Pause)
         .expect("política de segundo plano válida");
+    let mut mem_budget = wasos_protocol::MultiTabMemoryBudget::default();
+    for t in &tabs {
+        if t.instance.is_some() {
+            mem_budget.record(t.tab, tab_budget_ram_bytes(&host, t), 0);
+        }
+    }
 
     let mut last_ms = window.ticks_ms();
     let mut host_dialog = false;
@@ -473,10 +648,39 @@ pub(super) fn run_desktop_window(
                             active_pick.is_some(),
                         );
                         active_idx = idx;
+                        let target_id = tabs[active_idx].tab;
+                        mem_budget.touch(target_id);
+                        if tabs[active_idx].suspended && !tabs[active_idx].url.is_empty() {
+                            let csize = window.content_size();
+                            let resume_url = tabs[active_idx].url.clone();
+                            let _ = try_resume_suspended_tab_with_budget(
+                                &host,
+                                &mut tabs,
+                                active_idx,
+                                &mut mem_budget,
+                                &bg_scheduler,
+                                |tab| {
+                                    if is_web_url(&resume_url) {
+                                        let known = url_hashes.get(&resume_url).copied();
+                                        load_url_into_tab(
+                                            &host,
+                                            csize,
+                                            tab,
+                                            &mut url_hashes,
+                                            &resume_url,
+                                            false,
+                                            known,
+                                        );
+                                    } else {
+                                        load_local_into_tab(&host, csize, tab, &resume_url);
+                                    }
+                                },
+                            );
+                        }
                         if tabs[active_idx].has_gpu_scene {
                             tabs[active_idx].gpu_scene_dirty = true;
                         }
-                        let _ = host.activate_tab(tabs[active_idx].tab);
+                        let _ = host.activate_tab(target_id);
                     }
                 }
                 DisplayEvent::NewTab => {
@@ -504,7 +708,7 @@ pub(super) fn run_desktop_window(
                         }
                         Err(_) => {
                             tabs[active_idx].alert =
-                                Some("LIMITE DE PESTANAS ALCANZADO (16)".to_owned());
+                                Some("LIMITE DE PESTANAS ALCANZADO (32)".to_owned());
                         }
                     }
                 }
@@ -552,7 +756,7 @@ pub(super) fn run_desktop_window(
                         }
                         Err(_) => {
                             tabs[active_idx].alert =
-                                Some("LIMITE DE PESTANAS ALCANZADO (16)".to_owned());
+                                Some("LIMITE DE PESTANAS ALCANZADO (32)".to_owned());
                         }
                     }
                 }
@@ -855,6 +1059,32 @@ pub(super) fn run_desktop_window(
                                     }
                                 }
                             }
+                            PendingHostConfirm::HeavyProfile { target, is_url, .. } => {
+                                let csize = window.content_size();
+                                let _ = try_confirm_heavy_profile_with_budget(
+                                    &host,
+                                    &mut tabs,
+                                    active_idx,
+                                    &mut mem_budget,
+                                    &bg_scheduler,
+                                    |tab| {
+                                        if is_url {
+                                            let known = url_hashes.get(&target).copied();
+                                            load_url_into_tab(
+                                                &host,
+                                                csize,
+                                                tab,
+                                                &mut url_hashes,
+                                                &target,
+                                                false,
+                                                known,
+                                            );
+                                        } else {
+                                            load_local_into_tab(&host, csize, tab, &target);
+                                        }
+                                    },
+                                );
+                            }
                         }
                     }
                 }
@@ -871,6 +1101,10 @@ pub(super) fn run_desktop_window(
                             PendingHostConfirm::LocalPort(port) => format!(
                                 "CANCELADO: servicio local 127.0.0.1:{port} rechazado por usuario"
                             ),
+                            PendingHostConfirm::HeavyProfile { .. } => {
+                                "CANCELADO: se mantiene cuota estandar (64 MiB RAM / 8 MiB .wasm)"
+                                    .to_owned()
+                            }
                         });
                     }
                 }
@@ -1200,6 +1434,9 @@ pub(super) fn run_desktop_window(
                 if bg_scheduler.is_pinned(item.tab) {
                     label.push_str(" [FONDO]");
                 }
+                if item.suspended {
+                    label.push_str(" [Z]");
+                }
                 if muted {
                     label.push_str(" [MUTE]");
                 }
@@ -1239,6 +1476,11 @@ pub(super) fn run_desktop_window(
                 PendingHostConfirm::LocalPort(port) => {
                     format!(
                         "CONFIRMAR SERVICIO LOCAL 127.0.0.1:{port} (pasara a MODO LOCAL)? [Enter] Si / [Esc] No"
+                    )
+                }
+                PendingHostConfirm::HeavyProfile { reason, .. } => {
+                    format!(
+                        "PERFIL PESADO (256 MiB RAM / 32 MiB .wasm): {reason} [Enter] Si / [Esc] No"
                     )
                 }
             }),

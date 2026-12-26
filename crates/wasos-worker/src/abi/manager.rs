@@ -1,6 +1,6 @@
 //! Proveedor `AbiManager` (ciclo de vida, cuotas y despacho a `AbiInstance`).
 
-use super::{ABI_PROVIDER_ID, AbiInstance, ValidatedAbiModule};
+use super::{ABI_PROVIDER_ID, AbiInstance, EpochTicker, ValidatedAbiModule};
 use std::collections::BTreeMap;
 use wasmtime::Engine;
 use wasos_protocol::{
@@ -18,6 +18,7 @@ struct ManagedInstance {
 pub struct AbiManager {
     limits: AbiLimits,
     engine: Option<Engine>,
+    ticker: Option<EpochTicker>,
     next_id: u64,
     gamepads: [GamepadSnapshot; 4],
     instances: BTreeMap<u64, ManagedInstance>,
@@ -44,6 +45,7 @@ impl AbiManager {
         Self {
             limits: AbiLimits::default(),
             engine: None,
+            ticker: None,
             next_id: 1,
             gamepads: [GamepadSnapshot::empty(); 4],
             instances: BTreeMap::new(),
@@ -55,6 +57,7 @@ impl AbiManager {
         Ok(Self {
             limits: validated,
             engine: None,
+            ticker: None,
             next_id: 1,
             gamepads: [GamepadSnapshot::empty(); 4],
             instances: BTreeMap::new(),
@@ -240,27 +243,117 @@ impl AbiManager {
         media: Option<&mut dyn MediaAbiBridge>,
         storage: Option<&mut dyn StorageAbiBridge>,
     ) -> Result<AbiInstanceId, AbiError> {
+        self.spawn_with_limits_and_storage_bridge(
+            owner, bytes, width, height, None, gpu, resources, audio, fetch, ws, fs, clipboard,
+            media, storage,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_limits_and_storage_bridge(
+        &mut self,
+        owner: SessionId,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        limits_override: Option<AbiLimits>,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
+        storage: Option<&mut dyn StorageAbiBridge>,
+    ) -> Result<AbiInstanceId, AbiError> {
+        let (id, _, _) = self.spawn_with_limits_aot_and_storage_bridge(
+            owner,
+            bytes,
+            width,
+            height,
+            limits_override,
+            None,
+            false,
+            gpu,
+            resources,
+            audio,
+            fetch,
+            ws,
+            fs,
+            clipboard,
+            media,
+            storage,
+        )?;
+        Ok(id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_limits_aot_and_storage_bridge(
+        &mut self,
+        owner: SessionId,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        limits_override: Option<AbiLimits>,
+        precompiled: Option<&[u8]>,
+        capture_aot: bool,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
+        storage: Option<&mut dyn StorageAbiBridge>,
+    ) -> Result<(AbiInstanceId, Option<Vec<u8>>, bool), AbiError> {
+        let effective_limits = match limits_override {
+            Some(ov) => ov.validate()?,
+            None => self.limits,
+        };
         if self.instances.len() >= self.limits.max_instances {
             return Err(AbiError::InstanceLimitExceeded);
         }
-        let validated =
-            ValidatedAbiModule::parse_with_max_bytes(bytes, self.limits.max_module_bytes)?;
-        let engine = match &self.engine {
-            Some(engine) => engine,
-            None => {
+        let validated = ValidatedAbiModule::parse_with_limits(bytes, &effective_limits)?;
+        let custom_engine = if effective_limits.max_memory_bytes != self.limits.max_memory_bytes
+            || effective_limits.wasm_threads_enabled() != self.limits.wasm_threads_enabled()
+        {
+            Some(AbiInstance::build_engine(&effective_limits)?)
+        } else {
+            None
+        };
+        let engine = match (&custom_engine, &self.engine) {
+            (Some(engine), _) => engine,
+            (None, Some(engine)) => engine,
+            (None, None) => {
                 let created = AbiInstance::build_engine(&self.limits)?;
                 self.engine.insert(created)
+            }
+        };
+        let ticker = match &self.ticker {
+            Some(ticker) => ticker,
+            None => {
+                let created = EpochTicker::new().map_err(|_| AbiError::ExecutionFailed)?;
+                self.ticker.insert(created)
             }
         };
         let next_id = self
             .next_id
             .checked_add(1)
             .ok_or(AbiError::InstanceLimitExceeded)?;
-        let instance = AbiInstance::instantiate_with_storage(
-            owner,
+        let (module, captured_aot, aot_used) = AbiInstance::compile_or_deserialize_module(
             engine,
             &validated,
-            self.limits,
+            precompiled,
+            capture_aot,
+        )?;
+        let instance = AbiInstance::instantiate_module_with_storage_and_ticker(
+            owner,
+            engine,
+            &module,
+            validated.on_demand,
+            effective_limits,
             width,
             height,
             gpu,
@@ -272,12 +365,13 @@ impl AbiManager {
             clipboard,
             media,
             storage,
+            ticker,
         )?;
         let id = AbiInstanceId(self.next_id);
         self.next_id = next_id;
         self.instances
             .insert(id.0, ManagedInstance { owner, instance });
-        Ok(id)
+        Ok((id, captured_aot, aot_used))
     }
 
     pub fn step_frame(
@@ -487,7 +581,7 @@ impl AbiManager {
             return Err(AbiError::WrongOwner);
         }
         entry.instance.set_gamepad_states(self.gamepads);
-        entry.instance.step_frame_with_local_server(
+        entry.instance.step_frame_with_local_server_and_ticker(
             dt_ms,
             now_ms,
             events,
@@ -501,6 +595,7 @@ impl AbiManager {
             media,
             storage,
             local_server,
+            self.ticker.as_ref(),
         )
     }
 

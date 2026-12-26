@@ -4,7 +4,7 @@ mod chrome;
 pub use chrome::{ChromeIndicator, DEFAULT_CHROME_HEIGHT, Layout, MIN_CHROME_HEIGHT, Shell};
 use wasos_protocol::{SessionId, ShellError, TabId, VerifiedOrigin, sanitize_untrusted_label};
 
-pub const DEFAULT_MAX_TABS: usize = 16;
+pub const DEFAULT_MAX_TABS: usize = 32;
 pub const SHELL_PROVIDER_ID: u64 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

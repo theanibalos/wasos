@@ -39,6 +39,23 @@ def probe_pkg_config(pkg: str | None) -> str:
     return "not-detected"
 
 
+def is_valid_sha256(value: object) -> bool:
+    if not isinstance(value, str) or len(value) != 64:
+        return False
+    if any(ch not in "0123456789abcdef" for ch in value):
+        return False
+    return len(set(value)) >= 2
+
+
+def is_valid_source_uri(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    for scheme in ("https://", "file://"):
+        if value.startswith(scheme) and value[len(scheme):].strip():
+            return True
+    return False
+
+
 def version_matches(version: str, patterns: list[str]) -> bool:
     for pat in patterns:
         if pat == "*" or pat == version:
@@ -128,12 +145,18 @@ def build_report(
                 reasons.append("INCOMPLETE_FEEDS")
                 continue
             src = entry.get("source")
+            src_uri = entry.get("source_uri")
+            sha256 = entry.get("sha256")
             cnt = entry.get("record_count")
             upd = entry.get("updated_at")
             if not isinstance(src, str) or not src.strip():
                 reasons.append("EMPTY_FEED")
             if not isinstance(cnt, int) or isinstance(cnt, bool) or cnt <= 0:
                 reasons.append("EMPTY_FEED")
+            if not is_valid_sha256(sha256):
+                reasons.append("UNVERIFIED_FEED")
+            if not is_valid_source_uri(src_uri):
+                reasons.append("UNVERIFIED_FEED")
             if not isinstance(upd, str) or not upd.strip():
                 reasons.append("INCOMPLETE_FEEDS")
             else:
@@ -144,12 +167,69 @@ def build_report(
                         reasons.append("STALE_DB")
                 except ValueError:
                     reasons.append("STALE_DB")
-            validated_feeds[eco] = {
+            feed_meta = {
                 "source": src,
+                "source_uri": src_uri,
                 "updated_at": upd,
                 "record_count": cnt,
-                "sha256": entry.get("sha256"),
+                "sha256": sha256,
             }
+            if isinstance(entry.get("filter_policy"), str) and entry["filter_policy"].strip():
+                feed_meta["filter_policy"] = entry["filter_policy"].strip()
+            validated_feeds[eco] = feed_meta
+
+    expected_rust = {(p.get("name", ""), p.get("version", "")) for p in external_pkgs}
+    covered_rust: set[tuple[str, str]] = set()
+    covered_native: set[str] = set()
+    coverage = advisory_db.get("coverage")
+    cargo_lock_sha256_matched = False
+    if not isinstance(coverage, dict):
+        reasons.append("MISSING_COVERAGE")
+    else:
+        if coverage.get("cargo_lock_sha256") == lock_sha256:
+            cargo_lock_sha256_matched = True
+        else:
+            reasons.append("COVERAGE_MISMATCH")
+
+        rust_queried = coverage.get("rust_packages_queried")
+        if not isinstance(rust_queried, list):
+            reasons.append("UNCOVERED_INVENTORY")
+        else:
+            for item in rust_queried:
+                if (
+                    isinstance(item, dict)
+                    and isinstance(item.get("name"), str)
+                    and item["name"].strip()
+                    and isinstance(item.get("version"), str)
+                    and item["version"].strip()
+                ):
+                    covered_rust.add((item["name"].strip(), item["version"].strip()))
+            if expected_rust - covered_rust:
+                reasons.append("UNCOVERED_INVENTORY")
+
+        native_queried = coverage.get("native_packages_queried")
+        if not isinstance(native_queried, list):
+            reasons.append("UNCOVERED_INVENTORY")
+        else:
+            for item in native_queried:
+                if isinstance(item, str) and item.strip():
+                    covered_native.add(item.strip().lower())
+                elif isinstance(item, dict):
+                    item_name = item.get("name")
+                    if isinstance(item_name, str) and item_name.strip():
+                        covered_native.add(item_name.strip().lower())
+                    pkg_cfg = item.get("pkg_config")
+                    if isinstance(pkg_cfg, str) and pkg_cfg.strip():
+                        covered_native.add(pkg_cfg.strip().lower())
+
+    native_covered_count = 0
+    for entry in native_inventory:
+        entry_name = entry["name"].lower()
+        pkg_cfg = (entry.get("pkg_config") or "").lower()
+        if entry_name in covered_native or (pkg_cfg and pkg_cfg in covered_native):
+            native_covered_count += 1
+    if isinstance(coverage, dict) and native_covered_count < len(native_inventory):
+        reasons.append("UNCOVERED_INVENTORY")
 
     advisories_raw = advisory_db.get("advisories")
     if not isinstance(advisories_raw, list):
@@ -288,6 +368,13 @@ def build_report(
             "age_days": db_age_days,
             "advisory_count": len(advisories_list),
             "feeds": validated_feeds,
+            "coverage": {
+                "cargo_lock_sha256_matched": cargo_lock_sha256_matched,
+                "rust_packages_expected": len(expected_rust),
+                "rust_packages_covered": len(expected_rust & covered_rust),
+                "native_packages_expected": len(native_inventory),
+                "native_packages_covered": native_covered_count,
+            },
         },
         "findings": findings,
         "exceptions": applied_exceptions,

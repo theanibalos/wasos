@@ -344,7 +344,7 @@ while True:
     cls, kind, op, corr, payload = frame
     if op == 1:  # OP_SPAWN
         mode = struct.unpack('<Q', payload[:8])[0]
-        write_frame(1, corr)  # OP_REP_SPAWN_OK
+        write_frame(1, corr, b'\x00\x00\x00\x00\x00')  # OP_REP_SPAWN_OK
     elif op == 2:  # OP_STEP
         if mode == 2:
             # Envía solo 8 bytes de cabecera (fragmento) y se cuelga.
@@ -595,7 +595,7 @@ while True:
             assert rk == 4 and rop == 0x0101 and rcorr == 101 and rpl == bytes([1])
         elif mode == 2:
             bridge_call(0x0100, 100, b'first')
-        write_frame(2, 1, corr)  # OP_REP_SPAWN_OK
+        write_frame(2, 1, corr, b'\x00\x00\x00\x00\x00')  # OP_REP_SPAWN_OK
     elif op == 2:  # OP_STEP
         if mode == 1:
             _, rk, rop, rcorr, rpl = bridge_call(0x0100, 102, b'frame')

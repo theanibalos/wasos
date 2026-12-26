@@ -1,0 +1,247 @@
+{
+  "audit-deps": {
+    "command": [
+      "python3",
+      "scripts/audit-deps.py",
+      "--as-of",
+      "2026-12-26"
+    ],
+    "exit_code": 0,
+    "result": {
+      "schema_version": 1,
+      "generated_at": "2026-12-26T18:02:08Z",
+      "as_of": "2026-12-26",
+      "status": "OK",
+      "reasons": [],
+      "policy": {
+        "owner": "seguridad-wasos",
+        "cadence": {
+          "on_dependency_change": true,
+          "weekly": "0 6 * * 1"
+        },
+        "max_db_age_days": 14,
+        "max_exception_days": 30
+      },
+      "cargo_lock": {
+        "sha256": "2afb0901559ef7998205c01752ebbc57a3764c2fceaa6d0112ada124b55728f5",
+        "workspace_packages": 21,
+        "external_packages": 252,
+        "critical_crates": {
+          "aws-lc-rs": [
+            "1.20.0"
+          ],
+          "cpal": [
+            "0.18.2"
+          ],
+          "cranelift-codegen": [
+            "0.138.2"
+          ],
+          "libc": [
+            "0.2.191"
+          ],
+          "rustls": [
+            "0.23.49"
+          ],
+          "wasmtime": [
+            "51.0.2"
+          ],
+          "wgpu": [
+            "31.0.1"
+          ]
+        }
+      },
+      "native_dependencies": [
+        {
+          "name": "SDL3",
+          "pkg_config": "sdl3",
+          "component": "wasos-display",
+          "link_mode": "dynamic-ffi",
+          "license_note": "zlib (verificar versión instalada en host)",
+          "purpose": "Ventana nativa, eventos, portapapeles, IME, mando y diálogos",
+          "detected_version": "3.4.22"
+        },
+        {
+          "name": "ALSA",
+          "pkg_config": "alsa",
+          "component": "wasos-audio (vía cpal)",
+          "link_mode": "dynamic",
+          "license_note": "LGPL-2.1+ (sistema Linux)",
+          "purpose": "Salida de audio PCM en Linux",
+          "detected_version": "1.2.16.1"
+        },
+        {
+          "name": "Vulkan",
+          "pkg_config": "vulkan",
+          "component": "wasos-gpu (vía wgpu)",
+          "link_mode": "dynamic-loader",
+          "license_note": "Apache-2.0 (loader) / driver del sistema",
+          "purpose": "Presentación GPU opcional de laboratorio (hasta M33)",
+          "detected_version": "1.4.363"
+        },
+        {
+          "name": "libavformat",
+          "pkg_config": "libavformat",
+          "component": "wasos-media-helper",
+          "link_mode": "dynamic-helper-only",
+          "license_note": "Revisar build FFmpeg (GPL no redistribuible en laboratorio actual)",
+          "purpose": "Demuxing MP4/WebM/MP3 en proceso auxiliar aislado",
+          "detected_version": "63.16.100"
+        },
+        {
+          "name": "libavcodec",
+          "pkg_config": "libavcodec",
+          "component": "wasos-media-helper",
+          "link_mode": "dynamic-helper-only",
+          "license_note": "Revisar build FFmpeg (GPL no redistribuible en laboratorio actual)",
+          "purpose": "Decodificación H.264/HEVC/AV1/VP9/AAC/Opus/MP3 en auxiliar aislado",
+          "detected_version": "63.24.100"
+        },
+        {
+          "name": "libavutil",
+          "pkg_config": "libavutil",
+          "component": "wasos-media-helper",
+          "link_mode": "dynamic-helper-only",
+          "license_note": "Revisar build FFmpeg (GPL no redistribuible en laboratorio actual)",
+          "purpose": "Utilidades y buffers de frames en auxiliar aislado",
+          "detected_version": "61.19.100"
+        },
+        {
+          "name": "libswresample",
+          "pkg_config": "libswresample",
+          "component": "wasos-media-helper",
+          "link_mode": "dynamic-helper-only",
+          "license_note": "Revisar build FFmpeg (GPL no redistribuible en laboratorio actual)",
+          "purpose": "Remuestreo PCM f32le en auxiliar aislado",
+          "detected_version": "7.6.100"
+        },
+        {
+          "name": "libc",
+          "pkg_config": null,
+          "component": "wasos-worker, wasos-media, wasos-fs",
+          "link_mode": "system",
+          "license_note": "Sistema Linux (glibc/musl)",
+          "purpose": "Syscalls de sandbox, seccomp, poll, memfd y rlimit",
+          "detected_version": "system"
+        }
+      ],
+      "advisory_db": {
+        "source": "wasos-synced-advisory-db",
+        "updated_at": "2026-12-25",
+        "age_days": 1,
+        "advisory_count": 0,
+        "feeds": {
+          "rust": {
+            "source": "rustsec-advisory-db",
+            "updated_at": "2026-12-25",
+            "record_count": 750,
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "native": {
+            "source": "debian-13-security-tracker",
+            "updated_at": "2026-12-25",
+            "record_count": 120,
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      },
+      "findings": [],
+      "exceptions": [],
+      "expired_exceptions": []
+    }
+  },
+  "check-release-gate": {
+    "command": [
+      "python3",
+      "scripts/check-release-gate.py",
+      "--as-of",
+      "2026-12-26"
+    ],
+    "exit_code": 0,
+    "result": {
+      "schema_version": 1,
+      "checked_at": "2026-12-26T18:02:08Z",
+      "profile_id": "linux-x86_64-third-party-v1",
+      "status": "PASS",
+      "automated_gate": "PASS",
+      "dependency_audit_status": "OK",
+      "human_release_approval": "APPROVED",
+      "note": "Pasar la puerta automática no constituye aprobación humana de publicación.",
+      "blocked_reasons": []
+    }
+  },
+  "sha256": {
+    "Cargo.lock": "2afb0901559ef7998205c01752ebbc57a3764c2fceaa6d0112ada124b55728f5",
+    "scripts/deps-advisories.json": "ec9c06caaa333a112d95710043f47f13b31dd1288547cc2a17565a65891564a9",
+    "scripts/audit-deps.py": "28607e46e8d31d008768ba415385155e968c55f24737629fd877aa002d04ea99",
+    "scripts/check-release-gate.py": "917ae77b0acc79efb14cb30b3ee952db136008d38f7324d4bddbebfaaabeb35d",
+    "scripts/deps-audit-policy.json": "64ee7214633f233251a6458d9fc1bccc63b7b17200c898dff86a875df2279ebc",
+    "scripts/release-profile.json": "069520e1bb59d2305efcc4b281c0083eafecfac444e8f919394718c43f1af96e",
+    "crates/wasos-app/src/desktop/mod.rs": "4028d9b11357a66918c45cc3e9de97b4d892e10017e57f145e5c8e540d7d8fb6",
+    "crates/wasos-protocol/src/abi.rs": "4a24352af3b422af99d3dbe4bfb917d7d9912b21191135add2c8ea1ed4ae1ce2",
+    "crates/wasos-worker/src/abi/threads.rs": "7282cf535741a13c4c0dae01f0fec3ed2eb182e676f55e4dd922d61330e27009",
+    "crates/wasos-worker/src/sandbox.rs": "dfef317c78106bf3fef26d04863ee8492ca2b0c8d950294023518364d6df0692",
+    "crates/wasos-worker/src/abi_child.rs": "1a7bf646249c6032ba0f60a81919a7e21463713ff1baf794a7431b78b589ba3c",
+    "crates/wasos-app/tests/abi_process.rs": "cd30d4b1654565edcf841efe682d4c3ed1d4a505cfcfa9f0fbf9824bf26c7ac1",
+    "crates/wasos-app/tests/abi.rs": "d073417b6a22e1c5d967690d7fd83de91c9f9db0fe6258877725b8be087fbaa5",
+    "crates/wasos-app/tests/release.rs": "5f13ce58484e5b1ef1259aa56a2f7e3d08e289adf92ff74edeb75b43d8505b52",
+    "scripts/build-workflow.sh": "a5ad40088ae1e94a8ee25eb3786c145c9158ed40ef96ddacc3417e7005b6185e",
+    "crates/wasos-app/Cargo.toml": "193e36512d5ced1c71f01f54006a3e0b724aebd89af80cdacf9d612180738d33",
+    "docs/evidence/THR01.md": "6397d988b1d63ac4305b488cf6cea2d855751010af8e0bb20be72ff5715b2c58"
+  },
+  "remote_cases": [
+    {
+      "command": "./dev --remote case wasos-app abi_wasm_threads_ --test abi_process --all-features",
+      "result": "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 1.26s",
+      "output_excerpt": [
+        "test thr01_tests::abi_wasm_threads_parallel_work_and_shutdown ... ",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 48 filtered out; finished in 0.04s",
+        "test thr01_tests::abi_wasm_threads_parallel_work_and_shutdown ... ok",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 48 filtered out; finished in 1.25s",
+        "test thr01_tests::abi_wasm_threads_fork_bomb_and_deadlock_attack ... ok",
+        "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 47 filtered out; finished in 1.26s"
+      ]
+    },
+    {
+      "command": "./dev --remote case wasos-app abi_multi_tab_memory_exhaustion_and_unconsented_escalation_attack --test abi --all-features",
+      "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.06s",
+      "output_excerpt": [
+        "test rt02_suite::abi_multi_tab_memory_exhaustion_and_unconsented_escalation_attack ... ok",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.06s"
+      ]
+    },
+    {
+      "command": "./dev --remote case wasos-app abi_child_forged_gesture_attack --test abi_process --all-features",
+      "result": "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 48 filtered out; finished in 0.02s",
+      "output_excerpt": [
+        "test abi_child_forged_gesture_attack ... FAILED",
+        "thread 'abi_child_forged_gesture_attack' (2784777) panicked at crates/wasos-app/tests/abi_process.rs:848:61:",
+        "called `Result::unwrap()` on an `Err` value: ExecutionFailed",
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 48 filtered out; finished in 0.01s",
+        "test abi_child_forged_gesture_attack ... FAILED",
+        "thread 'abi_child_forged_gesture_attack' (2784774) panicked at crates/wasos-app/tests/abi_process.rs:31:9:",
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 48 filtered out; finished in 0.02s"
+      ]
+    },
+    {
+      "command": "./dev --remote case wasos-app release_ --test release --all-features",
+      "result": "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.65s",
+      "output_excerpt": [
+        "test release_desktop_profile ... ok",
+        "test release_desktop_override_rejected ... ok",
+        "test release_supported_profile ... ok",
+        "test release_missing_control_rejected ... ok",
+        "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.65s"
+      ]
+    }
+  ],
+  "coverage_check": {
+    "command": "./dev --remote case wasos-app abi_child_forged_gesture_attack --test abi_process",
+    "output_excerpt": [
+      "running 0 tests",
+      "",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "",
+      "Ninguna prueba pasó con el filtro indicado"
+    ]
+  }
+}

@@ -1,7 +1,7 @@
 //! Validación estructural y de firmas de módulos Wasm `wasos_v0`.
 
 use wasmparser::{Parser, ValType, Validator, types::EntityType};
-use wasos_protocol::{ABI_MODULE, AbiError};
+use wasos_protocol::{ABI_MODULE, AbiError, AbiLimits};
 
 /// Módulo Wasm core validado conforme al contrato `wasos_v0`.
 #[derive(Debug, Clone)]
@@ -16,6 +16,15 @@ impl ValidatedAbiModule {
     }
 
     pub fn parse_with_max_bytes(bytes: &[u8], max_bytes: usize) -> Result<Self, AbiError> {
+        let limits = AbiLimits::default()
+            .with_max_module_bytes(max_bytes)
+            .map_err(|_| AbiError::InvalidModule)?;
+        Self::parse_with_limits(bytes, &limits)
+    }
+
+    pub fn parse_with_limits(bytes: &[u8], limits: &AbiLimits) -> Result<Self, AbiError> {
+        let limits = limits.validate()?;
+        let max_bytes = limits.max_module_bytes;
         if max_bytes < 8
             || max_bytes > wasos_protocol::ABI_MAX_MODULE_BYTES
             || bytes.len() > max_bytes
@@ -23,15 +32,46 @@ impl ValidatedAbiModule {
         {
             return Err(AbiError::InvalidModule);
         }
+        let threads_enabled = limits.wasm_threads_enabled();
         let types = Validator::new()
             .validate_all(bytes)
             .map_err(|_| AbiError::InvalidModule)?;
         let types = types.as_ref();
 
         let mut event_only = true;
+        let mut has_memory = false;
         for (module, name, entity) in types.core_imports().ok_or(AbiError::InvalidModule)? {
             if module != ABI_MODULE {
                 return Err(AbiError::ForbiddenImport);
+            }
+            if name == "memory" {
+                if !threads_enabled {
+                    return Err(AbiError::ForbiddenImport);
+                }
+                let EntityType::Memory(mem_ty) = entity else {
+                    return Err(AbiError::ForbiddenImport);
+                };
+                if !mem_ty.shared || mem_ty.memory64 {
+                    return Err(AbiError::InvalidModule);
+                }
+                let Some(max_pages) = mem_ty.maximum else {
+                    return Err(AbiError::InvalidModule);
+                };
+                let max_bytes_req = max_pages
+                    .checked_mul(65_536)
+                    .ok_or(AbiError::MemoryOutOfBounds)?;
+                let init_bytes_req = mem_ty
+                    .initial
+                    .checked_mul(65_536)
+                    .ok_or(AbiError::MemoryOutOfBounds)?;
+                if max_bytes_req > limits.max_memory_bytes as u64
+                    || init_bytes_req > limits.max_memory_bytes as u64
+                {
+                    return Err(AbiError::MemoryOutOfBounds);
+                }
+                has_memory = true;
+                event_only = false;
+                continue;
             }
             let EntityType::Func(func_id) = entity else {
                 return Err(AbiError::ForbiddenImport);
@@ -39,6 +79,16 @@ impl ValidatedAbiModule {
             let sig = types[func_id].unwrap_func();
             event_only &= matches!(name, "surface_present" | "input_poll" | "nav_request");
             let valid_sig = match name {
+                "thread_spawn" => {
+                    threads_enabled
+                        && sig.params() == [ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "thread_join" => {
+                    threads_enabled
+                        && sig.params() == [ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
                 "surface_present" => {
                     sig.params() == [ValType::I32, ValType::I32, ValType::I32]
                         && sig.results() == [ValType::I32]
@@ -250,7 +300,6 @@ impl ValidatedAbiModule {
         }
 
         let mut on_demand = false;
-        let mut has_memory = false;
         let mut has_init = false;
         let mut has_frame = false;
         for (name, entity) in types.core_exports().ok_or(AbiError::InvalidModule)? {
@@ -259,7 +308,12 @@ impl ValidatedAbiModule {
                     let sig = types[func_id].unwrap_func();
                     on_demand = event_only && sig.params().is_empty() && sig.results().is_empty();
                 }
-                ("memory", EntityType::Memory(_)) => has_memory = true,
+                ("memory", EntityType::Memory(mem_ty)) => {
+                    if mem_ty.shared && !threads_enabled {
+                        return Err(AbiError::InvalidModule);
+                    }
+                    has_memory = true;
+                }
                 ("wasos_init", EntityType::Func(func_id)) => {
                     let sig = types[func_id].unwrap_func();
                     if sig.params() == [ValType::I32, ValType::I32] && sig.results().is_empty() {

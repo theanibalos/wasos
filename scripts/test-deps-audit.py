@@ -1,15 +1,18 @@
 """Pruebas de auditoría de dependencias Rust y nativas (DEP01)."""
+import hashlib
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 AUDIT_SCRIPT = REPO / "scripts" / "audit-deps.py"
 SYNC_SCRIPT = REPO / "scripts" / "sync-deps-advisories.py"
+RELEASE_GATE_SCRIPT = REPO / "scripts" / "check-release-gate.py"
 POLICY_FILE = REPO / "scripts" / "deps-audit-policy.json"
 ADVISORIES_FILE = REPO / "scripts" / "deps-advisories.json"
 
@@ -18,16 +21,32 @@ def valid_feeds(updated_at: str) -> dict:
     return {
         "rust": {
             "source": "rustsec-fixture",
+            "source_uri": "https://api.osv.dev/v1/querybatch",
             "updated_at": updated_at,
             "record_count": 10,
-            "sha256": "0" * 64,
+            "sha256": hashlib.sha256(b"rust-fixture").hexdigest(),
         },
         "native": {
             "source": "debian-fixture",
+            "source_uri": "https://api.osv.dev/v1/querybatch",
             "updated_at": updated_at,
             "record_count": 5,
-            "sha256": "0" * 64,
+            "sha256": hashlib.sha256(b"native-fixture").hexdigest(),
         },
+    }
+
+
+def valid_coverage(lock_path: Path, policy: dict) -> dict:
+    lock_bytes = lock_path.read_bytes()
+    lock_data = tomllib.loads(lock_bytes.decode("utf-8"))
+    ext = sorted({(p["name"], p["version"]) for p in lock_data.get("package", []) if "source" in p})
+    return {
+        "cargo_lock_sha256": hashlib.sha256(lock_bytes).hexdigest(),
+        "rust_packages_queried": [{"name": n, "version": v} for n, v in ext],
+        "native_packages_queried": [
+            {"name": e["name"], "pkg_config": e.get("pkg_config")}
+            for e in policy.get("native_dependencies", [])
+        ],
     }
 
 
@@ -43,6 +62,14 @@ class DepsAuditTests(unittest.TestCase):
     def run_sync(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, str(SYNC_SCRIPT), *args],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+        )
+
+    def run_release_gate(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(RELEASE_GATE_SCRIPT), *args],
             cwd=REPO,
             capture_output=True,
             text=True,
@@ -127,6 +154,7 @@ checksum = "0000000000000000000000000000000000000000000000000000000000000000"
                         "source": "fixture",
                         "updated_at": "2026-11-01",
                         "feeds": valid_feeds("2026-11-01"),
+                        "coverage": valid_coverage(lock_path, base_policy),
                         "advisories": [],
                     }
                 ),
@@ -159,6 +187,7 @@ checksum = "0000000000000000000000000000000000000000000000000000000000000000"
                         "source": "fixture",
                         "updated_at": "2026-12-20",
                         "feeds": valid_feeds("2026-12-20"),
+                        "coverage": valid_coverage(lock_path, base_policy),
                         "advisories": [
                             {
                                 "id": "RUSTSEC-2026-9999",
@@ -353,6 +382,8 @@ checksum = "0000000000000000000000000000000000000000000000000000000000000000"
                 str(rust_feed),
                 "--native-feed",
                 str(native_feed),
+                "--lock",
+                str(lock_path),
                 "--policy",
                 str(policy_path),
                 "--as-of",
@@ -366,6 +397,7 @@ checksum = "0000000000000000000000000000000000000000000000000000000000000000"
             self.assertEqual(db["updated_at"], "2026-12-24")
             self.assertIn("rust", db["feeds"])
             self.assertIn("native", db["feeds"])
+            self.assertIn("coverage", db)
 
             res = self.run_audit(
                 "--lock",
@@ -410,6 +442,8 @@ checksum = "0000000000000000000000000000000000000000000000000000000000000000"
                 str(rust_feed),
                 "--native-feed",
                 str(native_feed),
+                "--lock",
+                str(lock_path),
                 "--policy",
                 str(policy_path),
                 "--as-of",
@@ -557,6 +591,149 @@ checksum = "0000000000000000000000000000000000000000000000000000000000000000"
             rep = json.loads(out_rep.read_text(encoding="utf-8"))
             self.assertEqual(rep["status"], "BLOCKED")
             self.assertIn("INCOMPLETE_FEEDS", rep["reasons"])
+
+    def test_rejects_placeholder_unverified_db_and_rel01(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            placeholder_db = root / "placeholder.json"
+            placeholder_db.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 2,
+                        "source": "wasos-synced-advisory-db",
+                        "updated_at": "2026-12-25",
+                        "feeds": {
+                            "rust": {
+                                "source": "rustsec-advisory-db",
+                                "updated_at": "2026-12-25",
+                                "record_count": 750,
+                                "sha256": "0" * 64,
+                            },
+                            "native": {
+                                "source": "debian-13-security-tracker",
+                                "updated_at": "2026-12-25",
+                                "record_count": 120,
+                                "sha256": "0" * 64,
+                            },
+                        },
+                        "advisories": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out_rep = root / "rep.json"
+            res = self.run_audit(
+                "--advisories",
+                str(placeholder_db),
+                "--as-of",
+                "2026-12-26",
+                "--out",
+                str(out_rep),
+            )
+            self.assertNotEqual(res.returncode, 0)
+            rep = json.loads(out_rep.read_text(encoding="utf-8"))
+            self.assertEqual(rep["status"], "BLOCKED")
+            self.assertIn("UNVERIFIED_FEED", rep["reasons"])
+            self.assertIn("MISSING_COVERAGE", rep["reasons"])
+
+            gate = self.run_release_gate(
+                "--advisories",
+                str(placeholder_db),
+                "--as-of",
+                "2026-12-26",
+            )
+            self.assertNotEqual(gate.returncode, 0)
+            gate_rep = json.loads(gate.stdout)
+            self.assertEqual(gate_rep["status"], "BLOCKED")
+            self.assertTrue(any("DEP_AUDIT_BLOCKED" in r for r in gate_rep["blocked_reasons"]))
+
+    def test_accepts_clean_accredited_db_and_rel01(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_rep = Path(tmp) / "rep.json"
+            res = self.run_audit("--as-of", "2026-12-26", "--out", str(out_rep))
+            self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+            rep = json.loads(out_rep.read_text(encoding="utf-8"))
+            self.assertEqual(rep["status"], "OK")
+            cov = rep["advisory_db"]["coverage"]
+            self.assertTrue(cov["cargo_lock_sha256_matched"])
+            self.assertEqual(cov["rust_packages_covered"], rep["cargo_lock"]["external_packages"])
+            self.assertEqual(cov["native_packages_covered"], cov["native_packages_expected"])
+
+            gate = self.run_release_gate("--as-of", "2026-12-26")
+            self.assertEqual(gate.returncode, 0, f"stdout={gate.stdout}\nstderr={gate.stderr}")
+            gate_rep = json.loads(gate.stdout)
+            self.assertEqual(gate_rep["status"], "PASS")
+            self.assertEqual(gate_rep["dependency_audit_status"], "OK")
+
+    def test_blocks_applicable_advisory_with_accredited_coverage_and_rel01(self):
+        base_db = json.loads(ADVISORIES_FILE.read_text(encoding="utf-8"))
+        base_db["advisories"] = [
+            {
+                "id": "RUSTSEC-2026-9998",
+                "ecosystem": "rust",
+                "crate": "libc",
+                "versions": ["*"],
+                "severity": "high",
+                "summary": "aviso sintético con cobertura acreditada",
+            }
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            flagged_db = Path(tmp) / "flagged.json"
+            flagged_db.write_text(json.dumps(base_db), encoding="utf-8")
+            out_rep = Path(tmp) / "rep.json"
+            res = self.run_audit(
+                "--advisories",
+                str(flagged_db),
+                "--as-of",
+                "2026-12-26",
+                "--out",
+                str(out_rep),
+            )
+            self.assertNotEqual(res.returncode, 0)
+            rep = json.loads(out_rep.read_text(encoding="utf-8"))
+            self.assertEqual(rep["status"], "BLOCKED")
+            self.assertIn("FLAGGED", rep["reasons"])
+
+            gate = self.run_release_gate(
+                "--advisories",
+                str(flagged_db),
+                "--as-of",
+                "2026-12-26",
+            )
+            self.assertNotEqual(gate.returncode, 0)
+            gate_rep = json.loads(gate.stdout)
+            self.assertEqual(gate_rep["status"], "BLOCKED")
+            self.assertTrue(any("DEP_AUDIT_BLOCKED" in r for r in gate_rep["blocked_reasons"]))
+
+    def test_rejects_lock_drift_coverage_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drifted_lock = Path(tmp) / "Cargo.lock"
+            original = (REPO / "Cargo.lock").read_text(encoding="utf-8")
+            drifted_lock.write_text(
+                original
+                + """
+[[package]]
+name = "untracked-drift-crate"
+version = "0.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1111111111111111111111111111111111111111111111111111111111111111"
+""",
+                encoding="utf-8",
+            )
+            out_rep = Path(tmp) / "rep.json"
+            res = self.run_audit(
+                "--lock",
+                str(drifted_lock),
+                "--as-of",
+                "2026-12-26",
+                "--out",
+                str(out_rep),
+            )
+            self.assertNotEqual(res.returncode, 0)
+            rep = json.loads(out_rep.read_text(encoding="utf-8"))
+            self.assertEqual(rep["status"], "BLOCKED")
+            self.assertIn("COVERAGE_MISMATCH", rep["reasons"])
+            self.assertIn("UNCOVERED_INVENTORY", rep["reasons"])
 
 
 if __name__ == "__main__":

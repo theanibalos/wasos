@@ -79,6 +79,20 @@ pub(crate) trait GpuBackend: GpuBridge {
         false
     }
     fn close_session(&mut self, session: SessionId);
+    fn session_vram_bytes(&self, _session: SessionId) -> usize {
+        0
+    }
+    fn session_limits(&self, _session: SessionId) -> wasos_protocol::GpuLimits {
+        wasos_protocol::GpuLimits::default()
+    }
+    fn set_session_limits(
+        &mut self,
+        _session: SessionId,
+        _limits: wasos_protocol::GpuLimits,
+    ) -> Result<(), GpuError> {
+        Err(GpuError::Unavailable)
+    }
+    fn clear_session_limits(&mut self, _session: SessionId) {}
     fn clear_all(&mut self);
 }
 
@@ -144,6 +158,45 @@ impl Host {
     pub fn close_gpu_session(&self, session: SessionId) {
         if let Some((_, backend)) = self.gpu.borrow_mut().as_mut() {
             backend.close_session(session);
+        }
+    }
+
+    pub fn gpu_session_vram_bytes(&self, session: SessionId) -> Result<usize, GpuError> {
+        let gpu = self.gpu.borrow();
+        let (_, backend) = gpu.as_ref().ok_or(GpuError::Unavailable)?;
+        Ok(backend.session_vram_bytes(session))
+    }
+
+    pub fn gpu_session_limits(
+        &self,
+        session: SessionId,
+    ) -> Result<wasos_protocol::GpuLimits, GpuError> {
+        let gpu = self.gpu.borrow();
+        let (_, backend) = gpu.as_ref().ok_or(GpuError::Unavailable)?;
+        Ok(backend.session_limits(session))
+    }
+
+    pub fn grant_session_gpu_limits(
+        &self,
+        session: SessionId,
+        limits: wasos_protocol::GpuLimits,
+    ) -> Result<wasos_protocol::GpuLimits, GpuError> {
+        if self.gpu.borrow().is_none() {
+            return Err(GpuError::Unavailable);
+        }
+        if !self.sessions.borrow().contains_key(&session.0) {
+            return Err(GpuError::PermissionDenied);
+        }
+        let validated = limits.validate()?;
+        let mut gpu = self.gpu.borrow_mut();
+        let (_, backend) = gpu.as_mut().ok_or(GpuError::Unavailable)?;
+        backend.set_session_limits(session, validated)?;
+        Ok(validated)
+    }
+
+    pub fn revoke_session_gpu_limits(&self, session: SessionId) {
+        if let Some((_, backend)) = self.gpu.borrow_mut().as_mut() {
+            backend.clear_session_limits(session);
         }
     }
 

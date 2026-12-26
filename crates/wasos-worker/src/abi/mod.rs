@@ -2,6 +2,7 @@
 
 mod audio;
 mod blocks;
+mod epoch;
 mod fs;
 mod gpu;
 mod manager;
@@ -9,23 +10,52 @@ mod media;
 mod net;
 mod storage;
 mod surface;
+mod threads;
 mod validate;
 
+pub(crate) use epoch::EpochTicker;
 pub use manager::AbiManager;
+pub(crate) use threads::GuestThreadPool;
 pub use validate::ValidatedAbiModule;
 
+/// Calcula una huella determinista de 32 bytes para invalidar caché AOT ante cambios
+/// de versión de Wasmtime, arquitectura, SO o configuración del `Engine`.
+pub fn aot_engine_fingerprint(limits: &AbiLimits) -> Result<[u8; 32], AbiError> {
+    let limits = limits.validate()?;
+    let mut buf = Vec::with_capacity(128);
+    buf.extend_from_slice(b"wasos-aot-v1\0");
+    buf.extend_from_slice(b"wasmtime-51\0");
+    buf.extend_from_slice(env!("CARGO_PKG_VERSION").as_bytes());
+    buf.push(0);
+    buf.extend_from_slice(std::env::consts::ARCH.as_bytes());
+    buf.push(0);
+    buf.extend_from_slice(std::env::consts::OS.as_bytes());
+    buf.push(0);
+    // Flags explícitos de `AbiInstance::build_engine`.
+    buf.push(1); // epoch_interruption = true
+    buf.push(1); // wasm_simd = true
+    buf.push(0); // memory_init_cow = false
+    buf.push(u8::from(limits.wasm_threads_enabled()));
+    buf.extend_from_slice(&(limits.max_memory_bytes as u64).to_le_bytes());
+    buf.extend_from_slice(&0u64.to_le_bytes()); // memory_reservation_for_growth = 0
+    buf.extend_from_slice(&(64u64 * 1024).to_le_bytes()); // memory_guard_size = 64 KiB
+    Ok(wasos_protocol::sha256(&buf).0)
+}
+
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use wasmtime::{
-    Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, Trap,
-    TypedFunc,
+    Caller, Config, Engine, Extern, ExternType, Linker, Memory, Module, SharedMemory, Store,
+    StoreLimits, StoreLimitsBuilder, Trap, TypedFunc,
 };
 use wasos_protocol::{
-    AbiError, AbiEvent, AbiFrameReport, AbiLimits, AbiNavRequest, AudioBridge, AudioStreamId,
-    ClipboardBridge, DirHandle, FetchBridge, FetchRequestId, FileHandle, FileRights, FsBridge,
-    GamepadSnapshot, GpuBridge, GpuHandle, LocalConnId, LocalListenerId, LocalServerBridge,
-    MediaAbiBridge, ReadRequestId, ResourceBridge, SessionId, StorageAbiBridge, WsBridge,
-    WsChannelId,
+    ABI_MODULE, AbiError, AbiEvent, AbiFrameReport, AbiLimits, AbiNavRequest, AudioBridge,
+    AudioStreamId, ClipboardBridge, DirHandle, FetchBridge, FetchRequestId, FileHandle, FileRights,
+    FsBridge, GamepadSnapshot, GpuBridge, GpuHandle, LocalConnId, LocalListenerId,
+    LocalServerBridge, MediaAbiBridge, ReadRequestId, ResourceBridge, SessionId, StorageAbiBridge,
+    WsBridge, WsChannelId,
 };
 
 pub const ABI_PROVIDER_ID: u64 = 15;
@@ -74,6 +104,11 @@ pub(super) struct AbiHostState {
     pub(super) local_server_bridge: Option<*mut dyn LocalServerBridge>,
     pub(super) owned_local_listeners: Vec<LocalListenerId>,
     pub(super) owned_local_conns: Vec<LocalConnId>,
+    pub(super) shared_memory: Option<SharedMemory>,
+    pub(super) thread_pool: Option<Arc<GuestThreadPool>>,
+    pub(super) thread_module: Option<Module>,
+    pub(super) frame_deadline: Option<Instant>,
+    pub(super) has_stuck_thread: bool,
 }
 
 struct HostBridgeScope<'a> {
@@ -117,7 +152,13 @@ impl AbiInstance {
     pub(crate) fn build_engine(limits: &AbiLimits) -> Result<Engine, AbiError> {
         let mut config = Config::new();
         config
-            .consume_fuel(true)
+            .epoch_interruption(true)
+            .wasm_simd(true)
+            .wasm_threads(limits.wasm_threads_enabled())
+            .shared_memory(limits.wasm_threads_enabled())
+            // En Linux, el `mmap` anónimo de Wasmtime ya hace asignación física perezosa (demand-paging).
+            // `memory_init_cow(true)` sin archivo `.cwasm` (AOT01) invoca `memfd_create`/`fcntl`,
+            // bloqueados intencionalmente por `seccomp-bpf` en `wasos-abi-child`.
             .memory_init_cow(false)
             .memory_reservation(limits.max_memory_bytes as u64)
             .memory_reservation_for_growth(0)
@@ -198,6 +239,7 @@ impl AbiInstance {
 
         let mut linker: Linker<AbiHostState> = Linker::new(engine);
         surface::register_core_hostcalls(&mut linker)?;
+        surface::register_thread_hostcalls(&mut linker)?;
         gpu::register_gpu_hostcalls(&mut linker)?;
         blocks::register_block_hostcalls(&mut linker)?;
         audio::register_audio_hostcalls(&mut linker)?;
@@ -205,6 +247,9 @@ impl AbiInstance {
         fs::register_fs_and_clipboard_hostcalls(&mut linker)?;
         media::register_media_hostcalls(&mut linker)?;
         storage::register_storage_hostcalls(&mut linker)?;
+
+        let (shared_memory, thread_pool, thread_module) =
+            prepare_shared_memory_and_pool(engine, &module, &limits, None)?;
 
         let store_limits = StoreLimitsBuilder::new()
             .instances(1)
@@ -254,12 +299,249 @@ impl AbiInstance {
             local_server_bridge: None,
             owned_local_listeners: Vec::new(),
             owned_local_conns: Vec::new(),
+            shared_memory: shared_memory.clone(),
+            thread_pool,
+            thread_module,
+            frame_deadline: None,
+            has_stuck_thread: false,
         };
         let mut store = Store::new(engine, state);
+        if let Some(shared_mem) = shared_memory {
+            linker
+                .define(
+                    &store,
+                    ABI_MODULE,
+                    "memory",
+                    Extern::SharedMemory(shared_mem),
+                )
+                .map_err(|_| AbiError::ExecutionFailed)?;
+        }
         store.limiter(|st| &mut st.store_limits);
-        store
-            .set_fuel(limits.max_fuel_per_init)
-            .map_err(|_| AbiError::ExecutionFailed)?;
+        store.set_epoch_deadline(1);
+        let init_ticker = EpochTicker::new().map_err(|_| AbiError::ExecutionFailed)?;
+        Self::instantiate_with_ticker(
+            owner,
+            engine,
+            linker,
+            store,
+            &module,
+            validated.on_demand,
+            limits,
+            width,
+            height,
+            gpu,
+            resources,
+            audio,
+            fetch,
+            ws,
+            fs,
+            clipboard,
+            media,
+            storage,
+            &init_ticker,
+        )
+    }
+
+    pub(crate) fn compile_or_deserialize_module(
+        engine: &Engine,
+        validated: &ValidatedAbiModule,
+        precompiled: Option<&[u8]>,
+        capture_aot: bool,
+    ) -> Result<(Module, Option<Vec<u8>>, bool), AbiError> {
+        if let Some(cwasm) = precompiled
+            && !cwasm.is_empty()
+            && cwasm.len() <= wasos_protocol::ABI_MAX_AOT_ARTIFACT_BYTES
+            && matches!(
+                Engine::detect_precompiled(cwasm),
+                Some(wasmtime::Precompiled::Module)
+            )
+        {
+            // SAFETY: El host verifica la integridad BLAKE3 del envoltorio y la huella del motor
+            // antes de enviar los bytes; además el hijo ejecuta bajo `seccomp-bpf` y namespaces.
+            // Si Wasmtime rechaza el artefacto, caemos en recompilación limpia (fail-closed).
+            if let Ok(module) = unsafe { Module::deserialize(engine, cwasm) } {
+                return Ok((module, None, true));
+            }
+        }
+
+        let module = {
+            let _slot = ABI_COMPILER.lock().map_err(|_| AbiError::ExecutionFailed)?;
+            Module::from_binary(engine, validated.as_bytes())
+                .map_err(|_| AbiError::InvalidModule)?
+        };
+        let captured = if capture_aot {
+            module
+                .serialize()
+                .ok()
+                .filter(|b| !b.is_empty() && b.len() <= wasos_protocol::ABI_MAX_AOT_ARTIFACT_BYTES)
+        } else {
+            None
+        };
+        Ok((module, captured, false))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn instantiate_module_with_storage_and_ticker(
+        owner: SessionId,
+        engine: &Engine,
+        module: &Module,
+        on_demand: bool,
+        limits: AbiLimits,
+        width: u32,
+        height: u32,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
+        storage: Option<&mut dyn StorageAbiBridge>,
+        ticker: &EpochTicker,
+    ) -> Result<Self, AbiError> {
+        Self::instantiate_module_with_threads(
+            owner, engine, module, on_demand, limits, width, height, gpu, resources, audio, fetch,
+            ws, fs, clipboard, media, storage, ticker, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn instantiate_module_with_threads(
+        owner: SessionId,
+        engine: &Engine,
+        module: &Module,
+        on_demand: bool,
+        limits: AbiLimits,
+        width: u32,
+        height: u32,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
+        storage: Option<&mut dyn StorageAbiBridge>,
+        ticker: &EpochTicker,
+        external_pool: Option<Arc<GuestThreadPool>>,
+    ) -> Result<Self, AbiError> {
+        let _ = limits.validate_surface_bytes(width, height)?;
+
+        let mut linker: Linker<AbiHostState> = Linker::new(engine);
+        surface::register_core_hostcalls(&mut linker)?;
+        surface::register_thread_hostcalls(&mut linker)?;
+        gpu::register_gpu_hostcalls(&mut linker)?;
+        blocks::register_block_hostcalls(&mut linker)?;
+        audio::register_audio_hostcalls(&mut linker)?;
+        net::register_net_hostcalls(&mut linker)?;
+        fs::register_fs_and_clipboard_hostcalls(&mut linker)?;
+        media::register_media_hostcalls(&mut linker)?;
+        storage::register_storage_hostcalls(&mut linker)?;
+
+        let (shared_memory, thread_pool, thread_module) =
+            prepare_shared_memory_and_pool(engine, module, &limits, external_pool)?;
+
+        let store_limits = StoreLimitsBuilder::new()
+            .instances(1)
+            .memories(1)
+            .memory_size(limits.max_memory_bytes)
+            .tables(1)
+            .table_elements(256)
+            .trap_on_grow_failure(true)
+            .build();
+        let state = AbiHostState {
+            session: owner,
+            store_limits,
+            limits,
+            events: VecDeque::new(),
+            events_consumed: 0,
+            gamepads: [GamepadSnapshot::empty(); 4],
+            now_ms: 0,
+            frame_seq: 0,
+            pending_frame: None,
+            logs: Vec::new(),
+            user_activated: false,
+            activation_used_in_frame: false,
+            pending_nav: None,
+            gpu_bridge: None,
+            gpu_submitted: false,
+            owned_gpu_handles: Vec::new(),
+            readonly_gpu_handles: Vec::new(),
+            resource_bridge: None,
+            owned_read_requests: Vec::new(),
+            audio_bridge: None,
+            owned_audio_streams: Vec::new(),
+            fetch_bridge: None,
+            owned_fetch_requests: Vec::new(),
+            ws_bridge: None,
+            owned_ws_channels: Vec::new(),
+            fs_bridge: None,
+            owned_file_handles: Vec::new(),
+            pending_file_pick_rights: None,
+            next_file_token: 1,
+            owned_dir_handles: Vec::new(),
+            pending_dir_pick_rights: None,
+            next_dir_token: 1,
+            clipboard_bridge: None,
+            media_bridge: None,
+            owned_media_handles: Vec::new(),
+            storage_bridge: None,
+            local_server_bridge: None,
+            owned_local_listeners: Vec::new(),
+            owned_local_conns: Vec::new(),
+            shared_memory: shared_memory.clone(),
+            thread_pool,
+            thread_module,
+            frame_deadline: None,
+            has_stuck_thread: false,
+        };
+        let mut store = Store::new(engine, state);
+        if let Some(shared_mem) = shared_memory {
+            linker
+                .define(
+                    &store,
+                    ABI_MODULE,
+                    "memory",
+                    Extern::SharedMemory(shared_mem),
+                )
+                .map_err(|_| AbiError::ExecutionFailed)?;
+        }
+        store.limiter(|st| &mut st.store_limits);
+        store.set_epoch_deadline(1);
+        Self::instantiate_with_ticker(
+            owner, engine, linker, store, module, on_demand, limits, width, height, gpu, resources,
+            audio, fetch, ws, fs, clipboard, media, storage, ticker,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn instantiate_with_ticker(
+        owner: SessionId,
+        engine: &Engine,
+        linker: Linker<AbiHostState>,
+        mut store: Store<AbiHostState>,
+        module: &Module,
+        on_demand: bool,
+        limits: AbiLimits,
+        width: u32,
+        height: u32,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
+        storage: Option<&mut dyn StorageAbiBridge>,
+        ticker: &EpochTicker,
+    ) -> Result<Self, AbiError> {
+        let init_timeout = Duration::from_millis(u64::from(limits.max_init_ms));
+        let init_deadline = Instant::now() + init_timeout;
+        store.data_mut().frame_deadline = Some(init_deadline);
+        let _init_guard = ticker.arm(engine, init_timeout);
 
         let instance = linker
             .instantiate(&mut store, &module)
@@ -340,6 +622,19 @@ impl AbiInstance {
                     ),
                 )
                 .map_err(map_wasm_err);
+            let pool_opt = scope.store.data().thread_pool.clone();
+            let clean = if let Some(pool) = pool_opt {
+                pool.drain_all(engine, init_deadline, res.is_err())
+            } else {
+                true
+            };
+            scope.store.data_mut().frame_deadline = None;
+            let res = if !clean {
+                scope.store.data_mut().has_stuck_thread = true;
+                Err(AbiError::Timeout)
+            } else {
+                res
+            };
             if res.is_err() {
                 if let Some(bridge_ptr) = scope.store.data().gpu_bridge {
                     let handles = std::mem::take(&mut scope.store.data_mut().owned_gpu_handles);
@@ -423,7 +718,7 @@ impl AbiInstance {
             store,
             limits,
             frame_fn,
-            on_demand: validated.on_demand,
+            on_demand,
         })
     }
 
@@ -509,6 +804,42 @@ impl AbiInstance {
         storage: Option<&mut dyn StorageAbiBridge>,
         local_server: Option<&mut dyn LocalServerBridge>,
     ) -> Result<AbiFrameReport, AbiError> {
+        self.step_frame_with_local_server_and_ticker(
+            dt_ms,
+            now_ms,
+            events,
+            gpu,
+            resources,
+            audio,
+            fetch,
+            ws,
+            fs,
+            clipboard,
+            media,
+            storage,
+            local_server,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn step_frame_with_local_server_and_ticker(
+        &mut self,
+        dt_ms: u32,
+        now_ms: u64,
+        events: Vec<AbiEvent>,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
+        storage: Option<&mut dyn StorageAbiBridge>,
+        local_server: Option<&mut dyn LocalServerBridge>,
+        ticker: Option<&EpochTicker>,
+    ) -> Result<AbiFrameReport, AbiError> {
         {
             let st = self.store.data_mut();
             st.events.clear();
@@ -522,9 +853,17 @@ impl AbiInstance {
             st.pending_nav = None;
             st.gpu_submitted = false;
         }
-        self.store
-            .set_fuel(self.limits.max_fuel_per_frame)
-            .map_err(|_| AbiError::ExecutionFailed)?;
+        self.store.set_epoch_deadline(1);
+        let owned_ticker = if ticker.is_none() {
+            Some(EpochTicker::new().map_err(|_| AbiError::ExecutionFailed)?)
+        } else {
+            None
+        };
+        let active_ticker = ticker.or(owned_ticker.as_ref()).expect("ticker presente");
+        let frame_timeout = Duration::from_millis(u64::from(self.limits.max_frame_ms));
+        let frame_deadline = Instant::now() + frame_timeout;
+        self.store.data_mut().frame_deadline = Some(frame_deadline);
+        let _frame_guard = active_ticker.arm(self.store.engine(), frame_timeout);
 
         let dt = i32::try_from(dt_ms).unwrap_or(i32::MAX);
         {
@@ -596,9 +935,23 @@ impl AbiInstance {
             let scope = HostBridgeScope {
                 store: &mut self.store,
             };
-            self.frame_fn
+            let call_res = self
+                .frame_fn
                 .call(&mut *scope.store, dt)
-                .map_err(map_wasm_err)?;
+                .map_err(map_wasm_err);
+            let engine_clone = scope.store.engine().clone();
+            let pool_opt = scope.store.data().thread_pool.clone();
+            let clean = if let Some(pool) = pool_opt {
+                pool.drain_all(&engine_clone, frame_deadline, call_res.is_err())
+            } else {
+                true
+            };
+            scope.store.data_mut().frame_deadline = None;
+            if !clean {
+                scope.store.data_mut().has_stuck_thread = true;
+                return Err(AbiError::Timeout);
+            }
+            call_res?;
         }
 
         let st = self.store.data_mut();
@@ -728,11 +1081,138 @@ pub(super) fn guest_memory(caller: &mut Caller<'_, AbiHostState>) -> Option<Memo
         .and_then(|ext| ext.into_memory())
 }
 
+pub(super) fn guest_memory_len(caller: &mut Caller<'_, AbiHostState>) -> Option<usize> {
+    if let Some(shared) = caller.data().shared_memory.as_ref() {
+        return Some(shared.data_size());
+    }
+    guest_memory(caller).map(|m| m.data(caller).len())
+}
+
+pub(super) fn guest_read_vec(
+    caller: &mut Caller<'_, AbiHostState>,
+    ptr: i32,
+    len: usize,
+) -> Option<Vec<u8>> {
+    let start = usize::try_from(ptr).ok()?;
+    let end = start.checked_add(len)?;
+    if let Some(shared) = caller.data().shared_memory.as_ref() {
+        let data = shared.data();
+        let slice = data.get(start..end)?;
+        let mut out = Vec::with_capacity(len);
+        for cell in slice {
+            // SAFETY: `SharedMemory::data()` expone memoria compartida byte a byte;
+            // lectura atómica relajada evita UB ante escrituras concurrentes de hilos guest.
+            let byte = unsafe { AtomicU8::from_ptr(cell.get()).load(Ordering::Relaxed) };
+            out.push(byte);
+        }
+        return Some(out);
+    }
+    let mem = guest_memory(caller)?;
+    mem.data(&*caller).get(start..end).map(<[u8]>::to_vec)
+}
+
+pub(super) fn guest_write_slice(
+    caller: &mut Caller<'_, AbiHostState>,
+    ptr: i32,
+    src: &[u8],
+) -> bool {
+    let Ok(start) = usize::try_from(ptr) else {
+        return false;
+    };
+    let Some(end) = start.checked_add(src.len()) else {
+        return false;
+    };
+    if let Some(shared) = caller.data().shared_memory.as_ref() {
+        let data = shared.data();
+        let Some(slice) = data.get(start..end) else {
+            return false;
+        };
+        for (cell, &byte) in slice.iter().zip(src.iter()) {
+            // SAFETY: escritura atómica relajada evita UB ante accesos concurrentes de hilos guest.
+            unsafe {
+                AtomicU8::from_ptr(cell.get()).store(byte, Ordering::Relaxed);
+            }
+        }
+        return true;
+    }
+    let Some(mem) = guest_memory(caller) else {
+        return false;
+    };
+    let data = mem.data_mut(caller);
+    let Some(dst) = data.get_mut(start..end) else {
+        return false;
+    };
+    dst.copy_from_slice(src);
+    true
+}
+
+impl AbiInstance {
+    pub(crate) fn has_stuck_thread(&self) -> bool {
+        self.store.data().has_stuck_thread
+            || self
+                .store
+                .data()
+                .thread_pool
+                .as_ref()
+                .is_some_and(|p| p.has_stuck())
+    }
+}
+
+fn prepare_shared_memory_and_pool(
+    engine: &Engine,
+    module: &Module,
+    limits: &AbiLimits,
+    external_pool: Option<Arc<GuestThreadPool>>,
+) -> Result<
+    (
+        Option<SharedMemory>,
+        Option<Arc<GuestThreadPool>>,
+        Option<Module>,
+    ),
+    AbiError,
+> {
+    let mut imported_shared_ty = None;
+    for import in module.imports() {
+        if import.module() == ABI_MODULE && import.name() == "memory" {
+            if let ExternType::Memory(mem_ty) = import.ty() {
+                imported_shared_ty = Some(mem_ty);
+            } else {
+                return Err(AbiError::ForbiddenImport);
+            }
+        }
+    }
+    let Some(mem_ty) = imported_shared_ty else {
+        return Ok((None, None, None));
+    };
+    if !limits.wasm_threads_enabled() {
+        return Err(AbiError::ForbiddenImport);
+    }
+    if !mem_ty.is_shared() || mem_ty.is_64() {
+        return Err(AbiError::InvalidModule);
+    }
+    let max_pages = mem_ty.maximum().ok_or(AbiError::InvalidModule)?;
+    let max_bytes_req = max_pages
+        .checked_mul(65_536)
+        .ok_or(AbiError::MemoryOutOfBounds)?;
+    if max_bytes_req > limits.max_memory_bytes as u64 {
+        return Err(AbiError::MemoryOutOfBounds);
+    }
+    let shared_mem = SharedMemory::new(engine, mem_ty).map_err(|_| AbiError::ExecutionFailed)?;
+    let pool = match external_pool {
+        Some(p) if p.capacity() >= limits.max_guest_threads => p,
+        Some(_) => return Err(AbiError::InvalidLimits),
+        None => {
+            GuestThreadPool::new(limits.max_guest_threads).map_err(|_| AbiError::ExecutionFailed)?
+        }
+    };
+    Ok((Some(shared_mem), Some(pool), Some(module.clone())))
+}
+
 fn map_wasm_err(err: wasmtime::Error) -> AbiError {
-    if matches!(err.downcast_ref::<Trap>(), Some(Trap::OutOfFuel)) {
-        AbiError::OutOfFuel
-    } else {
-        AbiError::ExecutionFailed
+    match err.downcast_ref::<Trap>() {
+        Some(Trap::Interrupt) => AbiError::Timeout,
+        Some(Trap::OutOfFuel) => AbiError::OutOfFuel,
+        _ => AbiError::ExecutionFailed,
     }
 }
 

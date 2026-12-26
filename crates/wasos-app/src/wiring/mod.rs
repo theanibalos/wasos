@@ -266,6 +266,13 @@ pub fn run_abi_child_shm() -> std::process::ExitCode {
     std::process::ExitCode::FAILURE
 }
 
+pub fn run_abi_child_from_args(_args: &[std::ffi::OsString]) -> std::process::ExitCode {
+    #[cfg(feature = "abi")]
+    return abi::run_abi_child_from_args(_args);
+    #[allow(unreachable_code)]
+    std::process::ExitCode::FAILURE
+}
+
 pub fn run_gpu_child() -> std::process::ExitCode {
     #[cfg(feature = "gpu")]
     return gpu::run_gpu_child_stdio();

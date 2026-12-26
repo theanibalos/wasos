@@ -12,3 +12,10 @@ version = "0.1.0"
 dependencies = [
  "wasos-sdk",
 ]
+
+[[package]]
+name = "wasos-template-alloc"
+version = "0.1.0"
+dependencies = [
+ "wasos-sdk",
+]

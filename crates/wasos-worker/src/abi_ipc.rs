@@ -18,7 +18,7 @@ use wasos_protocol::{AbiEvent, AbiEventKind, SessionId};
 
 pub const ABI_IPC_VERSION: u16 = 1;
 pub const ABI_IPC_HEADER_BYTES: usize = 20;
-pub const MAX_ABI_IPC_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_ABI_IPC_BYTES: usize = 66 * 1024 * 1024;
 pub const MAX_ABI_CONTROL_PAYLOAD_BYTES: usize = 64 * 1024;
 pub const MAX_ABI_BULK_PAYLOAD_BYTES: usize = MAX_ABI_IPC_BYTES - ABI_IPC_HEADER_BYTES;
 

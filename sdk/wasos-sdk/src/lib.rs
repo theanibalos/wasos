@@ -11,6 +11,19 @@ use core::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_arch = "wasm32")]
 mod raw;
 
+pub mod heap;
+
+/// Registra el asignador lineal opcional (`WasmLinearAllocator`) en `wasm32` para habilitar `alloc`.
+#[macro_export]
+macro_rules! use_default_allocator {
+    () => {
+        #[cfg(target_arch = "wasm32")]
+        #[global_allocator]
+        static WASOS_GLOBAL_ALLOCATOR: $crate::heap::WasmLinearAllocator =
+            $crate::heap::WasmLinearAllocator::new();
+    };
+}
+
 /// Trait principal que implementa una aplicación WasOS sin `unsafe` ni `extern "C"`.
 pub trait App {
     /// Llamado una sola vez al iniciar (fase provisional: sin red, archivos ni portapapeles).
@@ -136,6 +149,25 @@ impl<'a> Canvas<'a> {
         self.height
     }
 
+    #[inline]
+    pub fn pixels(&self) -> &[u32] {
+        self.pixels
+    }
+
+    #[inline]
+    pub fn pixels_mut(&mut self) -> &mut [u32] {
+        self.pixels
+    }
+
+    #[inline]
+    pub fn get_pixel(&self, x: u32, y: u32) -> Option<u32> {
+        if x < self.width && y < self.height {
+            Some(self.pixels[(y * self.width + x) as usize])
+        } else {
+            None
+        }
+    }
+
     pub fn clear(&mut self, color: u32) {
         self.pixels.fill(color);
     }
@@ -144,6 +176,71 @@ impl<'a> Canvas<'a> {
     pub fn set_pixel(&mut self, x: u32, y: u32, color: u32) {
         if x < self.width && y < self.height {
             self.pixels[(y * self.width + x) as usize] = color;
+        }
+    }
+
+    /// Copia una fila de píxeles con recorte seguro usando `copy_from_slice`.
+    pub fn blit_row(&mut self, dst_x: u32, dst_y: u32, src: &[u32]) {
+        if dst_y >= self.height || dst_x >= self.width || src.is_empty() {
+            return;
+        }
+        let avail = (self.width - dst_x) as usize;
+        let len = src.len().min(avail);
+        let dst_off = (dst_y * self.width + dst_x) as usize;
+        self.pixels[dst_off..dst_off + len].copy_from_slice(&src[..len]);
+    }
+
+    /// Copia un rectángulo interno soportando solapamiento vertical y horizontal sin heap.
+    pub fn copy_within(&mut self, src_x: u32, src_y: u32, w: u32, h: u32, dst_x: u32, dst_y: u32) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        if src_x >= self.width
+            || src_y >= self.height
+            || dst_x >= self.width
+            || dst_y >= self.height
+        {
+            return;
+        }
+        let cw = w.min(self.width - src_x).min(self.width - dst_x) as usize;
+        let ch = h.min(self.height - src_y).min(self.height - dst_y);
+        if cw == 0 || ch == 0 {
+            return;
+        }
+        let stride = self.width as usize;
+        if dst_y > src_y {
+            for row in (0..ch).rev() {
+                let s = ((src_y + row) as usize) * stride + src_x as usize;
+                let d = ((dst_y + row) as usize) * stride + dst_x as usize;
+                self.pixels.copy_within(s..s + cw, d);
+            }
+        } else {
+            for row in 0..ch {
+                let s = ((src_y + row) as usize) * stride + src_x as usize;
+                let d = ((dst_y + row) as usize) * stride + dst_x as usize;
+                self.pixels.copy_within(s..s + cw, d);
+            }
+        }
+    }
+
+    /// Desplaza el lienzo verticalmente (`dy > 0` hacia abajo, `dy < 0` hacia arriba)
+    /// y rellena la franja expuesta con `fill_color`.
+    pub fn scroll_y(&mut self, dy: i32, fill_color: u32) {
+        if dy == 0 || self.width == 0 || self.height == 0 {
+            return;
+        }
+        let abs = dy.unsigned_abs();
+        if abs >= self.height {
+            self.clear(fill_color);
+            return;
+        }
+        let copy_h = self.height - abs;
+        if dy > 0 {
+            self.copy_within(0, 0, self.width, copy_h, 0, abs);
+            self.fill_rect(0, 0, self.width, abs, fill_color);
+        } else {
+            self.copy_within(0, abs, self.width, copy_h, 0, 0);
+            self.fill_rect(0, copy_h, self.width, abs, fill_color);
         }
     }
 
@@ -1002,6 +1099,103 @@ pub mod gpu {
         Index = 3,
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[repr(i32)]
+    pub enum VertexLayout {
+        Pos3Color3 = 1,
+        Pos3Normal3Color3 = 2,
+        Pos3Uv2 = 3,
+        Pos3Normal3Uv2 = 4,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[repr(i32)]
+    pub enum TextureFormat {
+        Rgba8Unorm = 1,
+        R8Unorm = 2,
+    }
+
+    /// Flags para `create_pipeline` y `create_texture_pipeline`.
+    pub const PIPELINE_DEPTH_TEST: i32 = 1 << 0;
+    pub const PIPELINE_CULL_BACK: i32 = 1 << 1;
+    pub const PIPELINE_ALPHA_BLEND: i32 = 1 << 2;
+    pub const PIPELINE_LINE_LIST: i32 = 1 << 3;
+
+    /// Codificador `#![no_std]` sin heap para streams `gpu_submit`.
+    pub struct CommandBuffer<'a> {
+        buf: &'a mut [u8],
+        pos: usize,
+    }
+
+    impl<'a> CommandBuffer<'a> {
+        pub fn new(buf: &'a mut [u8]) -> Self {
+            Self { buf, pos: 0 }
+        }
+
+        pub fn len(&self) -> usize {
+            self.pos
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.pos == 0
+        }
+
+        pub fn as_bytes(&self) -> &[u8] {
+            &self.buf[..self.pos]
+        }
+
+        fn push_bytes(&mut self, tag: u8, fields: &[u32]) -> bool {
+            let need = 1 + fields.len() * 4;
+            if self
+                .pos
+                .checked_add(need)
+                .is_none_or(|end| end > self.buf.len())
+            {
+                return false;
+            }
+            self.buf[self.pos] = tag;
+            let mut off = self.pos + 1;
+            for f in fields {
+                self.buf[off..off + 4].copy_from_slice(&f.to_le_bytes());
+                off += 4;
+            }
+            self.pos = off;
+            true
+        }
+
+        pub fn clear(&mut self, r: f32, g: f32, b: f32, a: f32) -> bool {
+            self.push_bytes(1, &[r.to_bits(), g.to_bits(), b.to_bits(), a.to_bits()])
+        }
+
+        pub fn set_pipeline(&mut self, pipeline: i32) -> bool {
+            self.push_bytes(2, &[pipeline as u32])
+        }
+
+        pub fn set_vertex_buffer(&mut self, slot: u32, buffer: i32) -> bool {
+            self.push_bytes(3, &[slot, buffer as u32])
+        }
+
+        pub fn set_uniform_buffer(&mut self, binding: u32, buffer: i32) -> bool {
+            self.push_bytes(4, &[binding, buffer as u32])
+        }
+
+        pub fn set_index_buffer(&mut self, buffer: i32) -> bool {
+            self.push_bytes(5, &[buffer as u32])
+        }
+
+        pub fn draw(&mut self, vertex_count: u32, first_vertex: u32) -> bool {
+            self.push_bytes(6, &[vertex_count, first_vertex])
+        }
+
+        pub fn draw_indexed(&mut self, index_count: u32, first_index: u32) -> bool {
+            self.push_bytes(7, &[index_count, first_index])
+        }
+
+        pub fn set_scissor_rect(&mut self, x: u32, y: u32, width: u32, height: u32) -> bool {
+            self.push_bytes(8, &[x, y, width, height])
+        }
+    }
+
     pub fn create_buffer(usage: BufferUsage, size: i32) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
@@ -1305,5 +1499,127 @@ mod tests {
         assert_eq!(local::send(1, b"ping"), -1);
         assert_eq!(local::close_conn(1), -1);
         assert_eq!(local::close_listener(1), -1);
+    }
+
+    #[test]
+    fn sdk_gpu_command_buffer_encoding() {
+        use super::gpu;
+
+        let mut raw = [0u8; 40];
+        let mut cmd = gpu::CommandBuffer::new(&mut raw);
+        assert!(cmd.is_empty());
+        assert!(cmd.clear(0.0, 0.5, 1.0, 1.0));
+        assert!(cmd.set_pipeline(7));
+        assert!(cmd.set_vertex_buffer(0, 3));
+        assert!(cmd.draw(6, 0));
+        assert_eq!(cmd.len(), 17 + 5 + 9 + 9);
+        assert_eq!(cmd.as_bytes()[0], 1);
+        assert_eq!(cmd.as_bytes()[17], 2);
+        assert_eq!(cmd.as_bytes()[22], 3);
+        assert_eq!(cmd.as_bytes()[31], 6);
+        assert!(!cmd.draw_indexed(3, 0));
+        assert_eq!(cmd.len(), 40);
+        assert_eq!(gpu::PIPELINE_DEPTH_TEST | gpu::PIPELINE_LINE_LIST, 0b1001);
+    }
+
+    #[test]
+    fn sdk_canvas_copy_within_and_scroll() {
+        use super::{Canvas, rgba};
+
+        let bg = rgba(10, 20, 30, 255);
+        let red = rgba(255, 0, 0, 255);
+        let green = rgba(0, 255, 0, 255);
+        let blue = rgba(0, 0, 255, 255);
+        let mut fb = [bg; 8 * 6];
+        let mut canvas = Canvas::new(&mut fb, 8, 6).unwrap();
+
+        // Copia sin solapamiento.
+        canvas.blit_row(0, 0, &[red, green, blue, red]);
+        assert_eq!(canvas.get_pixel(1, 0), Some(green));
+        canvas.copy_within(0, 0, 4, 1, 4, 3);
+        assert_eq!(canvas.get_pixel(5, 3), Some(green));
+        assert_eq!(canvas.get_pixel(7, 3), Some(red));
+
+        // Solapamiento horizontal derecha e izquierda en la misma fila.
+        canvas.copy_within(0, 0, 4, 1, 2, 0);
+        assert_eq!(canvas.get_pixel(2, 0), Some(red));
+        assert_eq!(canvas.get_pixel(3, 0), Some(green));
+        assert_eq!(canvas.get_pixel(4, 0), Some(blue));
+        canvas.copy_within(2, 0, 4, 1, 1, 0);
+        assert_eq!(canvas.get_pixel(1, 0), Some(red));
+        assert_eq!(canvas.get_pixel(2, 0), Some(green));
+
+        // Solapamiento vertical hacia abajo y hacia arriba.
+        canvas.clear(bg);
+        canvas.fill_rect(0, 0, 8, 2, green);
+        canvas.scroll_y(2, bg);
+        assert_eq!(canvas.get_pixel(0, 0), Some(bg));
+        assert_eq!(canvas.get_pixel(0, 2), Some(green));
+        assert_eq!(canvas.get_pixel(0, 3), Some(green));
+        canvas.scroll_y(-1, red);
+        assert_eq!(canvas.get_pixel(0, 1), Some(green));
+        assert_eq!(canvas.get_pixel(0, 5), Some(red));
+
+        // Recorte seguro en bordes.
+        canvas.blit_row(6, 5, &[blue, blue, blue, blue]);
+        assert_eq!(canvas.get_pixel(6, 5), Some(blue));
+        assert_eq!(canvas.get_pixel(7, 5), Some(blue));
+        canvas.copy_within(6, 5, 10, 10, 7, 5);
+        assert_eq!(canvas.get_pixel(7, 5), Some(blue));
+        assert_eq!(canvas.pixels().len(), 48);
+        canvas.pixels_mut()[0] = blue;
+        assert_eq!(canvas.get_pixel(0, 0), Some(blue));
+    }
+
+    #[test]
+    fn sdk_heap_freelist_reuse_and_oom() {
+        use super::heap::FreeListHeap;
+        use core::alloc::Layout;
+
+        #[repr(align(64))]
+        struct Arena([u8; 4096]);
+
+        let mut arena = Arena([0u8; 4096]);
+        let mut heap = FreeListHeap::new();
+        unsafe {
+            heap.add_region(arena.0.as_mut_ptr(), arena.0.len());
+        }
+
+        // Reutilización > 10x del tamaño de la arena mediante coalescencia.
+        let layout = Layout::from_size_align(512, 16).unwrap();
+        for i in 0..100u8 {
+            let p1 = unsafe { heap.alloc(layout) };
+            let p2 = unsafe { heap.alloc(layout) };
+            assert!(!p1.is_null() && !p2.is_null());
+            assert_eq!((p1 as usize) % 16, 0);
+            assert_eq!((p2 as usize) % 16, 0);
+            unsafe {
+                p1.write_bytes(i, 512);
+                p2.write_bytes(i.wrapping_add(1), 512);
+                heap.dealloc(p1, layout);
+                heap.dealloc(p2, layout);
+            }
+        }
+
+        // Alineación estricta de 64 bytes.
+        let aligned64 = Layout::from_size_align(128, 64).unwrap();
+        let p64 = unsafe { heap.alloc(aligned64) };
+        assert!(!p64.is_null());
+        assert_eq!((p64 as usize) % 64, 0);
+        unsafe {
+            heap.dealloc(p64, aligned64);
+        }
+
+        // OOM limpio sin panics cuando no cabe en la arena.
+        let too_big = Layout::from_size_align(8192, 16).unwrap();
+        assert!(unsafe { heap.alloc(too_big) }.is_null());
+
+        // Tras liberar todo, debe volver a caber un bloque grande casi del tamaño total.
+        let large = Layout::from_size_align(3800, 16).unwrap();
+        let pl = unsafe { heap.alloc(large) };
+        assert!(!pl.is_null());
+        unsafe {
+            heap.dealloc(pl, large);
+        }
     }
 }

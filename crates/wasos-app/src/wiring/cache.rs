@@ -110,6 +110,47 @@ impl crate::CacheBackend for CacheAdapter {
         self.inner.corrupt_for_test(origin, hash)
     }
 
+    fn enable_aot_disk_cache(
+        &mut self,
+        root: &std::path::Path,
+        limits: wasos_protocol::AotCacheLimits,
+    ) -> Result<(), wasos_protocol::CacheError> {
+        self.inner.enable_aot_disk_cache(root, limits)
+    }
+
+    fn aot_enabled(&self) -> bool {
+        self.inner.aot_enabled()
+    }
+
+    fn aot_get(&mut self, wasm: &[u8], engine_fingerprint: [u8; 32]) -> Option<Vec<u8>> {
+        self.inner.aot_get(wasm, engine_fingerprint)
+    }
+
+    fn aot_put(
+        &mut self,
+        wasm: &[u8],
+        engine_fingerprint: [u8; 32],
+        artifact: &[u8],
+    ) -> Result<Option<std::path::PathBuf>, wasos_protocol::CacheError> {
+        self.inner.aot_put(wasm, engine_fingerprint, artifact)
+    }
+
+    fn aot_invalidate(&mut self, wasm: &[u8], engine_fingerprint: [u8; 32]) -> bool {
+        self.inner.aot_invalidate(wasm, engine_fingerprint)
+    }
+
+    fn aot_stats(&self) -> Option<wasos_protocol::AotCacheStats> {
+        self.inner.aot_stats()
+    }
+
+    fn aot_artifact_path(
+        &self,
+        wasm: &[u8],
+        engine_fingerprint: [u8; 32],
+    ) -> Option<std::path::PathBuf> {
+        self.inner.aot_artifact_path(wasm, engine_fingerprint)
+    }
+
     fn stats(&self) -> crate::CacheStats {
         crate::CacheStats {
             entries: self.inner.entry_count(),

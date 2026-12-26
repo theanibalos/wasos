@@ -126,8 +126,10 @@ impl GpuService {
         session: SessionId,
         desc: GpuTextureDesc,
     ) -> Result<GpuHandle, GpuError> {
+        let mut effective = self.effective_session_limits(session);
+        effective.max_total_vram_bytes = self.effective_total_vram_limit();
         let size = desc.vram_bytes(
-            &self.limits,
+            &effective,
             self.session_vram_bytes(session),
             self.total_vram_bytes,
         )?;
@@ -135,7 +137,7 @@ impl GpuService {
         if self
             .session_counts
             .get(&session.0)
-            .is_some_and(|c| c.buffers + c.textures >= self.limits.max_buffers_per_session)
+            .is_some_and(|c| c.buffers + c.textures >= effective.max_buffers_per_session)
         {
             return Err(GpuError::QuotaExceeded);
         }
@@ -193,6 +195,9 @@ impl GpuService {
         bytes_per_row: u32,
         data: &[u8],
     ) -> Result<(), GpuError> {
+        let budget = self
+            .effective_session_limits(session)
+            .max_session_vram_bytes;
         let state = self.state.as_mut().ok_or(GpuError::InvalidHandle)?;
         let tex = state.owned_texture(session, handle)?;
         if bytes_per_row as usize != tex.desc.width as usize * tex.desc.format.bytes_per_pixel()
@@ -204,7 +209,6 @@ impl GpuService {
         // Un coste mínimo limita el número de transferencias diminutas por lote.
         let row = bytes_per_row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let charge = (row as usize * tex.desc.height as usize).max(64 * 1024);
-        let budget = wasos_protocol::GPU_DEFAULT_SESSION_VRAM_BYTES;
         if state.upload_bytes > 0 && state.upload_bytes + charge > budget {
             let index = state.queue.submit([]);
             state

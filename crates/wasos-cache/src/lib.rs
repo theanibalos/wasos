@@ -1,8 +1,14 @@
-//! Caché en memoria direccionada por contenido SHA-256 con publicación atómica y aislamiento por origen.
+//! Caché en memoria direccionada por contenido SHA-256 con publicación atómica y aislamiento por origen,
+//! más caché opcional en disco de artefactos AOT verificados con BLAKE3 (`AOT01`).
+
+pub mod aot;
+pub use aot::AotDiskCache;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
 use wasos_protocol::{
-    CacheError, CacheLimits, ContentHash, Provider, SessionId, StagingId, VerifiedOrigin, sha256,
+    AotCacheLimits, AotCacheStats, CacheError, CacheLimits, ContentHash, Provider, SessionId,
+    StagingId, VerifiedOrigin, sha256,
 };
 
 pub const CACHE_PROVIDER_ID: u64 = 13;
@@ -24,6 +30,7 @@ pub struct ContentCache {
     order: VecDeque<(String, ContentHash)>,
     staging: BTreeMap<StagingId, StagedWrite>,
     cross_origin_grants: BTreeMap<(String, ContentHash), String>,
+    aot: Option<AotDiskCache>,
 }
 
 impl Default for ContentCache {
@@ -52,6 +59,7 @@ impl ContentCache {
             order: VecDeque::new(),
             staging: BTreeMap::new(),
             cross_origin_grants: BTreeMap::new(),
+            aot: None,
         }
     }
 
@@ -69,7 +77,54 @@ impl ContentCache {
             order: VecDeque::new(),
             staging: BTreeMap::new(),
             cross_origin_grants: BTreeMap::new(),
+            aot: None,
         })
+    }
+
+    pub fn enable_aot_disk_cache(
+        &mut self,
+        root: &Path,
+        limits: AotCacheLimits,
+    ) -> Result<(), CacheError> {
+        let disk = AotDiskCache::open(root, limits)?;
+        self.aot = Some(disk);
+        Ok(())
+    }
+
+    pub fn aot_enabled(&self) -> bool {
+        self.aot.is_some()
+    }
+
+    pub fn aot_get(&mut self, wasm: &[u8], engine_fingerprint: [u8; 32]) -> Option<Vec<u8>> {
+        self.aot.as_mut()?.get(wasm, engine_fingerprint)
+    }
+
+    pub fn aot_put(
+        &mut self,
+        wasm: &[u8],
+        engine_fingerprint: [u8; 32],
+        artifact: &[u8],
+    ) -> Result<Option<PathBuf>, CacheError> {
+        let Some(disk) = self.aot.as_mut() else {
+            return Ok(None);
+        };
+        disk.put(wasm, engine_fingerprint, artifact).map(Some)
+    }
+
+    pub fn aot_invalidate(&mut self, wasm: &[u8], engine_fingerprint: [u8; 32]) -> bool {
+        self.aot
+            .as_mut()
+            .is_some_and(|disk| disk.invalidate(wasm, engine_fingerprint))
+    }
+
+    pub fn aot_stats(&self) -> Option<AotCacheStats> {
+        self.aot.as_ref().map(AotDiskCache::stats)
+    }
+
+    pub fn aot_artifact_path(&self, wasm: &[u8], engine_fingerprint: [u8; 32]) -> Option<PathBuf> {
+        self.aot
+            .as_ref()
+            .map(|disk| disk.artifact_path(wasm, engine_fingerprint))
     }
 
     pub fn limits(&self) -> CacheLimits {

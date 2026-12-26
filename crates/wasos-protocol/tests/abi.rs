@@ -289,8 +289,50 @@ fn responsive_abi_types() {
     );
 
     let limits = AbiLimits::default();
-    assert_eq!(limits.max_memory_bytes, 8 * 1024 * 1024);
+    assert_eq!(
+        limits.max_instances,
+        wasos_protocol::ABI_DEFAULT_MAX_INSTANCES
+    );
+    assert_eq!(
+        limits.max_memory_bytes,
+        wasos_protocol::ABI_DEFAULT_MEMORY_BYTES
+    );
+    assert_eq!(
+        limits.max_module_bytes,
+        wasos_protocol::ABI_DEFAULT_MODULE_BYTES
+    );
     assert_eq!(limits.max_fuel_per_frame, 20_000_000);
+    assert_eq!(limits.max_init_ms, wasos_protocol::ABI_DEFAULT_INIT_MS);
+    assert_eq!(limits.max_frame_ms, wasos_protocol::ABI_DEFAULT_FRAME_MS);
+    assert!(limits.with_max_memory_bytes(ABI_MAX_MEMORY_BYTES).is_ok());
+    assert_eq!(
+        limits.with_max_memory_bytes(ABI_MAX_MEMORY_BYTES + 1),
+        Err(AbiError::InvalidLimits)
+    );
+    let heavy = AbiLimits::heavy_app_profile();
+    assert_eq!(
+        heavy.max_memory_bytes,
+        wasos_protocol::ABI_HEAVY_MEMORY_BYTES
+    );
+    assert_eq!(heavy.max_module_bytes, ABI_MAX_MODULE_BYTES);
+    assert_eq!(heavy.max_instances, 32);
+    assert!(AbiError::Timeout.diagnostic_es(&limits).contains("tiempo"));
+    assert!(
+        AbiError::InvalidModule
+            .diagnostic_es(&limits)
+            .contains("8 MiB")
+    );
+    assert!(limits.with_timeouts(500, 100).is_ok());
+    assert_eq!(limits.with_timeouts(0, 100), Err(AbiError::InvalidLimits));
+    assert_eq!(limits.with_timeouts(500, 0), Err(AbiError::InvalidLimits));
+    assert_eq!(
+        limits.with_timeouts(wasos_protocol::ABI_MAX_INIT_MS + 1, 100),
+        Err(AbiError::InvalidLimits)
+    );
+    assert_eq!(
+        limits.with_timeouts(500, wasos_protocol::ABI_MAX_FRAME_MS + 1),
+        Err(AbiError::InvalidLimits)
+    );
 
     let nav_evs = [
         DisplayEvent::AddressCursorLeft,

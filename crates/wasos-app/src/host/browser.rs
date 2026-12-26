@@ -125,6 +125,11 @@ impl Host {
         let origin = Self::origin_for_url(&url)?;
         let route = AppRoute::parse(url.path_and_query()).map_err(LoadError::Nav)?;
 
+        let prev_origin = self.nav_current(session).ok().flatten().map(|e| e.origin);
+        if prev_origin.as_ref().is_some_and(|po| po != &origin) {
+            self.revoke_session_abi_profile(session);
+        }
+
         if !record_nav {
             let cur = self
                 .nav_current(session)
@@ -206,6 +211,10 @@ impl Host {
             return Err(LoadError::Unavailable);
         }
         let route = AppRoute::parse("/local.wasm").map_err(LoadError::Nav)?;
+        let prev_origin = self.nav_current(session).ok().flatten().map(|e| e.origin);
+        if prev_origin.as_ref().is_some_and(|po| po != &origin) {
+            self.revoke_session_abi_profile(session);
+        }
         let hash = sha256(bytes);
         let bytes_len = bytes.len();
         let _provisional = ProvisionalLoadGuard::acquire(self, session)?;

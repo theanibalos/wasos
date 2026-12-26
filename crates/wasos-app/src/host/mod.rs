@@ -164,6 +164,7 @@ pub struct Host {
     cache: RefCell<Option<(u64, Box<dyn CacheBackend>)>>,
     blocks: RefCell<Option<(u64, Box<dyn BlocksBackend>)>>,
     abi: RefCell<Option<(u64, Box<dyn AbiBackend>)>>,
+    session_abi_limits: RefCell<BTreeMap<u64, wasos_protocol::AbiLimits>>,
     display: RefCell<Option<(u64, Box<dyn DisplayBackend>)>>,
     gpu: RefCell<Option<(u64, Box<dyn GpuBackend>)>>,
     audio: RefCell<Option<(u64, Box<dyn AudioBackend>)>>,
@@ -243,6 +244,9 @@ impl Host {
             && let Some((_, backend)) = abi.as_mut()
         {
             backend.clear_all();
+        }
+        if let Ok(mut limits) = self.session_abi_limits.try_borrow_mut() {
+            limits.clear();
         }
         if let Ok(mut audio) = self.audio.try_borrow_mut()
             && let Some((_, backend)) = audio.as_mut()
@@ -330,6 +334,9 @@ impl Host {
         if let Some((_, backend)) = self.abi.borrow_mut().as_mut() {
             backend.close_session(sid);
         }
+        if let Ok(mut limits) = self.session_abi_limits.try_borrow_mut() {
+            limits.remove(&sid.0);
+        }
         self.close_media_playbacks_for_session(sid);
         if let Some((_, backend)) = self.media.borrow_mut().as_mut() {
             backend.close_session(sid);
@@ -339,6 +346,7 @@ impl Host {
         }
         if let Some((_, backend)) = self.gpu.borrow_mut().as_mut() {
             backend.close_session(sid);
+            backend.clear_session_limits(sid);
         }
         if let Some((_, backend)) = self.blocks.borrow_mut().as_mut() {
             backend.close_session(sid);

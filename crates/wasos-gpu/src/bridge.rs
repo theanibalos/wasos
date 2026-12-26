@@ -20,26 +20,28 @@ impl GpuBridge for GpuService {
             .checked_add(3)
             .map(|v| v & !3)
             .ok_or(GpuError::QuotaExceeded)?;
-        if aligned > self.limits.max_buffer_bytes {
+        let sess_limits = self.effective_session_limits(session);
+        let total_limit = self.effective_total_vram_limit();
+        if aligned > sess_limits.max_buffer_bytes {
             return Err(GpuError::QuotaExceeded);
         }
 
         let cur = self.session_counts.get(&session.0);
         let cur_buffers = cur.map_or(0, |c| c.buffers + c.textures);
         let cur_vram = cur.map_or(0, |c| c.vram_bytes);
-        if cur_buffers >= self.limits.max_buffers_per_session {
+        if cur_buffers >= sess_limits.max_buffers_per_session {
             return Err(GpuError::QuotaExceeded);
         }
         if cur_vram
             .checked_add(aligned)
-            .is_none_or(|v| v > self.limits.max_session_vram_bytes)
+            .is_none_or(|v| v > sess_limits.max_session_vram_bytes)
         {
             return Err(GpuError::QuotaExceeded);
         }
         if self
             .total_vram_bytes
             .checked_add(aligned)
-            .is_none_or(|v| v > self.limits.max_total_vram_bytes)
+            .is_none_or(|v| v > total_limit)
         {
             return Err(GpuError::QuotaExceeded);
         }
@@ -150,13 +152,14 @@ impl GpuBridge for GpuService {
         if wgsl.is_empty() {
             return Err(GpuError::ShaderInvalid);
         }
-        if wgsl.len() > self.limits.max_shader_bytes {
+        let sess_limits = self.effective_session_limits(session);
+        if wgsl.len() > sess_limits.max_shader_bytes {
             return Err(GpuError::QuotaExceeded);
         }
         let cur_counts = self.session_counts.get(&session.0);
         let cur_shaders = cur_counts.map_or(0, |c| c.shaders);
         let cur_compiles = cur_counts.map_or(0, |c| c.shader_compiles);
-        if cur_shaders >= self.limits.max_shaders_per_session
+        if cur_shaders >= sess_limits.max_shaders_per_session
             || cur_compiles >= self.budget.max_shader_compiles_per_session
             || self.total_shader_compiles >= self.budget.max_shader_compiles_global
         {
@@ -211,7 +214,8 @@ impl GpuBridge for GpuService {
         {
             return Err(GpuError::QuotaExceeded);
         }
-        let cmds = decode_gpu_commands(cmd_bytes, &self.limits)?;
+        let sess_limits = self.effective_session_limits(session);
+        let cmds = decode_gpu_commands(cmd_bytes, &sess_limits)?;
         self.ensure_device()?;
         let state = self.state.as_ref().ok_or(GpuError::DeviceUnavailable)?;
 

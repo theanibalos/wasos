@@ -5,7 +5,7 @@ use crate::abi_shm::{
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use crate::sandbox::{NamespacedChild, spawn_isolated_process};
 use crate::{
-    ABI_CPU_LIMIT_SECS, MAX_BYTES, SandboxConfig, ValidatedAbiModule,
+    ABI_CPU_LIMIT_SECS, EpochTicker, GuestThreadPool, SandboxConfig, ValidatedAbiModule,
     abi::AbiInstance,
     abi_ipc::{
         ABI_IPC_HEADER_BYTES, AbiBridgeOutcome, AbiIpcError, AbiRpcClass, AbiRpcDispatcher,
@@ -35,7 +35,7 @@ use crate::{
         decode_input_error, decode_local_server_error, decode_media_error, decode_storage_error,
         decode_ws_error,
     },
-    apply_sandbox_with_config,
+    apply_sandbox_with_config_and_hook,
 };
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -46,6 +46,7 @@ use std::{
     io::{self, Read, Write},
     path::PathBuf,
     process::ExitCode,
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -100,6 +101,7 @@ fn encode_error(err: AbiError) -> u8 {
         AbiError::MissingExport => 5,
         AbiError::MemoryOutOfBounds => 6,
         AbiError::OutOfFuel => 7,
+        AbiError::Timeout => 17,
         AbiError::InvalidSurfaceDimensions => 8,
         AbiError::InvalidLog => 9,
         AbiError::InvalidNavTarget => 10,
@@ -121,6 +123,7 @@ fn decode_error(code: u8) -> Result<AbiError, io::Error> {
         5 => Ok(AbiError::MissingExport),
         6 => Ok(AbiError::MemoryOutOfBounds),
         7 => Ok(AbiError::OutOfFuel),
+        17 => Ok(AbiError::Timeout),
         8 => Ok(AbiError::InvalidSurfaceDimensions),
         9 => Ok(AbiError::InvalidLog),
         10 => Ok(AbiError::InvalidNavTarget),
@@ -146,9 +149,7 @@ fn make_frame(
 ) -> io::Result<AbiRpcFrame> {
     let class = match (kind, op) {
         (AbiRpcKind::HostCommand, OP_DESTROY)
-        | (AbiRpcKind::HostReply, OP_REP_SPAWN_OK | OP_REP_DESTROY_OK | OP_REP_ERR) => {
-            AbiRpcClass::Control
-        }
+        | (AbiRpcKind::HostReply, OP_REP_DESTROY_OK | OP_REP_ERR) => AbiRpcClass::Control,
         _ => AbiRpcClass::for_payload_len(payload.len()),
     };
     AbiRpcFrame::new(class, kind, op, correlation_id, payload)
@@ -402,33 +403,75 @@ fn push_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+const SPAWN_AOT_FLAG_CAPTURE: u8 = 0x01;
+const SPAWN_AOT_FLAG_PRECOMPILED: u8 = 0x02;
+
 fn encode_spawn(
     owner: SessionId,
     width: u32,
     height: u32,
     limits: AbiLimits,
     wasm: &[u8],
+    precompiled: Option<&[u8]>,
+    capture_aot: bool,
 ) -> io::Result<Vec<u8>> {
-    if wasm.len() > MAX_BYTES {
+    if wasm.len() > limits.max_module_bytes || wasm.len() > wasos_protocol::ABI_MAX_MODULE_BYTES {
         return Err(invalid_data("módulo Wasm excede límite"));
     }
-    let mut out = Vec::with_capacity(64 + wasm.len());
+    let pre_len = precompiled.map_or(0, <[u8]>::len);
+    if pre_len > wasos_protocol::ABI_MAX_AOT_ARTIFACT_BYTES {
+        return Err(invalid_data("artefacto AOT excede límite"));
+    }
+    let mut flags = 0u8;
+    if capture_aot {
+        flags |= SPAWN_AOT_FLAG_CAPTURE;
+    }
+    if precompiled.is_some() {
+        flags |= SPAWN_AOT_FLAG_PRECOMPILED;
+    }
+    let mut out = Vec::with_capacity(
+        77 + wasm.len()
+            + if precompiled.is_some() {
+                4 + pre_len
+            } else {
+                0
+            },
+    );
     out.extend_from_slice(&owner.0.to_le_bytes());
     out.extend_from_slice(&width.to_le_bytes());
     out.extend_from_slice(&height.to_le_bytes());
     out.extend_from_slice(&(limits.max_instances as u32).to_le_bytes());
     out.extend_from_slice(&(limits.max_memory_bytes as u64).to_le_bytes());
+    out.extend_from_slice(&(limits.max_module_bytes as u64).to_le_bytes());
     out.extend_from_slice(&limits.max_fuel_per_init.to_le_bytes());
     out.extend_from_slice(&limits.max_fuel_per_frame.to_le_bytes());
+    out.extend_from_slice(&limits.max_init_ms.to_le_bytes());
+    out.extend_from_slice(&limits.max_frame_ms.to_le_bytes());
     out.extend_from_slice(&limits.max_surface_width.to_le_bytes());
     out.extend_from_slice(&limits.max_surface_height.to_le_bytes());
     out.extend_from_slice(&(limits.max_log_bytes as u32).to_le_bytes());
     out.extend_from_slice(&(limits.max_logs_per_frame as u32).to_le_bytes());
+    out.extend_from_slice(&limits.max_guest_threads.to_le_bytes());
     push_bytes(&mut out, wasm)?;
+    out.push(flags);
+    if let Some(cwasm) = precompiled {
+        push_bytes(&mut out, cwasm)?;
+    }
     Ok(out)
 }
 
-fn decode_spawn(payload: &[u8]) -> io::Result<(SessionId, u32, u32, AbiLimits, Vec<u8>)> {
+#[allow(clippy::type_complexity)]
+fn decode_spawn(
+    payload: &[u8],
+) -> io::Result<(
+    SessionId,
+    u32,
+    u32,
+    AbiLimits,
+    Vec<u8>,
+    Option<Vec<u8>>,
+    bool,
+)> {
     let mut c = Cursor::new(payload);
     let owner = SessionId(c.read_u64()?);
     let width = c.read_u32()?;
@@ -436,13 +479,33 @@ fn decode_spawn(payload: &[u8]) -> io::Result<(SessionId, u32, u32, AbiLimits, V
     let max_instances = c.read_u32()? as usize;
     let max_memory_bytes =
         usize::try_from(c.read_u64()?).map_err(|_| invalid_data("max_memory_bytes inválido"))?;
+    let max_module_bytes =
+        usize::try_from(c.read_u64()?).map_err(|_| invalid_data("max_module_bytes inválido"))?;
     let max_fuel_per_init = c.read_u64()?;
     let max_fuel_per_frame = c.read_u64()?;
+    let max_init_ms = c.read_u32()?;
+    let max_frame_ms = c.read_u32()?;
     let max_surface_width = c.read_u32()?;
     let max_surface_height = c.read_u32()?;
     let max_log_bytes = c.read_u32()? as usize;
     let max_logs_per_frame = c.read_u32()? as usize;
-    let wasm = c.read_bytes(MAX_BYTES)?.to_vec();
+    let max_guest_threads = c.read_u32()?;
+    let wasm = c
+        .read_bytes(max_module_bytes.min(wasos_protocol::ABI_MAX_MODULE_BYTES))?
+        .to_vec();
+    let aot_flags = c.read_u8()?;
+    if aot_flags & !(SPAWN_AOT_FLAG_CAPTURE | SPAWN_AOT_FLAG_PRECOMPILED) != 0 {
+        return Err(invalid_data("flags AOT inválidos"));
+    }
+    let capture_aot = aot_flags & SPAWN_AOT_FLAG_CAPTURE != 0;
+    let precompiled = if aot_flags & SPAWN_AOT_FLAG_PRECOMPILED != 0 {
+        Some(
+            c.read_bytes(wasos_protocol::ABI_MAX_AOT_ARTIFACT_BYTES)?
+                .to_vec(),
+        )
+    } else {
+        None
+    };
     c.finish()?;
     let limits = AbiLimits::new(
         max_instances,
@@ -454,8 +517,46 @@ fn decode_spawn(payload: &[u8]) -> io::Result<(SessionId, u32, u32, AbiLimits, V
         max_log_bytes,
         max_logs_per_frame,
     )
+    .and_then(|l| l.with_max_module_bytes(max_module_bytes))
+    .and_then(|l| l.with_timeouts(max_init_ms, max_frame_ms))
+    .and_then(|l| l.with_max_guest_threads(max_guest_threads))
     .map_err(|_| invalid_data("límites ABI inválidos"))?;
-    Ok((owner, width, height, limits, wasm))
+    Ok((owner, width, height, limits, wasm, precompiled, capture_aot))
+}
+
+fn encode_spawn_ok(aot_used: bool, artifact: Option<&[u8]>) -> io::Result<Vec<u8>> {
+    let art_len = artifact.map_or(0, <[u8]>::len);
+    if art_len > wasos_protocol::ABI_MAX_AOT_ARTIFACT_BYTES {
+        return Err(invalid_data("artefacto AOT excede límite"));
+    }
+    let mut out = Vec::with_capacity(5 + art_len);
+    out.push(u8::from(aot_used));
+    out.extend_from_slice(&(art_len as u32).to_le_bytes());
+    if let Some(bytes) = artifact {
+        out.extend_from_slice(bytes);
+    }
+    Ok(out)
+}
+
+fn decode_spawn_ok(payload: &[u8]) -> io::Result<(bool, Option<Vec<u8>>)> {
+    let mut c = Cursor::new(payload);
+    let used_byte = c.read_u8()?;
+    let aot_used = match used_byte {
+        0 => false,
+        1 => true,
+        _ => return Err(invalid_data("flag aot_used inválido")),
+    };
+    let art_len = c.read_u32()? as usize;
+    if art_len > wasos_protocol::ABI_MAX_AOT_ARTIFACT_BYTES {
+        return Err(invalid_data("artefacto AOT excede límite"));
+    }
+    let artifact = if art_len > 0 {
+        Some(c.take(art_len)?.to_vec())
+    } else {
+        None
+    };
+    c.finish()?;
+    Ok((aot_used, artifact))
 }
 
 #[cfg(test)]
@@ -779,19 +880,71 @@ fn decode_frame_report_with_shm(
     })
 }
 
+/// Parser estricto de argumentos extra tras `--abi-child`.
+/// Acepta opcionalmente `--shm-slots` (máx. 1 vez) y `--threads=<N>` (máx. 1 vez,
+/// con `1 <= N <= ABI_MAX_GUEST_THREADS`).
+pub fn parse_abi_child_args(args: &[OsString]) -> Result<(bool, u32), ()> {
+    let mut shm = false;
+    let mut threads: Option<u32> = None;
+    for arg in args {
+        let Some(text) = arg.to_str() else {
+            return Err(());
+        };
+        if text == "--shm-slots" {
+            if shm {
+                return Err(());
+            }
+            shm = true;
+        } else if let Some(val) = text.strip_prefix("--threads=") {
+            if threads.is_some() || val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(());
+            }
+            let parsed = val.parse::<u32>().map_err(|_| ())?;
+            if parsed == 0 || parsed > wasos_protocol::ABI_MAX_GUEST_THREADS {
+                return Err(());
+            }
+            threads = Some(parsed);
+        } else {
+            return Err(());
+        }
+    }
+    Ok((shm, threads.unwrap_or(0)))
+}
+
+/// Punto de entrada unificado para `--abi-child [--shm-slots] [--threads=N]`.
+pub fn run_abi_child_from_args(args: &[OsString]) -> ExitCode {
+    let Ok((shm, max_threads)) = parse_abi_child_args(args) else {
+        return ExitCode::FAILURE;
+    };
+    if shm {
+        run_abi_child_shm_stdio_with_threads(max_threads)
+    } else {
+        run_abi_child_stdio_with_threads(max_threads)
+    }
+}
+
 /// Bucle principal del subproceso aislado de una instancia `wasos_v0` (`--abi-child`).
 pub fn run_abi_child_stdio() -> ExitCode {
+    run_abi_child_stdio_with_threads(0)
+}
+
+/// Bucle principal del subproceso aislado con pool opcional de hilos guest pre-creados.
+pub fn run_abi_child_stdio_with_threads(max_threads: u32) -> ExitCode {
     let cfg = SandboxConfig {
         cpu_limit_secs: Some(ABI_CPU_LIMIT_SECS),
         allowed_extra_fds: &[],
         setup_mount_isolation: true,
     };
-    if apply_sandbox_with_config(cfg).is_err() {
+    let Ok((ticker, pool)) = apply_sandbox_with_config_and_hook(cfg, || {
+        let ticker = EpochTicker::new()?;
+        let pool = GuestThreadPool::new(max_threads)?;
+        Ok((ticker, pool))
+    }) else {
         return ExitCode::FAILURE;
-    }
+    };
     let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
-    if serve_abi_stdio_with_shm(&mut stdin, &mut stdout, None).is_ok() {
+    if serve_abi_stdio_with_shm_and_threads(&mut stdin, &mut stdout, None, &ticker, pool).is_ok() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -800,6 +953,11 @@ pub fn run_abi_child_stdio() -> ExitCode {
 
 /// Bucle principal del subproceso aislado con dos slots `memfd` (`--abi-child --shm-slots`).
 pub fn run_abi_child_shm_stdio() -> ExitCode {
+    run_abi_child_shm_stdio_with_threads(0)
+}
+
+/// Bucle principal del subproceso aislado con `memfd` y pool opcional de hilos guest.
+pub fn run_abi_child_shm_stdio_with_threads(max_threads: u32) -> ExitCode {
     const SHM_FDS: &[i32] = &[ABI_SHM_SLOT0_FD, ABI_SHM_SLOT1_FD];
     // Mapear y validar sellos de los memfd antes de activar seccomp (que bloquea `fcntl`).
     let Ok(mut slots) = ChildSharedSlots::from_inherited_fds() else {
@@ -810,12 +968,24 @@ pub fn run_abi_child_shm_stdio() -> ExitCode {
         allowed_extra_fds: SHM_FDS,
         setup_mount_isolation: true,
     };
-    if apply_sandbox_with_config(cfg).is_err() {
+    let Ok((ticker, pool)) = apply_sandbox_with_config_and_hook(cfg, || {
+        let ticker = EpochTicker::new()?;
+        let pool = GuestThreadPool::new(max_threads)?;
+        Ok((ticker, pool))
+    }) else {
         return ExitCode::FAILURE;
-    }
+    };
     let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
-    if serve_abi_stdio_with_shm(&mut stdin, &mut stdout, Some(&mut slots)).is_ok() {
+    if serve_abi_stdio_with_shm_and_threads(
+        &mut stdin,
+        &mut stdout,
+        Some(&mut slots),
+        &ticker,
+        pool,
+    )
+    .is_ok()
+    {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -2506,13 +2676,27 @@ impl<R: Read, W: Write> MediaAbiBridge for ChildMediaBridge<'_, R, W> {
 
 #[cfg(test)]
 pub(crate) fn serve_abi_stdio(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
-    serve_abi_stdio_with_shm(input, output, None)
+    let ticker = EpochTicker::new()?;
+    serve_abi_stdio_with_shm(input, output, None, &ticker)
 }
 
+#[cfg(test)]
 fn serve_abi_stdio_with_shm(
     input: &mut impl Read,
     output: &mut impl Write,
+    shm_slots: Option<&mut ChildSharedSlots>,
+    ticker: &EpochTicker,
+) -> io::Result<()> {
+    let pool = GuestThreadPool::new(0)?;
+    serve_abi_stdio_with_shm_and_threads(input, output, shm_slots, ticker, pool)
+}
+
+fn serve_abi_stdio_with_shm_and_threads(
+    input: &mut impl Read,
+    output: &mut impl Write,
     mut shm_slots: Option<&mut ChildSharedSlots>,
+    ticker: &EpochTicker,
+    thread_pool: Arc<GuestThreadPool>,
 ) -> io::Result<()> {
     let mut instance: Option<AbiInstance> = None;
     let mut next_bridge_corr: u64 = (1u64 << 63) | 1;
@@ -2536,7 +2720,18 @@ fn serve_abi_stdio_with_shm(
                     )?;
                     continue;
                 }
-                let (owner, width, height, limits, wasm) = decode_spawn(&payload)?;
+                let (owner, width, height, limits, wasm, precompiled, capture_aot) =
+                    decode_spawn(&payload)?;
+                if limits.max_guest_threads > thread_pool.capacity() {
+                    write_frame(
+                        output,
+                        AbiRpcKind::HostReply,
+                        OP_REP_ERR,
+                        corr,
+                        vec![encode_error(AbiError::InvalidLimits)],
+                    )?;
+                    continue;
+                }
                 let spawn_res = {
                     let bus = ChildIpcBus::new(input, output, &mut next_bridge_corr);
                     let mut child_gpu = ChildGpuBridge(&bus);
@@ -2548,12 +2743,20 @@ fn serve_abi_stdio_with_shm(
                     let mut child_clipboard = ChildClipboardBridge(&bus);
                     let mut child_media = ChildMediaBridge(&bus);
                     let mut child_storage = ChildStorageBridge(&bus);
-                    ValidatedAbiModule::parse(&wasm).and_then(|validated| {
+                    ValidatedAbiModule::parse_with_limits(&wasm, &limits).and_then(|validated| {
                         let engine = AbiInstance::build_engine(&limits)?;
-                        AbiInstance::instantiate_with_storage(
+                        let (module, captured_aot, aot_used) =
+                            AbiInstance::compile_or_deserialize_module(
+                                &engine,
+                                &validated,
+                                precompiled.as_deref(),
+                                capture_aot,
+                            )?;
+                        let inst = AbiInstance::instantiate_module_with_threads(
                             owner,
                             &engine,
-                            &validated,
+                            &module,
+                            validated.on_demand,
                             limits,
                             width,
                             height,
@@ -2566,15 +2769,20 @@ fn serve_abi_stdio_with_shm(
                             Some(&mut child_clipboard),
                             Some(&mut child_media),
                             Some(&mut child_storage),
-                        )
+                            ticker,
+                            Some(Arc::clone(&thread_pool)),
+                        )?;
+                        Ok((inst, captured_aot, aot_used))
                     })
                 };
                 match spawn_res {
-                    Ok(inst) => {
+                    Ok((inst, captured_aot, aot_used)) => {
                         instance = Some(inst);
-                        write_frame(output, AbiRpcKind::HostReply, OP_REP_SPAWN_OK, corr, vec![])?;
+                        let reply = encode_spawn_ok(aot_used, captured_aot.as_deref())?;
+                        write_frame(output, AbiRpcKind::HostReply, OP_REP_SPAWN_OK, corr, reply)?;
                     }
                     Err(err) => {
+                        let stuck = err == AbiError::Timeout && thread_pool.has_stuck();
                         write_frame(
                             output,
                             AbiRpcKind::HostReply,
@@ -2582,6 +2790,10 @@ fn serve_abi_stdio_with_shm(
                             corr,
                             vec![encode_error(err)],
                         )?;
+                        if stuck {
+                            let _ = output.flush();
+                            return Ok(());
+                        }
                     }
                 }
             }
@@ -2610,7 +2822,7 @@ fn serve_abi_stdio_with_shm(
                     let mut child_media = ChildMediaBridge(&bus);
                     let mut child_storage = ChildStorageBridge(&bus);
                     let mut child_local_server = ChildLocalServerBridge(&bus);
-                    inst.step_frame_with_local_server(
+                    inst.step_frame_with_local_server_and_ticker(
                         dt_ms,
                         now_ms,
                         events,
@@ -2624,6 +2836,7 @@ fn serve_abi_stdio_with_shm(
                         Some(&mut child_media),
                         Some(&mut child_storage),
                         Some(&mut child_local_server),
+                        Some(ticker),
                     )
                 };
                 match step_res {
@@ -2643,6 +2856,7 @@ fn serve_abi_stdio_with_shm(
                         )?;
                     }
                     Err(err) => {
+                        let stuck = inst.has_stuck_thread() || thread_pool.has_stuck();
                         write_frame(
                             output,
                             AbiRpcKind::HostReply,
@@ -2650,6 +2864,10 @@ fn serve_abi_stdio_with_shm(
                             corr,
                             vec![encode_error(err)],
                         )?;
+                        if stuck {
+                            let _ = output.flush();
+                            return Ok(());
+                        }
                     }
                 }
             }
@@ -2938,6 +3156,7 @@ impl Drop for ChildProcess {
 struct ManagedProcessInstance {
     on_demand: bool,
     owner: SessionId,
+    limits: AbiLimits,
     surface_bytes: usize,
     process: ChildProcess,
 }
@@ -3108,14 +3327,53 @@ impl ProcessAbiManager {
         height: u32,
         dispatcher: Option<&mut dyn AbiRpcDispatcher>,
     ) -> Result<AbiInstanceId, AbiError> {
+        self.spawn_with_limits_and_dispatcher(owner, bytes, width, height, None, dispatcher)
+    }
+
+    pub fn spawn_with_limits_and_dispatcher(
+        &mut self,
+        owner: SessionId,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        limits_override: Option<AbiLimits>,
+        dispatcher: Option<&mut dyn AbiRpcDispatcher>,
+    ) -> Result<AbiInstanceId, AbiError> {
+        let (id, _, _) = self.spawn_with_limits_aot_and_dispatcher(
+            owner,
+            bytes,
+            width,
+            height,
+            limits_override,
+            None,
+            false,
+            dispatcher,
+        )?;
+        Ok(id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_limits_aot_and_dispatcher(
+        &mut self,
+        owner: SessionId,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        limits_override: Option<AbiLimits>,
+        precompiled: Option<&[u8]>,
+        capture_aot: bool,
+        dispatcher: Option<&mut dyn AbiRpcDispatcher>,
+    ) -> Result<(AbiInstanceId, Option<Vec<u8>>, bool), AbiError> {
+        let effective_limits = match limits_override {
+            Some(ov) => ov.validate()?,
+            None => self.limits,
+        };
         if self.instances.len() >= self.limits.max_instances {
             return Err(AbiError::InstanceLimitExceeded);
         }
         // El padre obtiene la marca del binario validado, nunca de la respuesta IPC.
-        let max_module_bytes = self.limits.max_module_bytes.min(MAX_BYTES);
-        let on_demand =
-            ValidatedAbiModule::parse_with_max_bytes(bytes, max_module_bytes)?.on_demand;
-        let surface_bytes = self.limits.validate_surface_bytes(width, height)?;
+        let on_demand = ValidatedAbiModule::parse_with_limits(bytes, &effective_limits)?.on_demand;
+        let surface_bytes = effective_limits.validate_surface_bytes(width, height)?;
         let new_aggregate = self
             .used_aggregate_surface_bytes
             .checked_add(surface_bytes)
@@ -3128,11 +3386,26 @@ impl ProcessAbiManager {
             .checked_add(1)
             .ok_or(AbiError::InstanceLimitExceeded)?;
 
-        let payload = encode_spawn(owner, width, height, self.limits, bytes)
-            .map_err(|_| AbiError::InvalidModule)?;
+        let payload = encode_spawn(
+            owner,
+            width,
+            height,
+            effective_limits,
+            bytes,
+            precompiled,
+            capture_aot,
+        )
+        .map_err(|_| AbiError::InvalidModule)?;
+        let mut spawn_args = self.args.clone();
+        if effective_limits.max_guest_threads > 0 {
+            spawn_args.push(OsString::from(format!(
+                "--threads={}",
+                effective_limits.max_guest_threads
+            )));
+        }
         let mut process = ChildProcess::spawn(
             &self.program,
-            &self.args,
+            &spawn_args,
             self.transport_mode,
             self.force_deny_ns,
         )?;
@@ -3151,7 +3424,14 @@ impl ProcessAbiManager {
             }
         };
         match rep_tag {
-            OP_REP_SPAWN_OK if rep_payload.is_empty() => {
+            OP_REP_SPAWN_OK => {
+                let (aot_used, captured_aot) = match decode_spawn_ok(&rep_payload) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        process.kill_and_wait();
+                        return Err(AbiError::ExecutionFailed);
+                    }
+                };
                 let id = AbiInstanceId(self.next_id);
                 self.next_id = next_id;
                 self.used_aggregate_surface_bytes = new_aggregate;
@@ -3159,12 +3439,13 @@ impl ProcessAbiManager {
                     id.0,
                     ManagedProcessInstance {
                         owner,
+                        limits: effective_limits,
                         surface_bytes,
                         process,
                         on_demand,
                     },
                 );
-                Ok(id)
+                Ok((id, captured_aot, aot_used))
             }
             OP_REP_ERR if rep_payload.len() == 1 => {
                 process.kill_and_wait();
@@ -3257,7 +3538,7 @@ impl ProcessAbiManager {
                 });
                 match decode_frame_report_with_shm(
                     &rep_payload,
-                    &self.limits,
+                    &entry.limits,
                     max_events,
                     entry.on_demand,
                     shm_arg,
@@ -3375,7 +3656,7 @@ mod tests {
         )
         .unwrap();
         let limits = AbiLimits::default();
-        let spawn = encode_spawn(SessionId(1), 4, 4, limits, &wasm).unwrap();
+        let spawn = encode_spawn(SessionId(1), 4, 4, limits, &wasm, None, false).unwrap();
         let step = encode_step(16, 100, &[]).unwrap();
 
         let mut input = Vec::new();
@@ -3390,7 +3671,7 @@ mod tests {
         assert_eq!(spawn_rep.header.kind, AbiRpcKind::HostReply);
         assert_eq!(spawn_rep.header.op, OP_REP_SPAWN_OK);
         assert_eq!(spawn_rep.header.correlation_id, 1);
-        assert!(spawn_rep.payload.is_empty());
+        assert_eq!(decode_spawn_ok(&spawn_rep.payload).unwrap(), (false, None));
 
         let step_rep = read_frame(&mut cursor).unwrap().unwrap();
         assert_eq!(step_rep.header.kind, AbiRpcKind::HostReply);
@@ -3420,16 +3701,20 @@ mod tests {
             )
             .unwrap();
             let limits = AbiLimits::default();
-            let spawn = encode_spawn(SessionId(1), 4, 4, limits, &wasm).unwrap();
+            let spawn = encode_spawn(SessionId(1), 4, 4, limits, &wasm, None, false).unwrap();
             let step = encode_step(16, 100, &[]).unwrap();
             let mut input = Vec::new();
             write_frame(&mut input, AbiRpcKind::HostCommand, OP_SPAWN, 10, spawn).unwrap();
             write_frame(&mut input, AbiRpcKind::HostCommand, OP_STEP, 11, step).unwrap();
             write_frame(&mut input, AbiRpcKind::HostCommand, OP_DESTROY, 12, vec![]).unwrap();
 
-            apply_sandbox_with_config(SandboxConfig::with_cpu(Some(ABI_CPU_LIMIT_SECS))).unwrap();
+            let ticker = apply_sandbox_with_config_and_hook(
+                SandboxConfig::with_cpu(Some(ABI_CPU_LIMIT_SECS)),
+                EpochTicker::new,
+            )
+            .unwrap();
             let mut output = Vec::new();
-            serve_abi_stdio(&mut input.as_slice(), &mut output).unwrap();
+            serve_abi_stdio_with_shm(&mut input.as_slice(), &mut output, None, &ticker).unwrap();
             let mut cursor = output.as_slice();
             let spawn_rep = read_frame(&mut cursor).unwrap().unwrap();
             assert_eq!(spawn_rep.header.op, OP_REP_SPAWN_OK);

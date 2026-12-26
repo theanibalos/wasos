@@ -6,3 +6,7 @@ publish = false
 
 [dependencies]
 wasos-protocol = { path = "../wasos-protocol" }
+blake3 = { version = "1.8", default-features = false, features = ["std"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -52,7 +52,7 @@ case "$1" in
     check) check_workspace ;;
     browser) test_browser ;;
     test) test_workspace ;;
-    gate) check_workspace; test_browser; cargo test --locked -p wasos-app --all-features --test release; test_workspace ;;
+    gate) check_workspace; test_browser; cargo test --locked -p wasos-app --all-features --test abi_process abi_child_forged_gesture_attack; cargo test --locked -p wasos-app --all-features --test release; test_workspace ;;
     case)
         shift
         [[ $# -ge 2 && -n "$1" && -n "$2" && $2 != -* ]] || { echo "Faltan paquete y caso" >&2; exit 2; }

@@ -17,7 +17,11 @@ impl GpuService {
             .session_counts
             .get(&session.0)
             .map_or(0, |c| c.pipelines);
-        if cur_pipes >= self.limits.max_pipelines_per_session {
+        if cur_pipes
+            >= self
+                .effective_session_limits(session)
+                .max_pipelines_per_session
+        {
             return Err(GpuError::QuotaExceeded);
         }
 
@@ -133,7 +137,11 @@ impl GpuService {
                     format: wgpu::TextureFormat::Depth32Float,
                     depth_write_enabled: Some(desc.depth_test),
                     depth_compare: Some(if desc.depth_test {
-                        wgpu::CompareFunction::Less
+                        if desc.line_list {
+                            wgpu::CompareFunction::LessEqual
+                        } else {
+                            wgpu::CompareFunction::Less
+                        }
                     } else {
                         wgpu::CompareFunction::Always
                     }),

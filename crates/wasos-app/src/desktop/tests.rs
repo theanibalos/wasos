@@ -90,6 +90,8 @@ fn desktop_step_marks_error_and_clears_confirm() {
         gpu_halted: false,
         has_gpu_scene: false,
         gpu_scene_dirty: false,
+        heavy_profile: false,
+        suspended: false,
     };
     let mut pending_confirm = Some(PendingHostConfirm::ExternalNav(
         "https://externo.wasos.local/".to_owned(),
@@ -177,6 +179,8 @@ fn desktop_pending_frame_progress() {
         gpu_halted: false,
         has_gpu_scene: false,
         gpu_scene_dirty: false,
+        heavy_profile: false,
+        suspended: false,
     };
 
     let tab_b_id = host.open_tab(origin.clone()).unwrap();
@@ -210,6 +214,8 @@ fn desktop_pending_frame_progress() {
         gpu_halted: false,
         has_gpu_scene: false,
         gpu_scene_dirty: false,
+        heavy_profile: false,
+        suspended: false,
     };
 
     let mut queue = TabFrameQueue::default();
@@ -301,6 +307,8 @@ fn desktop_late_frame_attack() {
         gpu_halted: false,
         has_gpu_scene: false,
         gpu_scene_dirty: false,
+        heavy_profile: false,
+        suspended: false,
     };
 
     // Inyectar frame tardío de la instancia previa con navegación forjada y píxeles.
@@ -349,6 +357,8 @@ fn desktop_tab_gpu_circuit_breaker_halts_and_resets() {
         gpu_halted: false,
         has_gpu_scene: false,
         gpu_scene_dirty: false,
+        heavy_profile: false,
+        suspended: false,
     };
 
     // 1.er fallo: conserva aviso transitorio pero no detiene la pestaña todavía.
@@ -391,4 +401,205 @@ fn desktop_tab_gpu_circuit_breaker_halts_and_resets() {
     assert!(tab.alert.is_none());
 
     host.close_tab(tab_id).unwrap();
+}
+
+#[test]
+fn desktop_memory_budget_denial_blocks_resume_and_heavy_profile() {
+    use wasos_protocol::{AbiLimits, BackgroundTabScheduler, MultiTabMemoryBudget};
+
+    let host = boot().unwrap();
+    let mib = 1024 * 1024;
+    let make_tab = |name: &str, load_now: bool| -> DesktopTab {
+        let origin = VerifiedOrigin::local(name).unwrap();
+        let tab_id = host.open_tab(origin.clone()).unwrap();
+        let session = host.tab_session(tab_id).unwrap();
+        let surface = host
+            .create_tab_surface(tab_id, Rect::new(0, 56, 160, 100).unwrap())
+            .unwrap();
+        let instance = if load_now {
+            Some(
+                host.load_local_wasm(
+                    session,
+                    origin.clone(),
+                    include_bytes!("../../../../www/index.wasm"),
+                    160,
+                    100,
+                    None,
+                )
+                .unwrap()
+                .instance,
+            )
+        } else {
+            None
+        };
+        DesktopTab {
+            tab: tab_id,
+            session,
+            surface,
+            instance,
+            frame_gen: 1,
+            origin,
+            label: name.to_owned(),
+            url: name.to_owned(),
+            badge: if load_now {
+                "LOCAL".to_owned()
+            } else {
+                "SUSPENDIDA".to_owned()
+            },
+            alert: None,
+            pending_resize: None,
+            gpu_faults: 0,
+            gpu_halted: false,
+            has_gpu_scene: false,
+            gpu_scene_dirty: false,
+            heavy_profile: false,
+            suspended: !load_now,
+        }
+    };
+
+    let mut tabs = vec![
+        make_tab("a.wasm", true),
+        make_tab("b.wasm", true),
+        make_tab("c.wasm", false),
+    ];
+    let id_a = tabs[0].tab;
+    let id_b = tabs[1].tab;
+    let id_c = tabs[2].tab;
+    let s_c = tabs[2].session;
+
+    let mut mem_budget = MultiTabMemoryBudget::default(); // 512 MiB RAM / 256 MiB VRAM
+    let mut bg_scheduler =
+        BackgroundTabScheduler::new(wasos_protocol::BackgroundTabPolicy::Pause).unwrap();
+    bg_scheduler.set_pinned(id_a, true);
+    bg_scheduler.set_pinned(id_b, true);
+    mem_budget.record(id_a, 256 * mib, 0);
+    mem_budget.record(id_b, 256 * mib, 0);
+    assert_eq!(mem_budget.total_ram_bytes(), 512 * mib);
+
+    // Ruta 1 (IS-02): reanudar C con A y B fijadas agotando el presupuesto -> denegado, 0 llamadas al cargador.
+    let mut loader_calls = 0usize;
+    let res_resume = try_resume_suspended_tab_with_budget(
+        &host,
+        &mut tabs,
+        2,
+        &mut mem_budget,
+        &bg_scheduler,
+        |_| {
+            loader_calls += 1;
+        },
+    );
+    assert_eq!(res_resume, Err(AbiError::InstanceLimitExceeded));
+    assert_eq!(loader_calls, 0);
+    assert!(tabs[2].suspended);
+    assert!(tabs[2].instance.is_none());
+    assert!(
+        tabs[2]
+            .alert
+            .as_deref()
+            .is_some_and(|m| m.contains("PRESUPUESTO DE MEMORIA AGOTADO"))
+    );
+    assert!(!tabs[0].suspended && tabs[0].instance.is_some());
+    assert!(!tabs[1].suspended && tabs[1].instance.is_some());
+    assert_eq!(mem_budget.total_ram_bytes(), 512 * mib);
+
+    // Ruta 2 (IS-02): confirmar perfil pesado en C con presupuesto agotado -> denegado, sin conceder permiso ni cargar.
+    tabs[2].alert = None;
+    let res_heavy = try_confirm_heavy_profile_with_budget(
+        &host,
+        &mut tabs,
+        2,
+        &mut mem_budget,
+        &bg_scheduler,
+        |_| {
+            loader_calls += 1;
+        },
+    );
+    assert_eq!(res_heavy, Err(AbiError::InstanceLimitExceeded));
+    assert_eq!(loader_calls, 0);
+    assert!(!tabs[2].heavy_profile);
+    assert_eq!(host.session_abi_limits(s_c), Ok(AbiLimits::default()));
+    assert!(
+        tabs[2]
+            .alert
+            .as_deref()
+            .is_some_and(|m| m.contains("PRESUPUESTO DE MEMORIA AGOTADO PARA PERFIL PESADO"))
+    );
+    assert!(!tabs[0].suspended && tabs[0].instance.is_some());
+    assert!(!tabs[1].suspended && tabs[1].instance.is_some());
+    assert_eq!(mem_budget.total_ram_bytes(), 512 * mib);
+
+    // Al desfijar A se libera presupuesto: el perfil pesado de C se concede y suspende únicamente A (B sigue viva).
+    bg_scheduler.set_pinned(id_a, false);
+    let mut heavy_loader_calls = 0usize;
+    let res_heavy_ok = try_confirm_heavy_profile_with_budget(
+        &host,
+        &mut tabs,
+        2,
+        &mut mem_budget,
+        &bg_scheduler,
+        |tab| {
+            heavy_loader_calls += 1;
+            let loaded = host
+                .load_local_wasm(
+                    tab.session,
+                    tab.origin.clone(),
+                    include_bytes!("../../../../www/index.wasm"),
+                    160,
+                    100,
+                    None,
+                )
+                .unwrap();
+            tab.instance = Some(loaded.instance);
+            tab.suspended = false;
+            tab.badge = "LOCAL".to_owned();
+        },
+    );
+    assert_eq!(res_heavy_ok, Ok(vec![id_a]));
+    assert_eq!(heavy_loader_calls, 1);
+    assert!(tabs[0].suspended && tabs[0].instance.is_none());
+    assert!(!tabs[1].suspended && tabs[1].instance.is_some());
+    assert!(tabs[2].heavy_profile && tabs[2].instance.is_some());
+    assert_eq!(
+        host.session_abi_limits(s_c),
+        Ok(AbiLimits::heavy_app_profile())
+    );
+    assert_eq!(
+        mem_budget.total_ram_bytes(),
+        256 * mib + AbiLimits::heavy_app_profile().max_memory_bytes
+    );
+
+    // Al desfijar B y reanudar A, se suspende B y se carga A correctamente.
+    bg_scheduler.set_pinned(id_b, false);
+    let mut resume_loader_calls = 0usize;
+    let res_resume_ok = try_resume_suspended_tab_with_budget(
+        &host,
+        &mut tabs,
+        0,
+        &mut mem_budget,
+        &bg_scheduler,
+        |tab| {
+            resume_loader_calls += 1;
+            let loaded = host
+                .load_local_wasm(
+                    tab.session,
+                    tab.origin.clone(),
+                    include_bytes!("../../../../www/index.wasm"),
+                    160,
+                    100,
+                    None,
+                )
+                .unwrap();
+            tab.instance = Some(loaded.instance);
+            tab.suspended = false;
+            tab.badge = "LOCAL".to_owned();
+        },
+    );
+    assert_eq!(res_resume_ok, Ok(vec![id_b]));
+    assert_eq!(resume_loader_calls, 1);
+    assert!(!tabs[0].suspended && tabs[0].instance.is_some());
+    assert!(tabs[1].suspended && tabs[1].instance.is_none());
+
+    host.close_tab(id_a).unwrap();
+    host.close_tab(id_b).unwrap();
+    host.close_tab(id_c).unwrap();
 }

@@ -89,6 +89,10 @@ pub(super) fn run_abi_child_shm_stdio() -> std::process::ExitCode {
     wasos_worker::run_abi_child_shm_stdio()
 }
 
+pub(super) fn run_abi_child_from_args(args: &[std::ffi::OsString]) -> std::process::ExitCode {
+    wasos_worker::run_abi_child_from_args(args)
+}
+
 fn format_net_url(url: &wasos_protocol::NetUrl) -> String {
     let scheme = if url.is_plain_loopback() {
         "http"
@@ -1738,12 +1742,23 @@ struct ProcessAbiAdapter {
 }
 
 impl crate::AbiBackend for ProcessAbiAdapter {
-    fn spawn(
+    fn aot_engine_fingerprint(
+        &self,
+        limits_override: Option<wasos_protocol::AbiLimits>,
+    ) -> Result<[u8; 32], wasos_protocol::AbiError> {
+        let effective = limits_override.unwrap_or_else(|| self.inner.limits());
+        wasos_worker::aot_engine_fingerprint(&effective)
+    }
+
+    fn spawn_with_limits_and_aot(
         &mut self,
         owner: wasos_protocol::SessionId,
         bytes: &[u8],
         width: u32,
         height: u32,
+        limits_override: Option<wasos_protocol::AbiLimits>,
+        precompiled: Option<&[u8]>,
+        capture_aot: bool,
         mut gpu: Option<&mut dyn wasos_protocol::GpuBridge>,
         mut resources: Option<&mut dyn wasos_protocol::ResourceBridge>,
         mut audio: Option<&mut dyn wasos_protocol::AudioBridge>,
@@ -1753,7 +1768,8 @@ impl crate::AbiBackend for ProcessAbiAdapter {
         mut clipboard: Option<&mut dyn wasos_protocol::ClipboardBridge>,
         mut media: Option<&mut dyn wasos_protocol::MediaAbiBridge>,
         mut storage: Option<&mut dyn wasos_protocol::StorageAbiBridge>,
-    ) -> Result<wasos_protocol::AbiInstanceId, wasos_protocol::AbiError> {
+    ) -> Result<(wasos_protocol::AbiInstanceId, Option<Vec<u8>>, bool), wasos_protocol::AbiError>
+    {
         let mut tracked = ProcessInstanceResources::new(owner);
         let res = {
             let mut dispatcher = ProcessBridgeDispatcher {
@@ -1770,13 +1786,21 @@ impl crate::AbiBackend for ProcessAbiAdapter {
                 local_server: None,
                 tracked: &mut tracked,
             };
-            self.inner
-                .spawn_with_dispatcher(owner, bytes, width, height, Some(&mut dispatcher))
+            self.inner.spawn_with_limits_aot_and_dispatcher(
+                owner,
+                bytes,
+                width,
+                height,
+                limits_override,
+                precompiled,
+                capture_aot,
+                Some(&mut dispatcher),
+            )
         };
         match res {
-            Ok(id) => {
+            Ok((id, artifact, aot_used)) => {
                 self.owned.insert(id.0, tracked);
-                Ok(id)
+                Ok((id, artifact, aot_used))
             }
             Err(err) => {
                 tracked.cleanup(gpu, resources, audio, fetch, ws, fs, media, None);
@@ -1916,12 +1940,23 @@ struct AbiAdapter {
 }
 
 impl crate::AbiBackend for AbiAdapter {
-    fn spawn(
+    fn aot_engine_fingerprint(
+        &self,
+        limits_override: Option<wasos_protocol::AbiLimits>,
+    ) -> Result<[u8; 32], wasos_protocol::AbiError> {
+        let effective = limits_override.unwrap_or_else(|| self.inner.limits());
+        wasos_worker::aot_engine_fingerprint(&effective)
+    }
+
+    fn spawn_with_limits_and_aot(
         &mut self,
         owner: wasos_protocol::SessionId,
         bytes: &[u8],
         width: u32,
         height: u32,
+        limits_override: Option<wasos_protocol::AbiLimits>,
+        precompiled: Option<&[u8]>,
+        capture_aot: bool,
         gpu: Option<&mut dyn wasos_protocol::GpuBridge>,
         resources: Option<&mut dyn wasos_protocol::ResourceBridge>,
         audio: Option<&mut dyn wasos_protocol::AudioBridge>,
@@ -1931,9 +1966,24 @@ impl crate::AbiBackend for AbiAdapter {
         clipboard: Option<&mut dyn wasos_protocol::ClipboardBridge>,
         media: Option<&mut dyn wasos_protocol::MediaAbiBridge>,
         storage: Option<&mut dyn wasos_protocol::StorageAbiBridge>,
-    ) -> Result<wasos_protocol::AbiInstanceId, wasos_protocol::AbiError> {
-        self.inner.spawn_with_storage_bridge(
-            owner, bytes, width, height, gpu, resources, audio, fetch, ws, fs, clipboard, media,
+    ) -> Result<(wasos_protocol::AbiInstanceId, Option<Vec<u8>>, bool), wasos_protocol::AbiError>
+    {
+        self.inner.spawn_with_limits_aot_and_storage_bridge(
+            owner,
+            bytes,
+            width,
+            height,
+            limits_override,
+            precompiled,
+            capture_aot,
+            gpu,
+            resources,
+            audio,
+            fetch,
+            ws,
+            fs,
+            clipboard,
+            media,
             storage,
         )
     }

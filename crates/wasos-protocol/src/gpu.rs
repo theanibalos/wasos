@@ -18,6 +18,16 @@ pub const GPU_DEFAULT_MAX_INFLIGHT_PER_SESSION: usize = 64;
 pub const GPU_DEFAULT_MAX_INFLIGHT_GLOBAL: usize = 256;
 pub const GPU_DEFAULT_WATCHDOG_TIMEOUT_MS: u64 = 2_000;
 
+/// Flags de pipeline compatibles con `wasos_v0::gpu_create_pipeline`.
+pub const GPU_PIPELINE_FLAG_DEPTH_TEST: u32 = 1 << 0;
+pub const GPU_PIPELINE_FLAG_CULL_BACK: u32 = 1 << 1;
+pub const GPU_PIPELINE_FLAG_ALPHA_BLEND: u32 = 1 << 2;
+pub const GPU_PIPELINE_FLAG_LINE_LIST: u32 = 1 << 3;
+pub const GPU_PIPELINE_FLAGS_MASK: u32 = GPU_PIPELINE_FLAG_DEPTH_TEST
+    | GPU_PIPELINE_FLAG_CULL_BACK
+    | GPU_PIPELINE_FLAG_ALPHA_BLEND
+    | GPU_PIPELINE_FLAG_LINE_LIST;
+
 /// Formato DRM ABGR8888 (bytes RGBA8 en little-endian).
 pub const DRM_FORMAT_ABGR8888: u32 = 0x3432_4241;
 pub const DRM_FORMAT_MOD_LINEAR: u64 = 0;
@@ -292,6 +302,21 @@ impl GpuLimits {
             max_vertices_per_frame,
         })
     }
+    pub fn validate(self) -> Result<Self, GpuError> {
+        Self::new(
+            self.max_buffer_bytes,
+            self.max_session_vram_bytes,
+            self.max_total_vram_bytes,
+            self.max_buffers_per_session,
+            self.max_shaders_per_session,
+            self.max_pipelines_per_session,
+            self.max_shader_bytes,
+            self.max_cmd_bytes,
+            self.max_draw_calls_per_frame,
+            self.max_vertices_per_frame,
+        )
+    }
+
     /// Perfil GPU ampliado para apps pesadas (CAD 3D, emuladores), solo asignable por el host.
     pub const fn heavy_app_profile() -> Self {
         Self {

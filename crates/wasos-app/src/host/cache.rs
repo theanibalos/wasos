@@ -1,6 +1,8 @@
 use super::Host;
+use std::path::{Path, PathBuf};
 use wasos_protocol::{
-    CacheError, ContentHash, DuplicateProvider, Provider, SessionId, StagingId, VerifiedOrigin,
+    AotCacheLimits, AotCacheStats, CacheError, ContentHash, DuplicateProvider, Provider, SessionId,
+    StagingId, VerifiedOrigin,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +56,22 @@ pub(crate) trait CacheBackend {
     ) -> Result<(), CacheError>;
     fn revoke_cross_origin(&mut self, to_origin: &VerifiedOrigin, hash: ContentHash) -> bool;
     fn corrupt_for_test(&mut self, origin: &VerifiedOrigin, hash: ContentHash) -> bool;
+    fn enable_aot_disk_cache(
+        &mut self,
+        root: &Path,
+        limits: AotCacheLimits,
+    ) -> Result<(), CacheError>;
+    fn aot_enabled(&self) -> bool;
+    fn aot_get(&mut self, wasm: &[u8], engine_fingerprint: [u8; 32]) -> Option<Vec<u8>>;
+    fn aot_put(
+        &mut self,
+        wasm: &[u8],
+        engine_fingerprint: [u8; 32],
+        artifact: &[u8],
+    ) -> Result<Option<PathBuf>, CacheError>;
+    fn aot_invalidate(&mut self, wasm: &[u8], engine_fingerprint: [u8; 32]) -> bool;
+    fn aot_stats(&self) -> Option<AotCacheStats>;
+    fn aot_artifact_path(&self, wasm: &[u8], engine_fingerprint: [u8; 32]) -> Option<PathBuf>;
     fn stats(&self) -> CacheStats;
     fn close_session(&mut self, session: SessionId);
     fn clear_all(&mut self);
@@ -186,6 +204,28 @@ impl Host {
         let mut cache = self.cache.borrow_mut();
         let (_, backend) = cache.as_mut().ok_or(CacheError::Unavailable)?;
         Ok(backend.corrupt_for_test(origin, hash))
+    }
+
+    pub fn enable_aot_cache(&self, root: &Path, limits: AotCacheLimits) -> Result<(), CacheError> {
+        let mut cache = self.cache.borrow_mut();
+        let (_, backend) = cache.as_mut().ok_or(CacheError::Unavailable)?;
+        backend.enable_aot_disk_cache(root, limits)
+    }
+
+    pub fn aot_cache_stats(&self) -> Result<Option<AotCacheStats>, CacheError> {
+        let cache = self.cache.borrow();
+        let (_, backend) = cache.as_ref().ok_or(CacheError::Unavailable)?;
+        Ok(backend.aot_stats())
+    }
+
+    pub fn aot_cache_artifact_path(
+        &self,
+        wasm: &[u8],
+        engine_fingerprint: [u8; 32],
+    ) -> Result<Option<PathBuf>, CacheError> {
+        let cache = self.cache.borrow();
+        let (_, backend) = cache.as_ref().ok_or(CacheError::Unavailable)?;
+        Ok(backend.aot_artifact_path(wasm, engine_fingerprint))
     }
 
     pub fn remove_cache(&self) -> bool {

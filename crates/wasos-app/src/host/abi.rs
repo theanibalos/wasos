@@ -31,6 +31,68 @@ pub struct AbiStats {
 #[allow(dead_code)]
 pub(crate) trait AbiBackend {
     #[allow(clippy::too_many_arguments)]
+    fn spawn_with_limits_and_aot(
+        &mut self,
+        owner: SessionId,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        limits_override: Option<wasos_protocol::AbiLimits>,
+        precompiled: Option<&[u8]>,
+        capture_aot: bool,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
+        storage: Option<&mut dyn StorageAbiBridge>,
+    ) -> Result<(AbiInstanceId, Option<Vec<u8>>, bool), AbiError>;
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_with_limits(
+        &mut self,
+        owner: SessionId,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        limits_override: Option<wasos_protocol::AbiLimits>,
+        gpu: Option<&mut dyn GpuBridge>,
+        resources: Option<&mut dyn ResourceBridge>,
+        audio: Option<&mut dyn AudioBridge>,
+        fetch: Option<&mut dyn FetchBridge>,
+        ws: Option<&mut dyn WsBridge>,
+        fs: Option<&mut dyn FsBridge>,
+        clipboard: Option<&mut dyn ClipboardBridge>,
+        media: Option<&mut dyn MediaAbiBridge>,
+        storage: Option<&mut dyn StorageAbiBridge>,
+    ) -> Result<AbiInstanceId, AbiError> {
+        let (id, _, _) = self.spawn_with_limits_and_aot(
+            owner,
+            bytes,
+            width,
+            height,
+            limits_override,
+            None,
+            false,
+            gpu,
+            resources,
+            audio,
+            fetch,
+            ws,
+            fs,
+            clipboard,
+            media,
+            storage,
+        )?;
+        Ok(id)
+    }
+    fn aot_engine_fingerprint(
+        &self,
+        limits_override: Option<wasos_protocol::AbiLimits>,
+    ) -> Result<[u8; 32], AbiError>;
+    #[allow(clippy::too_many_arguments)]
     fn spawn(
         &mut self,
         owner: SessionId,
@@ -46,7 +108,12 @@ pub(crate) trait AbiBackend {
         clipboard: Option<&mut dyn ClipboardBridge>,
         media: Option<&mut dyn MediaAbiBridge>,
         storage: Option<&mut dyn StorageAbiBridge>,
-    ) -> Result<AbiInstanceId, AbiError>;
+    ) -> Result<AbiInstanceId, AbiError> {
+        self.spawn_with_limits(
+            owner, bytes, width, height, None, gpu, resources, audio, fetch, ws, fs, clipboard,
+            media, storage,
+        )
+    }
     #[allow(clippy::too_many_arguments)]
     fn step_frame(
         &mut self,
@@ -112,6 +179,73 @@ impl Host {
         let abi = self.abi.borrow();
         let (_, backend) = abi.as_ref().ok_or(AbiError::Unavailable)?;
         Ok(backend.limits())
+    }
+
+    pub fn abi_aot_engine_fingerprint(
+        &self,
+        session: Option<SessionId>,
+    ) -> Result<[u8; 32], AbiError> {
+        let limits_override = match session {
+            Some(s) => {
+                if !self.sessions.borrow().contains_key(&s.0) {
+                    return Err(AbiError::WrongOwner);
+                }
+                self.session_abi_limits.borrow().get(&s.0).copied()
+            }
+            None => None,
+        };
+        let abi = self.abi.borrow();
+        let (_, backend) = abi.as_ref().ok_or(AbiError::Unavailable)?;
+        backend.aot_engine_fingerprint(limits_override)
+    }
+
+    pub fn session_abi_limits(
+        &self,
+        session: SessionId,
+    ) -> Result<wasos_protocol::AbiLimits, AbiError> {
+        let base = self.abi_limits()?;
+        if !self.sessions.borrow().contains_key(&session.0) {
+            return Err(AbiError::WrongOwner);
+        }
+        Ok(self
+            .session_abi_limits
+            .borrow()
+            .get(&session.0)
+            .copied()
+            .unwrap_or(base))
+    }
+
+    /// Concede explícitamente el perfil pesado (`256 MiB`–`1 GiB` RAM, `32 MiB` `.wasm`)
+    /// para una sesión viva bajo decisión del host/usuario.
+    pub fn grant_session_heavy_profile(
+        &self,
+        session: SessionId,
+        custom_memory_bytes: Option<usize>,
+    ) -> Result<wasos_protocol::AbiLimits, AbiError> {
+        if self.abi.borrow().is_none() {
+            return Err(AbiError::Unavailable);
+        }
+        if !self.sessions.borrow().contains_key(&session.0) {
+            return Err(AbiError::WrongOwner);
+        }
+        let mut limits = wasos_protocol::AbiLimits::heavy_app_profile();
+        if let Some(mem) = custom_memory_bytes {
+            limits = limits.with_max_memory_bytes(mem)?;
+        }
+        limits = limits.validate()?;
+        self.session_abi_limits
+            .borrow_mut()
+            .insert(session.0, limits);
+        if self.has_gpu_backend() {
+            let _ = self
+                .grant_session_gpu_limits(session, wasos_protocol::GpuLimits::heavy_app_profile());
+        }
+        Ok(limits)
+    }
+
+    pub fn revoke_session_abi_profile(&self, session: SessionId) {
+        self.session_abi_limits.borrow_mut().remove(&session.0);
+        self.revoke_session_gpu_limits(session);
     }
 
     pub fn abi_stats(&self) -> Result<AbiStats, AbiError> {
@@ -192,29 +326,90 @@ impl Host {
         if !self.sessions.borrow().contains_key(&owner.0) {
             return Err(AbiError::WrongOwner);
         }
-        let mut abi = self.abi.borrow_mut();
-        let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
-        let mut gpu = self.gpu.borrow_mut();
-        let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
-        let mut audio = self.audio.borrow_mut();
-        let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
-        // Durante init provisional se deniegan todos los puentes ligados a origen/sesión
-        // (recursos verificados, fetch, ws, fs, portapapeles y almacenamiento) hasta confirmar navegación.
-        backend.spawn(
-            owner,
-            bytes,
-            width,
-            height,
-            gpu_bridge,
-            None,
-            audio_bridge,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
+        let limits_override = self.session_abi_limits.borrow().get(&owner.0).copied();
+        let aot_lookup = self.lookup_aot_artifact(bytes, limits_override);
+        let (aot_enabled, aot_fp, precompiled) = match aot_lookup {
+            Some((fp, pre)) => (true, Some(fp), pre),
+            None => (false, None, None),
+        };
+        let res = {
+            let mut abi = self.abi.borrow_mut();
+            let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
+            let mut gpu = self.gpu.borrow_mut();
+            let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
+            let mut audio = self.audio.borrow_mut();
+            let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
+            // Durante init provisional se deniegan todos los puentes ligados a origen/sesión
+            // (recursos verificados, fetch, ws, fs, portapapeles y almacenamiento) hasta confirmar navegación.
+            backend.spawn_with_limits_and_aot(
+                owner,
+                bytes,
+                width,
+                height,
+                limits_override,
+                precompiled.as_deref(),
+                aot_enabled,
+                gpu_bridge,
+                None,
+                audio_bridge,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        self.finish_aot_spawn(bytes, aot_fp, precompiled.is_some(), res)
+    }
+
+    fn lookup_aot_artifact(
+        &self,
+        bytes: &[u8],
+        limits_override: Option<wasos_protocol::AbiLimits>,
+    ) -> Option<([u8; 32], Option<Vec<u8>>)> {
+        let aot_enabled = self
+            .cache
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, c)| c.aot_enabled());
+        if !aot_enabled {
+            return None;
+        }
+        let fp = self
+            .abi
+            .borrow()
+            .as_ref()
+            .and_then(|(_, b)| b.aot_engine_fingerprint(limits_override).ok())?;
+        let pre = self
+            .cache
+            .borrow_mut()
+            .as_mut()
+            .and_then(|(_, c)| c.aot_get(bytes, fp));
+        Some((fp, pre))
+    }
+
+    fn finish_aot_spawn(
+        &self,
+        bytes: &[u8],
+        aot_fp: Option<[u8; 32]>,
+        had_precompiled: bool,
+        res: Result<(AbiInstanceId, Option<Vec<u8>>, bool), AbiError>,
+    ) -> Result<AbiInstanceId, AbiError> {
+        let (id, captured_aot, aot_used) = res?;
+        if let Some(fp) = aot_fp {
+            if let Ok(mut cache) = self.cache.try_borrow_mut()
+                && let Some((_, backend)) = cache.as_mut()
+            {
+                if had_precompiled && !aot_used {
+                    backend.aot_invalidate(bytes, fp);
+                }
+                if let Some(artifact) = captured_aot {
+                    let _ = backend.aot_put(bytes, fp, &artifact);
+                }
+            }
+        }
+        Ok(id)
     }
 
     pub fn spawn_abi_app(
@@ -246,6 +441,12 @@ impl Host {
         let egress_mode = self.session_egress_mode(owner);
         let has_media = self.media.borrow().is_some();
         self.turn_activation.borrow_mut().clear();
+        let limits_override = self.session_abi_limits.borrow().get(&owner.0).copied();
+        let aot_lookup = self.lookup_aot_artifact(bytes, limits_override);
+        let (aot_enabled, aot_fp, precompiled) = match aot_lookup {
+            Some((fp, pre)) => (true, Some(fp), pre),
+            None => (false, None, None),
+        };
         let res = {
             let mut abi = self.abi.borrow_mut();
             let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
@@ -300,11 +501,14 @@ impl Host {
                 playback: &mut media_pb,
             });
             let media_bridge = media_holder.as_mut().map(|m| m as &mut dyn MediaAbiBridge);
-            backend.spawn(
+            backend.spawn_with_limits_and_aot(
                 owner,
                 bytes,
                 width,
                 height,
+                limits_override,
+                precompiled.as_deref(),
+                aot_enabled,
                 gpu_bridge,
                 res_bridge,
                 audio_bridge,
@@ -317,7 +521,7 @@ impl Host {
             )
         };
         self.drain_media_abi_dirty();
-        res
+        self.finish_aot_spawn(bytes, aot_fp, precompiled.is_some(), res)
     }
 
     pub fn step_abi_app(

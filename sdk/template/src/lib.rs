@@ -1,6 +1,8 @@
 //! Plantilla mínima de aplicación WasOS usando `wasos-sdk`.
 //!
 //! Observa que aquí no hay ningún `extern "C"`, ni `unsafe`, ni WASI.
+//! Si necesitas `alloc` (`Vec`, `String`, `Box`) para portar crates existentes sin WASI,
+//! revisa la plantilla opcional `sdk/template-alloc/`.
 
 #![no_std]
 

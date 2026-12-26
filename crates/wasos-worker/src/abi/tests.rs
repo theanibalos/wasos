@@ -15,7 +15,7 @@ fn idle_marker_attack() {
             "",
             Ok(false),
         ),
-        ("", marker, "loop br 0 end", Err(AbiError::OutOfFuel)),
+        ("", marker, "loop br 0 end", Err(AbiError::Timeout)),
     ] {
         let bytes = compile(&format!(
             r#"(module {imports}
@@ -51,11 +51,9 @@ fn check_index_frame(w: u32, h: u32, events: Vec<AbiEvent>) {
     )
     .unwrap();
     let count = events.len();
+    let started = std::time::Instant::now();
     let result = instance.step_frame(16, 10, events, None, None, None, None, None, None, None);
-    eprintln!(
-        "fuel: {}",
-        limits.max_fuel_per_frame - instance.store.get_fuel().unwrap()
-    );
+    eprintln!("frame_ms: {:.3}", started.elapsed().as_secs_f64() * 1000.0);
     let report = result.unwrap();
     assert_eq!(report.events_consumed as usize, count);
     let (width, height, pixels) = report.presented.unwrap();
@@ -229,7 +227,7 @@ fn abi_v0_reject() {
     .unwrap();
     assert_eq!(
         inf_inst.step_frame(16, 10, Vec::new(), None, None, None, None, None, None, None),
-        Err(AbiError::OutOfFuel)
+        Err(AbiError::Timeout)
     );
 
     let oob = compile(&format!(

@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 wasos-protocol = { path = "../wasos-protocol", version = "0.1" }
-wasmtime = { version = "51", default-features = false, features = ["runtime", "std", "cranelift"] }
+wasmtime = { version = "51", default-features = false, features = ["runtime", "std", "cranelift", "threads"] }
 wasmparser = { version = "0.264", default-features = false, features = ["std", "validate", "simd"] }
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]

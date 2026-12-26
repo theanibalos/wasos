@@ -8,7 +8,7 @@ Workspace independiente del navegador para crear y publicar aplicaciones `.wasm`
 ## Contenido
 
 - **`wasos-sdk/`** — Crate `#![no_std]` con cero dependencias externas que envuelve todos los imports de `wasos_v0`:
-  - Núcleo: `App`, `export_app!`, `Canvas`, `rgba`, `surface_present`, `time_now_ms`, `log`, `nav_request`
+  - Núcleo: `App`, `export_app!`, `use_default_allocator!`, `heap::{FreeListHeap, WasmLinearAllocator}`, `Canvas` (`copy_within`, `scroll_y`, `blit_row`, `get_pixel`, `pixels`, `pixels_mut`), `rgba`, `surface_present`, `time_now_ms`, `log`, `nav_request`
   - Entrada: `input::Event`, `input::poll`, `input::gamepad_state`
   - Archivos y carpetas: `fs::{pick_open, pick_poll, pick_cancel, read, write, close, dir_pick_open, dir_pick_poll, dir_pick_cancel, dir_list, dir_open_file, dir_close}`
   - Portapapeles: `clipboard::{read, write}`
@@ -17,22 +17,24 @@ Workspace independiente del navegador para crear y publicar aplicaciones `.wasm`
   - Red: `net::{fetch_start, fetch_poll, fetch_cancel, ws_open, ws_send, ws_recv, ws_close}`
   - Recursos `.wasman`: `resources::{info, read_start, read_poll, read_cancel}`
   - Media: `media::{open, info, set_paused, set_volume, video_planes, seek, poll_frame, release_frame, close}`
-  - GPU (WGSL/wgpu): `gpu::{create_buffer, write_buffer, create_texture, write_texture, create_shader, create_pipeline, create_texture_pipeline, submit, destroy}`
+  - GPU (WGSL/wgpu): `gpu::{CommandBuffer, VertexLayout, TextureFormat, PIPELINE_*, create_buffer, write_buffer, create_texture, write_texture, create_shader, create_pipeline, create_texture_pipeline, submit, destroy}`
   - Servidor local loopback (`127.0.0.1`): `local::{listen, accept, recv, send, close_conn, close_listener}`
-- **`template/`** — Plantilla mínima interactiva en Rust `#![no_std]` lista para clonar y editar.
-- **`AGENTS.md`** — Guía autocontenida con contrato, cuotas, eventos y códigos de error para desarrolladores y agentes de IA ([AGENTS.md](AGENTS.md)).
+- **`template/`** — Plantilla mínima interactiva en Rust `#![no_std]` sin heap, lista para clonar y editar.
+- **`template-alloc/`** — Plantilla opcional `no_std + alloc` (`Vec`, `String`) con `use_default_allocator!()` y `Canvas::scroll_y` (`copy_within`), ideal para portar crates Rust/C existentes sin WASI.
+- **`AGENTS.md`** — Guía autocontenida con contrato, cuotas modernas, helpers GPU/Canvas/heap, eventos y códigos de error para desarrolladores y agentes de IA ([AGENTS.md](AGENTS.md)).
 
-## Compilar la plantilla
+## Compilar las plantillas
 
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo build --manifest-path sdk/Cargo.toml --target wasm32-unknown-unknown --release
 ```
 
-El artefacto listo para ejecutar o publicar queda en:
+Los artefactos listos para ejecutar o publicar quedan en:
 
 ```text
 sdk/target/wasm32-unknown-unknown/release/wasos_template.wasm
+sdk/target/wasm32-unknown-unknown/release/wasos_template_alloc.wasm
 ```
 
 ## Probar en WasOS
