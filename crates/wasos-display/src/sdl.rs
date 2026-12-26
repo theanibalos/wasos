@@ -892,9 +892,6 @@ impl SdlWindow {
                     if b.button != SDL_BUTTON_LEFT {
                         continue;
                     }
-                    if self.confirm_pending {
-                        continue;
-                    }
                     if b.down
                         && let Some(hit) = hit_test_chrome(self.cfg, win_w, tab_count, b.x, b.y)
                     {
@@ -909,6 +906,9 @@ impl SdlWindow {
                             ChromeHit::Reload => DisplayEvent::NavReload,
                             ChromeHit::AddressBar => DisplayEvent::FocusAddressBar,
                         });
+                        continue;
+                    }
+                    if self.confirm_pending {
                         continue;
                     }
                     if self.address_editing {

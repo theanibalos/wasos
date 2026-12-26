@@ -836,6 +836,9 @@ pub(super) fn run_desktop_window(
                 }
                 DisplayEvent::FocusAddressBar => {
                     active_ime_composing = false;
+                    if pending_confirm.take().is_some() {
+                        window.set_confirm_pending(false);
+                    }
                     address_editing = true;
                     address_buf = tabs[active_idx].url.clone();
                     address_cursor = address_buf.chars().count();
@@ -953,6 +956,15 @@ pub(super) fn run_desktop_window(
                     }
                 }
                 DisplayEvent::NavBack => {
+                    active_ime_composing = false;
+                    reset_transient_ui(
+                        &mut window,
+                        &host,
+                        &mut address_editing,
+                        &mut pending_confirm,
+                        host_dialog,
+                        active_pick.is_some(),
+                    );
                     let sid = tabs[active_idx].session;
                     if let Ok(Some(entry)) = host.nav_back(sid) {
                         let target = format_entry_url(&entry.origin, &entry.route);
@@ -974,6 +986,15 @@ pub(super) fn run_desktop_window(
                     }
                 }
                 DisplayEvent::NavForward => {
+                    active_ime_composing = false;
+                    reset_transient_ui(
+                        &mut window,
+                        &host,
+                        &mut address_editing,
+                        &mut pending_confirm,
+                        host_dialog,
+                        active_pick.is_some(),
+                    );
                     let sid = tabs[active_idx].session;
                     if let Ok(Some(entry)) = host.nav_forward(sid) {
                         let target = format_entry_url(&entry.origin, &entry.route);
@@ -995,6 +1016,15 @@ pub(super) fn run_desktop_window(
                     }
                 }
                 DisplayEvent::NavReload => {
+                    active_ime_composing = false;
+                    reset_transient_ui(
+                        &mut window,
+                        &host,
+                        &mut address_editing,
+                        &mut pending_confirm,
+                        host_dialog,
+                        active_pick.is_some(),
+                    );
                     let csize = window.content_size();
                     if is_web_url(&tabs[active_idx].url) {
                         let sid = tabs[active_idx].session;

@@ -69,7 +69,7 @@
 
 - `crates/wasos-app/src/lib.rs` (23 líneas): fachada pública y re-exportaciones.
 - `crates/wasos-app/src/wiring/`: `abi.rs` (2120), `audio.rs` (135), `blocks.rs` (291), `cache.rs` (169), `data.rs` (123), `display.rs` (25), `fs.rs` (169), `gpu.rs` (591), `https.rs` (83), `input.rs` (154), `media.rs` (250), `mod.rs` (340), `nav.rs` (97), `net.rs` (322), `shell.rs` (79), `storage.rs` (95), `surface.rs` (133), `worker.rs` (39)
-- `crates/wasos-app/src/desktop/` (2831 líneas)
+- `crates/wasos-app/src/desktop/` (2972 líneas)
 - `crates/wasos-app/src/serve.rs` (33 líneas)
 - `crates/wasos-app/src/main.rs` (126 líneas)
 - `crates/wasos-app/src/host/`:

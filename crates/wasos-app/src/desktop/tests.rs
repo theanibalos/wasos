@@ -603,3 +603,90 @@ fn desktop_memory_budget_denial_blocks_resume_and_heavy_profile() {
     host.close_tab(id_b).unwrap();
     host.close_tab(id_c).unwrap();
 }
+
+#[test]
+fn desktop_nav_back_blocked_in_loopback_only_destroys_stale_instance_without_wrong_owner() {
+    use wasos_protocol::{AppRoute, EgressMode};
+
+    let host = boot().unwrap();
+    let origin = VerifiedOrigin::http_loopback("localhost", Some(8080)).unwrap();
+    let tab_id = host.open_tab(origin.clone()).unwrap();
+    let session = host.tab_session(tab_id).unwrap();
+    let surface = host
+        .create_tab_surface(tab_id, Rect::new(0, 56, 160, 100).unwrap())
+        .unwrap();
+
+    // Primera página: devserver.wasm
+    let dev_route = AppRoute::parse("/devserver.wasm").unwrap();
+    let _ = host
+        .host_navigate(session, origin.clone(), dev_route)
+        .unwrap();
+
+    // Segunda página: sqlite.wasm con instancia viva vinculada a la generación actual.
+    let sqlite_route = AppRoute::parse("/sqlite.wasm").unwrap();
+    let _ = host
+        .host_navigate(session, origin.clone(), sqlite_route)
+        .unwrap();
+    let inst = host
+        .spawn_abi_app(
+            session,
+            include_bytes!("../../../../www/index.wasm"),
+            160,
+            100,
+        )
+        .unwrap();
+
+    let mut tab = DesktopTab {
+        tab: tab_id,
+        session,
+        surface,
+        instance: Some(inst),
+        frame_gen: 1,
+        origin,
+        label: "sqlite".to_owned(),
+        url: "http://localhost:8080/sqlite.wasm".to_owned(),
+        badge: "DEV".to_owned(),
+        alert: None,
+        pending_resize: None,
+        gpu_faults: 0,
+        gpu_halted: false,
+        has_gpu_scene: false,
+        gpu_scene_dirty: false,
+        heavy_profile: false,
+        suspended: false,
+    };
+
+    // El usuario acepta un puerto local -> la pestaña pasa a LoopbackOnly (solo 127.0.0.1).
+    host.set_session_egress_mode(session, EgressMode::LoopbackOnly);
+
+    // El usuario pulsa Atrás (<): nav_back avanza NavGeneration a devserver.wasm.
+    let prev = host.nav_back(session).unwrap().unwrap();
+    let target = format_entry_url(&prev.origin, &prev.route);
+    let mut url_hashes = std::collections::BTreeMap::new();
+    load_url_into_tab(
+        &host,
+        (160, 100),
+        &mut tab,
+        &mut url_hashes,
+        &target,
+        false,
+        None,
+    );
+
+    assert!(tab.instance.is_none());
+    assert_eq!(tab.url, "http://localhost:8080/devserver.wasm");
+    assert_eq!(tab.badge, "ERROR");
+    assert!(
+        tab.alert
+            .as_deref()
+            .is_some_and(|m| m.contains("MODO SOLO LOCAL"))
+    );
+
+    let mut pending_confirm = None;
+    assert!(matches!(
+        step_active_tab_frame(&host, &mut tab, 16, 16, &mut pending_confirm),
+        TabFrameOutcome::Idle
+    ));
+
+    host.close_tab(tab_id).unwrap();
+}

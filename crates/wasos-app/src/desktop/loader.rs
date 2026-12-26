@@ -131,6 +131,22 @@ pub(super) fn load_local_into_tab(
     }
 }
 
+fn fail_url_load(host: &Host, tab: &mut DesktopTab, record_nav: bool, alert: String) {
+    if !record_nav {
+        // La navegación ya avanzó en `NavManager`: destruir instancia vieja para
+        // nunca mostrar la identidad nueva sobre contenido anterior ni disparar `WrongOwner`.
+        if let Some(prev) = tab.instance.take() {
+            let _ = host.destroy_abi_app(tab.session, prev);
+        }
+        if let Ok(Some(entry)) = host.nav_current(tab.session) {
+            tab.origin = entry.origin;
+            tab.url = format_entry_url(&tab.origin, &entry.route);
+        }
+        tab.badge = "ERROR".to_owned();
+    }
+    tab.alert = Some(alert);
+}
+
 pub(super) fn load_url_into_tab(
     host: &Host,
     content_size: (u32, u32),
@@ -142,24 +158,39 @@ pub(super) fn load_url_into_tab(
 ) {
     let egress = host.session_egress_mode(tab.session);
     if egress == wasos_protocol::EgressMode::Airgap {
-        tab.alert = Some("MODO ESTANCO: salida de red y navegacion bloqueadas".to_owned());
+        fail_url_load(
+            host,
+            tab,
+            record_nav,
+            "MODO ESTANCO: salida de red y navegacion bloqueadas".to_owned(),
+        );
         return;
     }
     let Ok(parsed) = NetUrl::parse_https_or_loopback_http(raw_url) else {
-        tab.alert = Some("BLOQUEADO: usa https:// o http://localhost".to_owned());
+        fail_url_load(
+            host,
+            tab,
+            record_nav,
+            "BLOQUEADO: usa https:// o http://localhost".to_owned(),
+        );
         return;
     };
     if egress == wasos_protocol::EgressMode::LoopbackOnly
         && !(parsed.is_plain_loopback() && wasos_protocol::is_strict_loopback_host(parsed.host()))
     {
-        tab.alert =
-            Some("MODO SOLO LOCAL: solo se permite 127.0.0.1 (sin salida a internet)".to_owned());
+        fail_url_load(
+            host,
+            tab,
+            record_nav,
+            "MODO SOLO LOCAL: solo se permite 127.0.0.1 (pulsa Ctrl+E para cambiar modo)"
+                .to_owned(),
+        );
         return;
     }
     let addr = match resolve_target(&parsed) {
         Ok(a) => a,
         Err(err) => {
-            tab.alert = Some(format!("BLOQUEADO: {err:?}"));
+            fail_url_load(host, tab, record_nav, format!("BLOQUEADO: {err:?}"));
             return;
         }
     };
@@ -220,19 +251,12 @@ pub(super) fn load_url_into_tab(
             }
         }
         Err(err) => {
-            if !record_nav {
-                // La navegación ya avanzó en `NavManager`: destruir instancia vieja para
-                // nunca mostrar la identidad nueva sobre contenido anterior.
-                if let Some(prev) = tab.instance.take() {
-                    let _ = host.destroy_abi_app(tab.session, prev);
-                }
-                if let Ok(Some(entry)) = host.nav_current(tab.session) {
-                    tab.origin = entry.origin;
-                    tab.url = format_entry_url(&tab.origin, &entry.route);
-                }
-                tab.badge = "ERROR".to_owned();
-            }
-            tab.alert = Some(format!("SIN CONEXION / BLOQUEADO: {err:?}"));
+            fail_url_load(
+                host,
+                tab,
+                record_nav,
+                format!("SIN CONEXION / BLOQUEADO: {err:?}"),
+            );
         }
     }
 }
