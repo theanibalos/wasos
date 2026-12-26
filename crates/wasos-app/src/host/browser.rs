@@ -1,0 +1,453 @@
+use super::Host;
+use std::net::SocketAddr;
+use wasos_protocol::{
+    AbiInstanceId, AbiNavRequest, AppRoute, BlockError, ContentHash, HttpsError, LoadError,
+    LoadSource, LoadedWasmApp, MAX_MANIFEST_BYTES, ManifestError, NavDecision, NavError,
+    NavGeneration, NavMode, NetUrl, ResourceId, SessionId, VerifiedOrigin, sha256,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedLocalApp {
+    pub origin: VerifiedOrigin,
+    pub hash: ContentHash,
+    pub instance: AbiInstanceId,
+    pub bytes_len: usize,
+}
+
+struct ProvisionalLoadGuard<'a> {
+    host: &'a Host,
+    session: SessionId,
+}
+
+impl<'a> ProvisionalLoadGuard<'a> {
+    fn acquire(host: &'a Host, session: SessionId) -> Result<Self, LoadError> {
+        let inserted = host
+            .nav_instances
+            .borrow_mut()
+            .provisional_sessions
+            .insert(session.0);
+        if !inserted {
+            return Err(LoadError::Nav(NavError::StaleGeneration));
+        }
+        Ok(Self { host, session })
+    }
+}
+
+impl Drop for ProvisionalLoadGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.host.nav_instances.try_borrow_mut() {
+            state.provisional_sessions.remove(&self.session.0);
+        }
+    }
+}
+
+impl Host {
+    #[allow(clippy::too_many_arguments)]
+    pub fn navigate_and_load_wasm(
+        &self,
+        session: SessionId,
+        addr: SocketAddr,
+        raw_url: &str,
+        width: u32,
+        height: u32,
+        known_hash: Option<ContentHash>,
+        prev_instance: Option<AbiInstanceId>,
+    ) -> Result<LoadedWasmApp, LoadError> {
+        self.load_wasm_inner(
+            session,
+            addr,
+            raw_url,
+            width,
+            height,
+            known_hash,
+            prev_instance,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_wasm_without_nav(
+        &self,
+        session: SessionId,
+        addr: SocketAddr,
+        raw_url: &str,
+        width: u32,
+        height: u32,
+        known_hash: Option<ContentHash>,
+        prev_instance: Option<AbiInstanceId>,
+    ) -> Result<LoadedWasmApp, LoadError> {
+        self.load_wasm_inner(
+            session,
+            addr,
+            raw_url,
+            width,
+            height,
+            known_hash,
+            prev_instance,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_wasm_inner(
+        &self,
+        session: SessionId,
+        addr: SocketAddr,
+        raw_url: &str,
+        width: u32,
+        height: u32,
+        known_hash: Option<ContentHash>,
+        prev_instance: Option<AbiInstanceId>,
+        record_nav: bool,
+    ) -> Result<LoadedWasmApp, LoadError> {
+        if self.https.borrow().is_none()
+            || self.nav.borrow().is_none()
+            || self.cache.borrow().is_none()
+            || self.abi.borrow().is_none()
+        {
+            return Err(LoadError::Unavailable);
+        }
+        if !self.sessions.borrow().contains_key(&session.0) {
+            return Err(LoadError::Unavailable);
+        }
+        let egress = self.session_egress_mode(session);
+        if egress.is_airgap() {
+            return Err(LoadError::ForbiddenDestination);
+        }
+
+        let url =
+            NetUrl::parse_https_or_loopback_http(raw_url).map_err(|_| LoadError::InvalidUrl)?;
+        if egress == wasos_protocol::EgressMode::LoopbackOnly
+            && !(addr.ip().is_loopback() && super::net::is_strict_loopback_net_url(&url))
+        {
+            return Err(LoadError::ForbiddenDestination);
+        }
+        let origin = Self::origin_for_url(&url)?;
+        let route = AppRoute::parse(url.path_and_query()).map_err(LoadError::Nav)?;
+
+        if !record_nav {
+            let cur = self
+                .nav_current(session)
+                .map_err(LoadError::Nav)?
+                .ok_or(LoadError::Nav(NavError::StaleGeneration))?;
+            if cur.origin != origin || cur.route != route {
+                return Err(LoadError::Nav(NavError::StaleGeneration));
+            }
+        }
+
+        let (bytes, hash, source) = match known_hash {
+            Some(expected_hash) => match self.cache_get(&origin, expected_hash) {
+                Ok(cached) => (cached, expected_hash, LoadSource::CacheHit),
+                Err(_) => self.download_and_cache(session, addr, &url, &origin)?,
+            },
+            None => self.download_and_cache(session, addr, &url, &origin)?,
+        };
+
+        let bytes_len = bytes.len();
+        let _provisional = ProvisionalLoadGuard::acquire(self, session)?;
+        let instance = self
+            .spawn_abi_app_provisional(session, &bytes, width, height)
+            .map_err(LoadError::Abi)?;
+        let entry = if record_nav {
+            match self.host_navigate(session, origin.clone(), route) {
+                Ok(entry) => entry,
+                Err(err) => {
+                    let _ = self.destroy_abi_app(session, instance);
+                    return Err(LoadError::Nav(err));
+                }
+            }
+        } else {
+            match self.nav_current(session) {
+                Ok(Some(entry)) if entry.origin == origin && entry.route == route => entry,
+                Ok(_) => {
+                    let _ = self.destroy_abi_app(session, instance);
+                    return Err(LoadError::Nav(NavError::StaleGeneration));
+                }
+                Err(err) => {
+                    let _ = self.destroy_abi_app(session, instance);
+                    return Err(LoadError::Nav(err));
+                }
+            }
+        };
+        self.bind_instance_nav(session, instance, entry.origin.clone(), entry.generation);
+        if let Some(prev) = prev_instance
+            && prev != instance
+        {
+            let _ = self.destroy_abi_app(session, prev);
+        }
+
+        Ok(LoadedWasmApp {
+            origin: entry.origin,
+            url,
+            hash,
+            source,
+            instance,
+            bytes_len,
+        })
+    }
+
+    /// Carga un módulo local con `wasos_init` provisional (sin autoridad heredada),
+    /// confirma la navegación a `origin` `/local.wasm`, vincula `(session, instance)`
+    /// a `(origin, generation)` y destruye `prev_instance` solo tras confirmar.
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_local_wasm(
+        &self,
+        session: SessionId,
+        origin: VerifiedOrigin,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        prev_instance: Option<AbiInstanceId>,
+    ) -> Result<LoadedLocalApp, LoadError> {
+        if self.abi.borrow().is_none() || self.nav.borrow().is_none() {
+            return Err(LoadError::Unavailable);
+        }
+        if !self.sessions.borrow().contains_key(&session.0) {
+            return Err(LoadError::Unavailable);
+        }
+        let route = AppRoute::parse("/local.wasm").map_err(LoadError::Nav)?;
+        let hash = sha256(bytes);
+        let bytes_len = bytes.len();
+        let _provisional = ProvisionalLoadGuard::acquire(self, session)?;
+        let instance = self
+            .spawn_abi_app_provisional(session, bytes, width, height)
+            .map_err(LoadError::Abi)?;
+        let entry = match self.host_navigate(session, origin, route) {
+            Ok(entry) => entry,
+            Err(err) => {
+                let _ = self.destroy_abi_app(session, instance);
+                return Err(LoadError::Nav(err));
+            }
+        };
+        self.bind_instance_nav(session, instance, entry.origin.clone(), entry.generation);
+        if let Some(prev) = prev_instance
+            && prev != instance
+        {
+            let _ = self.destroy_abi_app(session, prev);
+        }
+        Ok(LoadedLocalApp {
+            origin: entry.origin,
+            hash,
+            instance,
+            bytes_len,
+        })
+    }
+
+    /// Deriva la URL lateral opcional `<origen><ruta>.wasman` sin query ni fragmento.
+    pub fn manifest_url_for_app(app_url: &NetUrl) -> Result<NetUrl, LoadError> {
+        let origin = Self::origin_for_url(app_url)?;
+        let path = app_url
+            .path_and_query()
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("/");
+        let raw = format!("{}{path}.wasman", origin.as_str());
+        NetUrl::parse_https_or_loopback_http(&raw).map_err(|_| LoadError::InvalidUrl)
+    }
+
+    /// Descarga el manifiesto lateral opcional (`<ruta>.wasman`) de la app actual y
+    /// monta sus recursos verificados de forma atómica para `(origin, generation)`.
+    /// Si el servidor responde `404`, la app no declara manifiesto y devuelve `Ok(Vec::new())`.
+    pub fn auto_mount_manifest(
+        &self,
+        session: SessionId,
+        addr: SocketAddr,
+        app_url: &NetUrl,
+        generation: NavGeneration,
+    ) -> Result<Vec<ResourceId>, BlockError> {
+        if self.blocks.borrow().is_none()
+            || self.https.borrow().is_none()
+            || self.nav.borrow().is_none()
+        {
+            return Err(BlockError::Unavailable);
+        }
+        if !self.sessions.borrow().contains_key(&session.0) {
+            return Err(BlockError::Unavailable);
+        }
+        let egress = self.session_egress_mode(session);
+        if egress.is_airgap()
+            || (egress == wasos_protocol::EgressMode::LoopbackOnly
+                && !(addr.ip().is_loopback() && super::net::is_strict_loopback_net_url(app_url)))
+        {
+            return Err(BlockError::Unavailable);
+        }
+        let expected_origin = Self::origin_for_url(app_url).map_err(|_| BlockError::WrongOwner)?;
+        self.verify_nav_binding(session, &expected_origin, generation)?;
+        let manifest_url =
+            Self::manifest_url_for_app(app_url).map_err(|_| BlockError::InvalidRange)?;
+        let body = match self.https_download(session, addr, &manifest_url) {
+            Ok(dl) => dl.body,
+            Err(HttpsError::HttpStatus(404)) => return Ok(Vec::new()),
+            Err(HttpsError::Unavailable) => return Err(BlockError::Unavailable),
+            Err(HttpsError::TooLarge) => return Err(BlockError::QuotaExceeded),
+            Err(_) => return Err(BlockError::TransportFailed),
+        };
+        if body.len() > MAX_MANIFEST_BYTES {
+            return Err(BlockError::QuotaExceeded);
+        }
+        self.mount_manifest_bytes(session, generation, addr, Some(&body))
+    }
+
+    /// Analiza y monta de forma atómica los recursos declarados en un manifiesto
+    /// vinculado a la navegación vigente `(origin, generation)`. Si falta el
+    /// manifiesto (`None`), devuelve `Ok(Vec::new())`. Si cualquier índice falla
+    /// al descargarse, no coincide con la raíz/URL/tamaño o la navegación cambia,
+    /// revoca todos los recursos montados en esta llamada antes de devolver error.
+    pub fn mount_manifest_bytes(
+        &self,
+        session: SessionId,
+        generation: NavGeneration,
+        addr: SocketAddr,
+        bytes: Option<&[u8]>,
+    ) -> Result<Vec<ResourceId>, BlockError> {
+        let Some(bytes) = bytes else {
+            return Ok(Vec::new());
+        };
+        if self.blocks.borrow().is_none()
+            || self.https.borrow().is_none()
+            || self.nav.borrow().is_none()
+        {
+            return Err(BlockError::Unavailable);
+        }
+        if !self.sessions.borrow().contains_key(&session.0) {
+            return Err(BlockError::Unavailable);
+        }
+        let egress = self.session_egress_mode(session);
+        if egress.is_airgap()
+            || (egress == wasos_protocol::EgressMode::LoopbackOnly && !addr.ip().is_loopback())
+        {
+            return Err(BlockError::Unavailable);
+        }
+        let Some(manifest) = self
+            .bind_manifest(session, generation, Some(bytes))
+            .map_err(|err| match err {
+                ManifestError::StaleNavigation => BlockError::StaleGeneration,
+                ManifestError::WrongOrigin => BlockError::WrongOwner,
+                ManifestError::LimitExceeded => BlockError::QuotaExceeded,
+                ManifestError::InvalidFormat | ManifestError::InvalidUrl => {
+                    BlockError::HashMismatch
+                }
+            })?
+        else {
+            return Ok(Vec::new());
+        };
+
+        let mut mounted = Vec::with_capacity(manifest.resources().len());
+        for res in manifest.resources() {
+            let result = (|| {
+                self.verify_nav_binding(session, manifest.origin(), manifest.generation())?;
+                let index = self
+                    .https_download(session, addr, &res.index_url)
+                    .map_err(|err| match err {
+                        HttpsError::Unavailable => BlockError::Unavailable,
+                        HttpsError::TooLarge => BlockError::QuotaExceeded,
+                        HttpsError::HttpStatus(404) => BlockError::NotFound,
+                        _ => BlockError::TransportFailed,
+                    })?;
+                self.verify_nav_binding(session, manifest.origin(), manifest.generation())?;
+                self.register_verified_resource(
+                    session,
+                    manifest.origin(),
+                    manifest.generation(),
+                    res.url.clone(),
+                    addr,
+                    res.root_blake3,
+                    res.size,
+                    &index.body,
+                )
+            })();
+            match result {
+                Ok(id) => mounted.push(id),
+                Err(err) => {
+                    for id in mounted {
+                        let _ = self.revoke_verified_resource(session, id);
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Ok(mounted)
+    }
+
+    pub fn evaluate_nav_request_for_session(
+        &self,
+        session: SessionId,
+        current_origin: &VerifiedOrigin,
+        req: &AbiNavRequest,
+    ) -> Result<NavDecision, LoadError> {
+        let egress = self.session_egress_mode(session);
+        if egress.is_airgap() {
+            return Err(LoadError::ForbiddenDestination);
+        }
+        let decision = self.evaluate_nav_request(current_origin, req)?;
+        if egress == wasos_protocol::EgressMode::LoopbackOnly {
+            let target_url = match &decision {
+                NavDecision::LoadSameOrigin { target_url, .. }
+                | NavDecision::RequireHostConfirmation { target_url, .. } => target_url,
+            };
+            let allowed = NetUrl::parse_https_or_loopback_http(target_url)
+                .ok()
+                .is_some_and(|u| super::net::is_strict_loopback_net_url(&u));
+            if !allowed {
+                return Err(LoadError::ForbiddenDestination);
+            }
+        }
+        Ok(decision)
+    }
+
+    pub fn evaluate_nav_request(
+        &self,
+        current_origin: &VerifiedOrigin,
+        req: &AbiNavRequest,
+    ) -> Result<NavDecision, LoadError> {
+        match req {
+            AbiNavRequest::SameOrigin { route, mode } => Ok(NavDecision::LoadSameOrigin {
+                target_url: format!("{}{}", current_origin.as_str(), route.as_relative_url()),
+                mode: *mode,
+            }),
+            AbiNavRequest::CrossOrigin { url } => {
+                let target_origin = Self::origin_for_url(url)?;
+                let target_url = format!("{}{}", target_origin.as_str(), url.path_and_query());
+                if &target_origin == current_origin {
+                    Ok(NavDecision::LoadSameOrigin {
+                        target_url,
+                        mode: NavMode::Push,
+                    })
+                } else {
+                    Ok(NavDecision::RequireHostConfirmation {
+                        target_url,
+                        target_origin,
+                    })
+                }
+            }
+        }
+    }
+
+    fn download_and_cache(
+        &self,
+        session: SessionId,
+        addr: SocketAddr,
+        url: &NetUrl,
+        origin: &VerifiedOrigin,
+    ) -> Result<(Vec<u8>, ContentHash, LoadSource), LoadError> {
+        let dl = self
+            .https_download(session, addr, url)
+            .map_err(LoadError::Https)?;
+        let hash = sha256(&dl.body);
+        match self.cache_put_verified_evicting(session, origin, hash, dl.body.clone()) {
+            Ok(_) | Err(wasos_protocol::CacheError::QuotaExceeded) => {}
+            Err(err) => return Err(LoadError::Cache(err)),
+        }
+        Ok((dl.body, hash, LoadSource::Downloaded))
+    }
+
+    fn origin_for_url(url: &NetUrl) -> Result<VerifiedOrigin, LoadError> {
+        if url.is_plain_loopback() {
+            let port_opt = (url.port() != 80).then_some(url.port());
+            VerifiedOrigin::http_loopback(url.host(), port_opt).map_err(|_| LoadError::InvalidUrl)
+        } else {
+            let port_opt = (url.port() != 443).then_some(url.port());
+            VerifiedOrigin::https(url.host(), port_opt).map_err(|_| LoadError::InvalidUrl)
+        }
+    }
+}

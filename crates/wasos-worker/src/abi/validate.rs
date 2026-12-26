@@ -1,0 +1,292 @@
+//! Validación estructural y de firmas de módulos Wasm `wasos_v0`.
+
+use wasmparser::{Parser, ValType, Validator, types::EntityType};
+use wasos_protocol::{ABI_MODULE, AbiError};
+
+/// Módulo Wasm core validado conforme al contrato `wasos_v0`.
+#[derive(Debug, Clone)]
+pub struct ValidatedAbiModule {
+    bytes: Vec<u8>,
+    pub(crate) on_demand: bool,
+}
+
+impl ValidatedAbiModule {
+    pub fn parse(bytes: &[u8]) -> Result<Self, AbiError> {
+        Self::parse_with_max_bytes(bytes, wasos_protocol::ABI_DEFAULT_MODULE_BYTES)
+    }
+
+    pub fn parse_with_max_bytes(bytes: &[u8], max_bytes: usize) -> Result<Self, AbiError> {
+        if max_bytes < 8
+            || max_bytes > wasos_protocol::ABI_MAX_MODULE_BYTES
+            || bytes.len() > max_bytes
+            || !Parser::is_core_wasm(bytes)
+        {
+            return Err(AbiError::InvalidModule);
+        }
+        let types = Validator::new()
+            .validate_all(bytes)
+            .map_err(|_| AbiError::InvalidModule)?;
+        let types = types.as_ref();
+
+        let mut event_only = true;
+        for (module, name, entity) in types.core_imports().ok_or(AbiError::InvalidModule)? {
+            if module != ABI_MODULE {
+                return Err(AbiError::ForbiddenImport);
+            }
+            let EntityType::Func(func_id) = entity else {
+                return Err(AbiError::ForbiddenImport);
+            };
+            let sig = types[func_id].unwrap_func();
+            event_only &= matches!(name, "surface_present" | "input_poll" | "nav_request");
+            let valid_sig = match name {
+                "surface_present" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "input_poll" => sig.params() == [ValType::I32] && sig.results() == [ValType::I32],
+                "gamepad_state" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "time_now_ms" => sig.params().is_empty() && sig.results() == [ValType::I64],
+                "log" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "nav_request" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_create_buffer" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "gpu_write_buffer" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_create_texture" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_write_texture" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_create_texture_pipeline" => {
+                    sig.params()
+                        == [
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                        ]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_create_shader" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "gpu_create_pipeline" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_submit" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "gpu_destroy" => sig.params() == [ValType::I32] && sig.results() == [ValType::I32],
+                "resource_info" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "resource_read_start" => {
+                    sig.params() == [ValType::I64, ValType::I64, ValType::I32]
+                        && sig.results() == [ValType::I64]
+                }
+                "resource_read_poll" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "resource_read_cancel" => {
+                    sig.params() == [ValType::I64] && sig.results() == [ValType::I32]
+                }
+                "audio_open" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "audio_write_pcm" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "audio_clock_ms" => {
+                    sig.params() == [ValType::I32] && sig.results() == [ValType::I64]
+                }
+                "audio_close" => sig.params() == [ValType::I32] && sig.results() == [ValType::I32],
+                "fetch_start" => {
+                    sig.params()
+                        == [
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                        ]
+                        && sig.results() == [ValType::I64]
+                }
+                "fetch_poll" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "fetch_cancel" => sig.params() == [ValType::I64] && sig.results() == [ValType::I32],
+                "ws_open" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I64]
+                }
+                "ws_send" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "ws_recv" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "ws_close" => sig.params() == [ValType::I64] && sig.results() == [ValType::I32],
+                "fs_pick_open" => sig.params() == [ValType::I32] && sig.results() == [ValType::I64],
+                "fs_pick_poll" => sig.params().is_empty() && sig.results() == [ValType::I64],
+                "fs_pick_cancel" => sig.params().is_empty() && sig.results() == [ValType::I32],
+                "fs_read" => {
+                    sig.params() == [ValType::I64, ValType::I64, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "fs_write" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "fs_close" => sig.params() == [ValType::I64] && sig.results() == [ValType::I32],
+                "fs_dir_pick_open" => {
+                    sig.params() == [ValType::I32] && sig.results() == [ValType::I64]
+                }
+                "fs_dir_pick_poll" => sig.params().is_empty() && sig.results() == [ValType::I64],
+                "fs_dir_pick_cancel" => sig.params().is_empty() && sig.results() == [ValType::I32],
+                "fs_dir_list" => {
+                    sig.params()
+                        == [
+                            ValType::I64,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                        ]
+                        && sig.results() == [ValType::I32]
+                }
+                "fs_dir_open_file" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I64]
+                }
+                "fs_dir_close" => sig.params() == [ValType::I64] && sig.results() == [ValType::I32],
+                "clipboard_read" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "clipboard_write" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "media_open" => sig.params() == [ValType::I64] && sig.results() == [ValType::I64],
+                "media_info" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "media_set_paused" => {
+                    sig.params() == [ValType::I64, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "media_set_volume" => {
+                    sig.params() == [ValType::I64, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "media_video_planes" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "media_seek" => {
+                    sig.params() == [ValType::I64, ValType::I64] && sig.results() == [ValType::I32]
+                }
+                "media_poll_frame" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "media_release_frame" => {
+                    sig.params() == [ValType::I64, ValType::I64, ValType::I64]
+                        && sig.results() == [ValType::I32]
+                }
+                "media_close" => sig.params() == [ValType::I64] && sig.results() == [ValType::I32],
+                "storage_get" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "storage_set" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "storage_delete" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "local_listen" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I64]
+                }
+                "local_accept" => sig.params() == [ValType::I64] && sig.results() == [ValType::I64],
+                "local_recv" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "local_send" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "local_close_conn" => {
+                    sig.params() == [ValType::I64] && sig.results() == [ValType::I32]
+                }
+                "local_close_listener" => {
+                    sig.params() == [ValType::I64] && sig.results() == [ValType::I32]
+                }
+                _ => false,
+            };
+            if !valid_sig {
+                return Err(AbiError::ForbiddenImport);
+            }
+        }
+
+        let mut on_demand = false;
+        let mut has_memory = false;
+        let mut has_init = false;
+        let mut has_frame = false;
+        for (name, entity) in types.core_exports().ok_or(AbiError::InvalidModule)? {
+            match (name, entity) {
+                (wasos_protocol::ABI_ON_DEMAND, EntityType::Func(func_id)) => {
+                    let sig = types[func_id].unwrap_func();
+                    on_demand = event_only && sig.params().is_empty() && sig.results().is_empty();
+                }
+                ("memory", EntityType::Memory(_)) => has_memory = true,
+                ("wasos_init", EntityType::Func(func_id)) => {
+                    let sig = types[func_id].unwrap_func();
+                    if sig.params() == [ValType::I32, ValType::I32] && sig.results().is_empty() {
+                        has_init = true;
+                    }
+                }
+                ("wasos_frame", EntityType::Func(func_id)) => {
+                    let sig = types[func_id].unwrap_func();
+                    if sig.params() == [ValType::I32] && sig.results().is_empty() {
+                        has_frame = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if !has_memory || !has_init || !has_frame {
+            return Err(AbiError::MissingExport);
+        }
+
+        Ok(Self {
+            bytes: bytes.to_vec(),
+            on_demand,
+        })
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}

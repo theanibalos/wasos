@@ -1,0 +1,173 @@
+# Guía para crear apps en WasOS (`wasos_v0`)
+
+> [!NOTE]
+> Esta guía es para **quien crea y publica aplicaciones `.wasm`**. No necesitas compilar ni modificar el navegador WasOS. Si buscas compilar o publicar el **navegador/host**, consulta [DESARROLLO.md](DESARROLLO.md) y [PUBLICACION.md](PUBLICACION.md).
+
+Una aplicación WasOS es **un único archivo `.wasm` sin WASI ni SDK obligatorio**. Puedes escribirla en Rust, C, Zig, AssemblyScript o WAT siempre que respete el contrato `wasos_v0`.
+
+La fuente de verdad del validador está en [crates/wasos-worker/src/abi/validate.rs](../crates/wasos-worker/src/abi/validate.rs) y las demos de referencia en [examples/](../examples).
+
+---
+
+## 1. Contrato mínimo obligatorio
+
+### Exports requeridos
+| Export | Tipo | Descripción |
+| --- | --- | --- |
+| `memory` | `memory` | Memoria lineal del módulo (`8 MiB` por defecto; ampliable hasta `256 MiB` bajo perfil del host, `ABI04`) |
+| `wasos_init` | `(i32, i32) -> ()` | Recibe `(width, height)`. **Provisional:** sin red, archivos, recursos ni portapapeles |
+| `wasos_frame` | `(i32) -> ()` | Recibe `dt_ms`. Se ejecuta en cada frame (límite `20_000_000` fuel/frame) |
+
+Export opcional:
+- `wasos_on_demand () -> ()`: solo si la app no usa imports asíncronos y únicamente necesita redibujar tras eventos (ver [PERF01](evidence/PERF01.md)).
+
+### Reglas clave
+- **Sin WASI ni `env`:** cualquier import fuera del módulo `wasos_v0` o con firma distinta se rechaza antes de ejecutar (`AbiError::ForbiddenImport`).
+- **Memoria plana en RGBA little-endian:** cada píxel `u32` es `[R, G, B, A]` (`0xAA_BB_GG_RR`).
+- **Atajos reservados por el navegador (con `Ctrl`):** `Ctrl+L` (URL), `Ctrl+R` (recargar), `Ctrl+H` (diálogo host), `Ctrl+T` (nueva pestaña), `Ctrl+W` (cerrar pestaña), `Ctrl+1/2/3` (cambiar pestaña). `Esc` cierra la ventana. `F11` pantalla completa.
+
+---
+
+## 2. Imports permitidos (`wasos_v0`)
+
+### Núcleo (presentación, entrada, tiempo, log, navegación)
+| Función | Firma | Notas |
+| --- | --- | --- |
+| `surface_present` | `(ptr: i32, width: i32, height: i32) -> i32` | Envía un framebuffer RGBA |
+| `input_poll` | `(out_ptr: i32) -> i32` | Escribe 16 bytes (`[kind, a, b, c]` `u32` LE). Devuelve `1` si hubo evento, `0` si no |
+| `gamepad_state` | `(pad: i32, out_ptr: i32) -> i32` | Escribe el estado instantáneo (24 bytes) del mando `0..=3`. Devuelve `1` si está conectado |
+| `time_now_ms` | `() -> i64` | Reloj monotónico en ms |
+| `log` | `(ptr: i32, len: i32) -> i32` | Log de diagnóstico UTF-8 |
+| `nav_request` | `(ptr: i32, len: i32, mode: i32) -> i32` | Solicita navegar a URL (`mode = 0` push) |
+
+#### Eventos de `input_poll` (`[kind, a, b, c]`)
+| `kind` | Nombre | `a` | `b` | `c` |
+| --- | --- | --- | --- | --- |
+| `1` | `KeyDown` | código de tecla (`1`=Izq/A, `2`=Der/D, `3`=Arriba/W, `4`=Abajo/S, `8`=Backspace, `13`=Enter, `32`=Espacio, ASCII minúscula para `c/e/m/o/p/t/v`) | `0` | `0` |
+| `2` | `KeyUp` | igual que `KeyDown` | `0` | `0` |
+| `3` | `MouseMove` | `x` | `y` | `0` |
+| `4` | `MouseDown` | `x` | `y` | `0` |
+| `5` | `MouseUp` | `x` | `y` | `0` |
+| `6` | `Text` | `0` | `0` | codepoint Unicode (`char`) |
+| `7` | `Wheel` | delta (`i32`) | `0` | `0` |
+| `8` | `Resize` | `width` | `height` | `0` |
+| `9` | `ImePreedit` | `cursor_bytes` | índice char | codepoint |
+| `10` | `ImeCancel` | `0` | `0` | `0` |
+| `11` | `GamepadButton` | índice mando | botón | estado |
+| `12` | `GamepadAxis` | índice mando | eje | valor `-1000..=1000` |
+
+### Archivos y portapapeles (con gesto del usuario)
+| Función | Firma | Notas |
+| --- | --- | --- |
+| `fs_pick_open` | `(rights: i32) -> i64` | `0`=Read, `1`=Write, `2`=Export. Devuelve `0` si **pendiente**, `>0` handle listo, `<0` error (`-9` sin gesto) |
+| `fs_pick_poll` | `() -> i64` | `0` pendiente, `>0` handle listo, `-8` cancelado |
+| `fs_pick_cancel` | `() -> i32` | Cancela la solicitud pendiente |
+| `fs_read` | `(handle: i64, offset: i64, out_ptr: i32, out_cap: i32) -> i32` | Lee bytes desde `offset` |
+| `fs_write` | `(handle: i64, ptr: i32, len: i32) -> i32` | Escribe (solo con permiso `Write`/`Export`) |
+| `fs_close` | `(handle: i64) -> i32` | Cierra el handle |
+| `fs_dir_pick_open` | `(rights: i32) -> i64` | Abre selector de carpeta (`0`=pendiente, `>0`=handle, `-9`=sin gesto) |
+| `fs_dir_pick_poll` | `() -> i64` | `0` pendiente, `>0` handle de carpeta listo, `-8` cancelado |
+| `fs_dir_pick_cancel` | `() -> i32` | Cancela la selección de carpeta pendiente |
+| `fs_dir_list` | `(dir: i64, sub_ptr: i32, sub_len: i32, out_ptr: i32, out_cap: i32) -> i32` | Lista entradas dentro de la carpeta concedida |
+| `fs_dir_open_file` | `(dir: i64, path_ptr: i32, path_len: i32, rights: i32) -> i64` | Abre un archivo relativo dentro de la carpeta concedida |
+| `fs_dir_close` | `(dir: i64) -> i32` | Cierra el handle de carpeta |
+| `clipboard_read` | `(out_ptr: i32, out_cap: i32) -> i32` | Lee UTF-8 (máx. `64 KiB`) |
+| `clipboard_write` | `(ptr: i32, len: i32) -> i32` | Escribe UTF-8 (máx. `64 KiB`) |
+
+### Almacenamiento clave-valor por origen
+| Función | Firma |
+| --- | --- |
+| `storage_get` | `(key_ptr: i32, key_len: i32, out_ptr: i32, out_cap: i32) -> i32` |
+| `storage_set` | `(key_ptr: i32, key_len: i32, val_ptr: i32, val_len: i32) -> i32` |
+| `storage_delete` | `(key_ptr: i32, key_len: i32) -> i32` |
+
+### GPU (Vulkan/wgpu + WGSL)
+- `gpu_create_buffer(usage: i32, size: i32) -> i32` (`1`=Vertex, `2`=Uniform, `3`=Index)
+- `gpu_write_buffer(handle: i32, offset: i32, ptr: i32, len: i32) -> i32`
+- `gpu_create_texture(width: i32, height: i32, format: i32) -> i32`
+- `gpu_write_texture(handle: i32, bytes_per_row: i32, ptr: i32, len: i32) -> i32`
+- `gpu_create_shader(ptr: i32, len: i32) -> i32`
+- `gpu_create_pipeline(shader: i32, layout: i32, flags: i32) -> i32` (`flags`: bit `0` = `depth_test`, bit `1` = `cull_back`, bit `2` = `alpha_blend`, bit `3` = `line_list`; `GPU04`)
+- `gpu_create_texture_pipeline(shader: i32, layout: i32, flags: i32, planes_ptr: i32, plane_count: i32) -> i32` (mismos `flags`)
+- `gpu_submit(ptr: i32, len: i32) -> i32` (incluye `Clear`, `SetPipeline`, `SetVertexBuffer`, `SetUniformBuffer`, `SetIndexBuffer`, `Draw`, `DrawIndexed` y `SetScissorRect` con opcode `8`; `GPU04`)
+- `gpu_destroy(handle: i32) -> i32`
+
+### Audio, recursos verificados, red y media
+- **Audio:** `audio_open(rate, ch, fmt, ring_bytes) -> i32`, `audio_write_pcm(id, ptr, len) -> i32`, `audio_clock_ms(id) -> i64`, `audio_close(id) -> i32`
+- **Recursos (`.wasman`):** `resource_info(index, out_ptr) -> i32`, `resource_read_start(res_id, offset, len) -> i64`, `resource_read_poll(req_id, out_ptr, out_cap) -> i32`, `resource_read_cancel(req_id) -> i32`
+- **Fetch/WS:** `fetch_start`, `fetch_poll`, `fetch_cancel`, `ws_open`, `ws_send`, `ws_recv`, `ws_close`
+- **Media:** `media_open(source_handle) -> i64`, `media_info`, `media_set_paused`, `media_set_volume(handle, vol_permille) -> i32`, `media_video_planes(handle, out_ptr, out_cap) -> i32`, `media_seek`, `media_poll_frame`, `media_release_frame`, `media_close`
+- **Servidor local loopback (`127.0.0.1`):** `local_listen(host_ptr, host_len, port) -> i64`, `local_accept(listener_id) -> i64`, `local_recv(conn_id, out_ptr, out_cap) -> i32`, `local_send(conn_id, ptr, len) -> i32`, `local_close_conn(conn_id) -> i32`, `local_close_listener(listener_id) -> i32` *(solo loopback y bajo consentimiento explícito del host)*
+
+---
+
+## 3. Cómo compilar y probar
+
+### Rust (`#![no_std]`)
+```sh
+rustc --edition=2024 --target wasm32-unknown-unknown --crate-type cdylib \
+    -C opt-level=s -C panic=abort -C strip=symbols main.rs -o app.wasm
+```
+
+### C (con Clang/LLD)
+```sh
+clang --target=wasm32 -O2 -nostdlib \
+    -Wl,--no-entry -Wl,--export=memory -Wl,--export=wasos_init -Wl,--export=wasos_frame \
+    -Wl,--allow-undefined -o app.wasm main.c
+```
+
+### Zig
+```sh
+zig build-exe -target wasm32-freestanding -O ReleaseSmall -fno-entry \
+    --export=wasos_init --export=wasos_frame main.zig -femit-bin=app.wasm
+```
+
+### Ejecutar en WasOS
+```sh
+cp app.wasm www/
+./dev run http://localhost:8080/app.wasm
+```
+*(No hace falta archivo `.wasman` si no usas recursos empaquetados.)*
+
+---
+
+## 4. Cómo publicar tu app `.wasm`
+
+1. **Alojamiento HTTPS:** sirve `app.wasm` por HTTPS con `Content-Type: application/wasm` (para pruebas locales vale `http://localhost:8080/`).
+2. **Sin WASI ni scripts de build:** sube únicamente el artefacto `.wasm` compilado; el navegador no ejecuta `build.rs`, JavaScript ni instaladores.
+3. **Respeta las cuotas vigentes:**
+   - **Perfil por defecto (`AbiLimits::default()`, el que usa `wasos-desktop`):** `.wasm` hasta `1 MiB` (`1_048_576` B), memoria lineal hasta `8 MiB` (`8_388_608` B), `2_000_000` fuel en `wasos_init` y `20_000_000` fuel/frame.
+   - **Perfil ampliado (`AbiLimits::heavy_app_profile()`, solo asignable por el host):** `.wasm` hasta `16 MiB`, memoria lineal hasta `256 MiB`, `100_000_000` fuel en `wasos_init` y `200_000_000` fuel/frame. Aún no está habilitado por defecto ni por flag en el escritorio.
+4. **Recursos grandes (opcional):** si tu app necesita datos externos mayores, publícalos mediante manifiesto `.wasman` con bloques verificados por SHA-256.
+5. **SDK oficial (`wasos-sdk`):** usa [sdk/README.md](../sdk/README.md), [sdk/AGENTS.md](../sdk/AGENTS.md) y la plantilla [sdk/template/](../sdk/template/src/lib.rs) para escribir apps en Rust `#![no_std]` sin `extern "C"` ni `unsafe`. Para UI basada en `egui`, tienes además la referencia `examples/egui_demo/egui_wasos.rs`.
+
+---
+
+## 5. Prompt listo para copiar y pegar (cualquier lenguaje)
+
+```text
+Crea una aplicación compatible con el navegador WasOS (ABI `wasos_v0`) en [LENGUAJE: Rust no_std / C / Zig / WAT].
+
+Reglas estrictas:
+- Debe compilar a un único archivo `.wasm` sin WASI ni imports de `env`.
+- Solo puede importar funciones del módulo `wasos_v0` con estas firmas exactas:
+  - surface_present(ptr: i32, width: i32, height: i32) -> i32
+  - input_poll(out_ptr: i32) -> i32   // llena 16 bytes u32 LE: [kind, a, b, c]. 1=evento, 0=vacío
+  - time_now_ms() -> i64
+  - log(ptr: i32, len: i32) -> i32
+  - nav_request(ptr: i32, len: i32, mode: i32) -> i32
+  (Si necesita archivos: fs_pick_open(rights: i32) -> i64 [0=pendiente, >0=handle, -9=sin gesto], fs_pick_poll() -> i64, fs_read(h, off, ptr, cap) -> i32, fs_write(h, ptr, len) -> i32, fs_close(h) -> i32.)
+  (Si necesita portapapeles: clipboard_read(ptr, cap) -> i32, clipboard_write(ptr, len) -> i32.)
+  (Si necesita storage: storage_get(kp, kl, op, oc) -> i32, storage_set(kp, kl, vp, vl) -> i32, storage_delete(kp, kl) -> i32.)
+- Debe exportar:
+  - `memory` (<= 8 MiB totales)
+  - `wasos_init(width: i32, height: i32)` (no usar red/archivos/portapapeles aquí)
+  - `wasos_frame(dt_ms: i32)` (mantener ligero; límite 20M fuel/frame)
+- El framebuffer es RGBA little-endian (u32 = [R, G, B, A]).
+- Eventos de input_poll: 1=KeyDown, 2=KeyUp, 3=MouseMove, 4=MouseDown, 5=MouseUp, 6=Text (c=Unicode char), 7=Wheel (a=i32 delta), 8=Resize (a=w, b=h).
+- Teclas útiles en KeyDown: 1=Izq/A, 2=Der/D, 3=Arriba/W, 4=Abajo/S, 8=Backspace, 13=Enter, 32=Espacio.
+- Atajos del navegador usan Ctrl (Ctrl+L/R/H/T/W/1/2/3), no teclas solas.
+- Incluye el comando exacto para compilar el `.wasm` y verifica que no tenga imports fuera de `wasos_v0`.
+
+Objetivo de la aplicación: [DESCRIBE TU APP O JUEGO AQUÍ]
+```

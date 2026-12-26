@@ -1,0 +1,1600 @@
+mod loader;
+#[cfg(test)]
+mod tests;
+
+use loader::{
+    DEFAULT_DOCKER_INDEX, EMBEDDED_WELCOME_WASM, char_to_byte, clamp_content_size,
+    format_entry_url, is_web_url, load_local_into_tab, load_url_into_tab, open_desktop_tab,
+    poll_active_native_pick,
+};
+
+use crate::Host;
+use std::collections::BTreeMap;
+use std::sync::mpsc::Receiver;
+use wasos_protocol::{AbiError, AbiEvent, AbiEventKind, AbiFrameReport, VerifiedOrigin};
+
+enum PendingHostConfirm {
+    ExternalNav(String),
+    LocalPort(u16),
+}
+
+struct ActiveNativePick {
+    request: wasos_protocol::FilePickRequest,
+    dialog: wasos_display::NativeFileDialogHandle,
+}
+
+struct DesktopTab {
+    tab: wasos_protocol::TabId,
+    session: wasos_protocol::SessionId,
+    surface: wasos_protocol::SurfaceId,
+    instance: Option<wasos_protocol::AbiInstanceId>,
+    #[allow(dead_code)]
+    frame_gen: u64,
+    origin: VerifiedOrigin,
+    label: String,
+    url: String,
+    badge: String,
+    alert: Option<String>,
+    pending_resize: Option<(u32, u32)>,
+    gpu_faults: u8,
+    gpu_halted: bool,
+    has_gpu_scene: bool,
+    gpu_scene_dirty: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingFrameTicket {
+    tab: wasos_protocol::TabId,
+    session: wasos_protocol::SessionId,
+    instance: wasos_protocol::AbiInstanceId,
+    #[allow(dead_code)]
+    frame_gen: u64,
+}
+
+#[allow(dead_code)]
+struct PendingFrameSlot {
+    ticket: PendingFrameTicket,
+    rx: Receiver<Result<AbiFrameReport, AbiError>>,
+}
+
+/// Cola acotada (máximo 1 frame en vuelo por `TabId`) que desacopla la espera del
+/// subproceso hijo del bombeo SDL y descarta cualquier resultado tardío cuya
+/// `(session, instance, frame_gen)` ya no coincida con la pestaña viva.
+#[allow(dead_code)]
+#[derive(Default)]
+struct TabFrameQueue {
+    slots: BTreeMap<u64, PendingFrameSlot>,
+}
+
+#[allow(dead_code)]
+impl TabFrameQueue {
+    fn submit(
+        &mut self,
+        ticket: PendingFrameTicket,
+        rx: Receiver<Result<AbiFrameReport, AbiError>>,
+    ) -> bool {
+        if self.slots.contains_key(&ticket.tab.0) {
+            return false;
+        }
+        self.slots
+            .insert(ticket.tab.0, PendingFrameSlot { ticket, rx });
+        true
+    }
+
+    fn is_pending(&self, tab: wasos_protocol::TabId) -> bool {
+        self.slots.contains_key(&tab.0)
+    }
+
+    fn has_pending(&self) -> bool {
+        !self.slots.is_empty()
+    }
+
+    fn cancel(&mut self, tab: wasos_protocol::TabId) {
+        self.slots.remove(&tab.0);
+    }
+
+    fn poll_for_tab(&mut self, tab: &DesktopTab) -> Option<Result<AbiFrameReport, AbiError>> {
+        let slot = self.slots.get(&tab.tab.0)?;
+        match slot.rx.try_recv() {
+            Ok(res) => {
+                let slot = self.slots.remove(&tab.tab.0)?;
+                if slot.ticket.session == tab.session
+                    && tab.instance == Some(slot.ticket.instance)
+                    && slot.ticket.frame_gen == tab.frame_gen
+                {
+                    Some(res)
+                } else {
+                    None
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                let slot = self.slots.remove(&tab.tab.0)?;
+                if slot.ticket.session == tab.session
+                    && tab.instance == Some(slot.ticket.instance)
+                    && slot.ticket.frame_gen == tab.frame_gen
+                {
+                    Some(Err(AbiError::ExecutionFailed))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+enum TabFrameOutcome {
+    Idle,
+    Stepped {
+        inst: wasos_protocol::AbiInstanceId,
+        report: AbiFrameReport,
+    },
+    TabFailed {
+        cleared_confirm: bool,
+    },
+    GlobalUnavailable(AbiError),
+}
+
+fn step_active_tab_frame(
+    host: &Host,
+    tab: &mut DesktopTab,
+    dt: u32,
+    now: u64,
+    pending_confirm: &mut Option<PendingHostConfirm>,
+) -> TabFrameOutcome {
+    let Some(inst) = tab.instance else {
+        tab.pending_resize = None;
+        return TabFrameOutcome::Idle;
+    };
+    let extra: Vec<AbiEvent> = tab
+        .pending_resize
+        .take()
+        .map(|(rw, rh)| {
+            vec![AbiEvent {
+                kind: AbiEventKind::Resize,
+                a: rw,
+                b: rh,
+                c: 1000,
+            }]
+        })
+        .unwrap_or_default();
+    match host.step_tab_frame_isolated(tab.session, &mut tab.instance, tab.surface, dt, now, &extra)
+    {
+        Ok(Some(report)) => TabFrameOutcome::Stepped { inst, report },
+        Ok(None) => TabFrameOutcome::Idle,
+        Err(AbiError::Unavailable) => TabFrameOutcome::GlobalUnavailable(AbiError::Unavailable),
+        Err(err) => {
+            tab.pending_resize = None;
+            tab.has_gpu_scene = false;
+            tab.gpu_scene_dirty = false;
+            tab.badge = "ERROR".to_owned();
+            tab.alert = Some(format!(
+                "ERROR EN FRAME: {err:?} (R recargar, Ctrl+W cerrar)"
+            ));
+            let cleared_confirm = pending_confirm.take().is_some();
+            TabFrameOutcome::TabFailed { cleared_confirm }
+        }
+    }
+}
+
+// Solo se consulta después de presentar. La marca no concede capacidades ni cambia cuotas.
+fn record_tab_gpu_fault(tab: &mut DesktopTab, fallback_msg: Option<String>) -> bool {
+    tab.gpu_faults = tab.gpu_faults.saturating_add(1);
+    if tab.gpu_faults >= 2 {
+        tab.gpu_halted = true;
+        tab.has_gpu_scene = false;
+        tab.gpu_scene_dirty = false;
+        tab.alert = Some("FALLO REPETIDO DE GPU · PESTAÑA DETENIDA (PULSA RECARGAR)".to_owned());
+        true
+    } else {
+        if let Some(msg) = fallback_msg {
+            tab.alert = Some(msg);
+        }
+        false
+    }
+}
+
+fn can_wait_for_input(
+    host: &Host,
+    on_demand: bool,
+    picker_open: bool,
+    has_bg_pinned: bool,
+) -> bool {
+    on_demand
+        && !picker_open
+        && !has_bg_pinned
+        && !host
+            .audio_stats()
+            .is_ok_and(|stats| stats.buffered_bytes > 0)
+        && host.media_playback_stats().active_playbacks == 0
+}
+
+pub(super) fn run_desktop_window(
+    path: Option<&std::path::Path>,
+    fixture_path: Option<&std::path::Path>,
+    storage_dir: Option<&std::path::Path>,
+    profile: crate::DesktopProfile,
+) -> std::process::ExitCode {
+    use std::collections::BTreeMap;
+    use wasos_protocol::{
+        BackgroundTabPolicy, BackgroundTabScheduler, ChromeBarState, ChromeTabBarItem, ContentHash,
+        DisplayConfig, DisplayEvent, NavDecision,
+    };
+
+    // La superficie de Vulkan pertenece al host y debe caer antes que la ventana SDL.
+    let mut window;
+    use crate::DesktopProfile;
+    let host = match profile {
+        DesktopProfile::Laboratory => match crate::boot_desktop() {
+            Ok(host) => host,
+            Err(err) => {
+                eprintln!("error arrancando host: {err:?}");
+                return std::process::ExitCode::FAILURE;
+            }
+        },
+        DesktopProfile::ThirdParty | DesktopProfile::CheckThirdParty => {
+            if fixture_path.is_some() {
+                eprintln!("perfil de terceros: fixture prohibido");
+                return std::process::ExitCode::from(2);
+            }
+            match crate::boot_third_party() {
+                Ok(host) => host,
+                Err(err) => {
+                    eprintln!("perfil de terceros: {err}");
+                    return std::process::ExitCode::from(2);
+                }
+            }
+        }
+    };
+    if profile == DesktopProfile::CheckThirdParty {
+        let mut ids = host.provider_ids();
+        ids.sort_unstable();
+        println!("{ids:?}");
+        host.shutdown();
+        return std::process::ExitCode::SUCCESS;
+    }
+
+    let _ = host.add_https_system_roots();
+    let _ = host.enable_audio_system_output();
+    if let Some(dir) = storage_dir
+        && let Err(msg) = host.configure_persistent_storage(dir)
+    {
+        eprintln!("{msg}");
+        return std::process::ExitCode::FAILURE;
+    }
+
+    let cfg = match DisplayConfig::new(800, 540, 56, 1) {
+        Ok(c) => c,
+        Err(err) => {
+            eprintln!("configuración display inválida: {err:?}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+
+    let gpu_process = host.is_gpu_process();
+    let gpu_local = host.has_gpu_backend() && !gpu_process;
+    let open = if gpu_local {
+        wasos_display::SdlWindow::open_gpu_window
+    } else {
+        wasos_display::SdlWindow::open
+    };
+    window = match open("WasOS · Navegador Wasm", cfg) {
+        Ok(w) => w,
+        Err(err) => {
+            eprintln!("no se pudo abrir la ventana SDL3: {err:?}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    if gpu_local {
+        let Some(handle) = window.native_handle() else {
+            eprintln!("Vulkan requiere una ventana Wayland o X11");
+            return std::process::ExitCode::FAILURE;
+        };
+        let (w, h) = window.pixel_size();
+        if let Err(err) = host.attach_gpu_window(handle, w, h) {
+            eprintln!("error conectando Vulkan: {err:?}");
+            return std::process::ExitCode::FAILURE;
+        }
+    }
+
+    let mut url_hashes: BTreeMap<String, ContentHash> = BTreeMap::new();
+    let mut dmabuf_enabled = true;
+    let mut tabs: Vec<DesktopTab> = Vec::with_capacity(1);
+    let cli_arg = path.and_then(|p| p.to_str()).map(str::to_owned);
+    let initial_url = cli_arg
+        .clone()
+        .unwrap_or_else(|| DEFAULT_DOCKER_INDEX.to_owned());
+
+    let Ok(init_origin) = VerifiedOrigin::http_loopback("localhost", Some(8080)) else {
+        return std::process::ExitCode::FAILURE;
+    };
+    let initial_label = if is_web_url(&initial_url) {
+        "Directorio".to_owned()
+    } else {
+        "Local".to_owned()
+    };
+    let first_tab =
+        match open_desktop_tab(&host, cfg, init_origin, initial_label, initial_url.clone()) {
+            Ok(t) => t,
+            Err(msg) => {
+                eprintln!("{msg}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+    tabs.push(first_tab);
+
+    if is_web_url(&initial_url) {
+        load_url_into_tab(
+            &host,
+            (cfg.width, cfg.height),
+            &mut tabs[0],
+            &mut url_hashes,
+            &initial_url,
+            true,
+            None,
+        );
+        if path.is_none() && tabs[0].instance.is_none() {
+            let (init_w, init_h) = (cfg.width.clamp(160, 1024), cfg.height.clamp(100, 768));
+            let welcome_origin = VerifiedOrigin::local("index.wasm").unwrap();
+            if let Ok(loaded) = host.load_local_wasm(
+                tabs[0].session,
+                welcome_origin,
+                EMBEDDED_WELCOME_WASM,
+                init_w,
+                init_h,
+                None,
+            ) {
+                tabs[0].instance = Some(loaded.instance);
+                tabs[0].origin = loaded.origin;
+                tabs[0].label = "Inicio".to_owned();
+                tabs[0].url = "local:index.wasm".to_owned();
+                tabs[0].badge = "INICIO".to_owned();
+                tabs[0].alert = None;
+            }
+        }
+    } else {
+        load_local_into_tab(&host, (cfg.width, cfg.height), &mut tabs[0], &initial_url);
+        if let Some(mp4) = fixture_path
+            && tabs[0].instance.is_some()
+            && let Ok(Some(entry)) = host.nav_current(tabs[0].session)
+        {
+            let helper =
+                Host::resolve_media_helper_path_with(None, std::env::current_exe().ok().as_deref());
+            match helper {
+                Some(helper_path) => {
+                    if let Err(err) = host.media_open_mp4_fixture(
+                        tabs[0].session,
+                        entry.generation,
+                        mp4,
+                        &helper_path,
+                    ) {
+                        tabs[0].alert = Some(format!("MP4 BLOQUEADO: {err:?}"));
+                    } else {
+                        tabs[0].badge = "MP4 LOCAL".to_owned();
+                    }
+                }
+                None => {
+                    tabs[0].alert = Some("MP4 BLOQUEADO: falta wasos-media-helper".to_owned());
+                }
+            }
+        }
+    }
+
+    let mut active_idx = 0usize;
+    let _ = host.activate_tab(tabs[active_idx].tab);
+    let mut bg_scheduler = BackgroundTabScheduler::new(BackgroundTabPolicy::Pause)
+        .expect("política de segundo plano válida");
+
+    let mut last_ms = window.ticks_ms();
+    let mut host_dialog = false;
+    let mut address_editing = false;
+    let mut address_buf = String::new();
+    let mut address_cursor = 0usize;
+    let mut pending_confirm: Option<PendingHostConfirm> = None;
+    let mut active_pick: Option<ActiveNativePick> = None;
+    let mut last_opened_pick_id: Option<wasos_protocol::FilePickRequestId> = None;
+    let mut active_ime_composing = false;
+
+    let reset_transient_ui = |window: &mut wasos_display::SdlWindow,
+                              host: &Host,
+                              address_editing: &mut bool,
+                              pending_confirm: &mut Option<PendingHostConfirm>,
+                              host_dialog: bool,
+                              pick_active: bool| {
+        let mut had_modal = false;
+        if *address_editing {
+            *address_editing = false;
+            window.set_address_editing(false);
+            had_modal = true;
+        }
+        if pending_confirm.take().is_some() {
+            window.set_confirm_pending(false);
+            had_modal = true;
+        }
+        if had_modal && !host_dialog && !pick_active {
+            let _ = host.leave_host_dialog();
+        }
+    };
+
+    let mut wait_for_input = false;
+    let mut last_gpu_frame: Option<(
+        wasos_protocol::SessionId,
+        Option<wasos_protocol::AbiInstanceId>,
+        u32,
+        u32,
+        usize,
+        usize,
+        bool,
+        bool,
+        (wasos_protocol::EgressMode, bool, bool),
+        String,
+        String,
+        Option<String>,
+    )> = None;
+    let mut last_media_frames: Option<(wasos_protocol::SessionId, u64)> = None;
+    'desktop: loop {
+        let mut close_batch = wasos_display::TabCloseBatch::new();
+        let events = if wait_for_input {
+            let before = window.ticks_ms();
+            match window.wait_events(tabs.len(), 250) {
+                Some(events) => events,
+                // Un timeout no requiere ejecutar el guest ni volver a copiar la pantalla.
+                None if window.ticks_ms().saturating_sub(before) >= 250 => continue,
+                None => {
+                    // Error o retorno anticipado de SDL. Evitar el sondeo activo.
+                    window.delay_ms(16);
+                    window.poll_events(tabs.len())
+                }
+            }
+        } else {
+            window.poll_events(tabs.len())
+        };
+        // Una navegación que reinicia la vuelta necesita el primer frame sin esperar.
+        wait_for_input = false;
+        for ev in events {
+            match ev {
+                DisplayEvent::Quit => break 'desktop,
+                DisplayEvent::WindowResized { width, height } => {
+                    let target = clamp_content_size(width, height);
+                    for tab in &mut tabs {
+                        tab.pending_resize = Some(target);
+                    }
+                }
+                DisplayEvent::SwitchTab(idx) => {
+                    if idx < tabs.len() && idx != active_idx {
+                        active_ime_composing = false;
+                        reset_transient_ui(
+                            &mut window,
+                            &host,
+                            &mut address_editing,
+                            &mut pending_confirm,
+                            host_dialog,
+                            active_pick.is_some(),
+                        );
+                        active_idx = idx;
+                        if tabs[active_idx].has_gpu_scene {
+                            tabs[active_idx].gpu_scene_dirty = true;
+                        }
+                        let _ = host.activate_tab(tabs[active_idx].tab);
+                    }
+                }
+                DisplayEvent::NewTab => {
+                    active_ime_composing = false;
+                    reset_transient_ui(
+                        &mut window,
+                        &host,
+                        &mut address_editing,
+                        &mut pending_confirm,
+                        host_dialog,
+                        active_pick.is_some(),
+                    );
+                    let blank_origin = VerifiedOrigin::local("blank.wasm").unwrap();
+                    match open_desktop_tab(
+                        &host,
+                        cfg,
+                        blank_origin,
+                        "Nueva".to_owned(),
+                        String::new(),
+                    ) {
+                        Ok(new_tab) => {
+                            tabs.push(new_tab);
+                            active_idx = tabs.len() - 1;
+                            let _ = host.activate_tab(tabs[active_idx].tab);
+                        }
+                        Err(_) => {
+                            tabs[active_idx].alert =
+                                Some("LIMITE DE PESTANAS ALCANZADO (16)".to_owned());
+                        }
+                    }
+                }
+                DisplayEvent::DuplicateTab => {
+                    active_ime_composing = false;
+                    reset_transient_ui(
+                        &mut window,
+                        &host,
+                        &mut address_editing,
+                        &mut pending_confirm,
+                        host_dialog,
+                        active_pick.is_some(),
+                    );
+                    let source_url = tabs[active_idx].url.trim().to_owned();
+                    let source_label = tabs[active_idx].label.clone();
+                    let blank_origin = VerifiedOrigin::local("blank.wasm").unwrap();
+                    match open_desktop_tab(&host, cfg, blank_origin, source_label, String::new()) {
+                        Ok(new_tab) => {
+                            let insert_idx = active_idx + 1;
+                            tabs.insert(insert_idx, new_tab);
+                            active_idx = insert_idx;
+                            let _ = host.activate_tab(tabs[active_idx].tab);
+                            if !source_url.is_empty() {
+                                let csize = window.content_size();
+                                if is_web_url(&source_url) {
+                                    let known = url_hashes.get(&source_url).copied();
+                                    load_url_into_tab(
+                                        &host,
+                                        csize,
+                                        &mut tabs[active_idx],
+                                        &mut url_hashes,
+                                        &source_url,
+                                        true,
+                                        known,
+                                    );
+                                } else {
+                                    load_local_into_tab(
+                                        &host,
+                                        csize,
+                                        &mut tabs[active_idx],
+                                        &source_url,
+                                    );
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            tabs[active_idx].alert =
+                                Some("LIMITE DE PESTANAS ALCANZADO (16)".to_owned());
+                        }
+                    }
+                }
+                DisplayEvent::CloseTab(idx) => {
+                    let open_ids: Vec<_> = tabs.iter().map(|t| t.tab).collect();
+                    close_batch.push_index(&open_ids, idx);
+                }
+                DisplayEvent::CloseActiveTab => {
+                    let open_ids: Vec<_> = tabs.iter().map(|t| t.tab).collect();
+                    close_batch.push_index(&open_ids, active_idx);
+                }
+                DisplayEvent::ToggleHostDialog => {
+                    if address_editing || active_pick.is_some() {
+                        continue;
+                    }
+                    host_dialog = !host_dialog;
+                    if host_dialog {
+                        let _ = host.enter_host_dialog();
+                    } else {
+                        let _ = host.leave_host_dialog();
+                    }
+                }
+                DisplayEvent::ToggleAirgap => {
+                    let active_tab = &mut tabs[active_idx];
+                    let mode = host.cycle_session_egress_mode(active_tab.session);
+                    match mode {
+                        wasos_protocol::EgressMode::LoopbackOnly => {
+                            if matches!(pending_confirm, Some(PendingHostConfirm::ExternalNav(_))) {
+                                pending_confirm = None;
+                                window.set_confirm_pending(false);
+                                if !host_dialog && !address_editing && active_pick.is_none() {
+                                    let _ = host.leave_host_dialog();
+                                }
+                            }
+                            active_tab.alert = Some(
+                                "MODO SOLO LOCAL: internet bloqueado, permitido 127.0.0.1 (Ctrl+E)"
+                                    .to_owned(),
+                            );
+                        }
+                        wasos_protocol::EgressMode::Airgap => {
+                            if pending_confirm.take().is_some() {
+                                window.set_confirm_pending(false);
+                                if !host_dialog && !address_editing && active_pick.is_none() {
+                                    let _ = host.leave_host_dialog();
+                                }
+                            }
+                            active_tab.alert = Some(
+                                "MODO ESTANCO ACTIVO: toda red bloqueada, incluido 127.0.0.1 (Ctrl+E)"
+                                    .to_owned(),
+                            );
+                        }
+                        wasos_protocol::EgressMode::Standard => {
+                            active_tab.alert = Some(
+                                "MODO RED OK (permisos de red previos siguen revocados)".to_owned(),
+                            );
+                        }
+                    }
+                }
+                DisplayEvent::ToggleBackgroundPin => {
+                    let active_tab = &mut tabs[active_idx];
+                    if active_tab.gpu_halted {
+                        bg_scheduler.set_pinned(active_tab.tab, false);
+                        active_tab.alert = Some(
+                            "PESTANA DETENIDA: recarga antes de fijar en segundo plano".to_owned(),
+                        );
+                    } else if bg_scheduler.toggle_pinned(active_tab.tab) {
+                        active_tab.alert = Some(
+                            "SEGUNDO PLANO ACTIVO: seguira corriendo al cambiar de pestana (Ctrl+B)"
+                                .to_owned(),
+                        );
+                    } else {
+                        active_tab.alert = Some(
+                            "SEGUNDO PLANO PAUSADO: se congelara al cambiar de pestana (Ctrl+B)"
+                                .to_owned(),
+                        );
+                    }
+                }
+                DisplayEvent::FocusAddressBar => {
+                    active_ime_composing = false;
+                    address_editing = true;
+                    address_buf = tabs[active_idx].url.clone();
+                    address_cursor = address_buf.chars().count();
+                    tabs[active_idx].alert = None;
+                    window.set_address_editing(true);
+                    let _ = host.enter_host_dialog();
+                }
+                DisplayEvent::AddressText(txt) => {
+                    if address_editing && address_buf.len() + txt.len() <= 200 {
+                        let b = char_to_byte(&address_buf, address_cursor);
+                        address_buf.insert_str(b, &txt);
+                        address_cursor += txt.chars().count();
+                    }
+                }
+                DisplayEvent::AddressBackspace => {
+                    if address_editing && address_cursor > 0 {
+                        let start = char_to_byte(&address_buf, address_cursor - 1);
+                        let end = char_to_byte(&address_buf, address_cursor);
+                        address_buf.replace_range(start..end, "");
+                        address_cursor -= 1;
+                    }
+                }
+                DisplayEvent::AddressDelete => {
+                    if address_editing && address_cursor < address_buf.chars().count() {
+                        let start = char_to_byte(&address_buf, address_cursor);
+                        let end = char_to_byte(&address_buf, address_cursor + 1);
+                        address_buf.replace_range(start..end, "");
+                    }
+                }
+                DisplayEvent::AddressCursorLeft => {
+                    if address_editing && address_cursor > 0 {
+                        address_cursor -= 1;
+                    }
+                }
+                DisplayEvent::AddressCursorRight => {
+                    if address_editing && address_cursor < address_buf.chars().count() {
+                        address_cursor += 1;
+                    }
+                }
+                DisplayEvent::AddressHome => {
+                    if address_editing {
+                        address_cursor = 0;
+                    }
+                }
+                DisplayEvent::AddressEnd => {
+                    if address_editing {
+                        address_cursor = address_buf.chars().count();
+                    }
+                }
+                DisplayEvent::AddressCopy => {
+                    if address_editing && !address_buf.is_empty() {
+                        let _ = window.set_clipboard_text(&address_buf);
+                    }
+                }
+                DisplayEvent::AddressCut => {
+                    if address_editing && !address_buf.is_empty() {
+                        let _ = window.set_clipboard_text(&address_buf);
+                        address_buf.clear();
+                        address_cursor = 0;
+                    }
+                }
+                DisplayEvent::AddressPaste => {
+                    if address_editing && let Some(clip) = window.clipboard_text() {
+                        let rem = 200usize.saturating_sub(address_buf.len());
+                        if let Some(clean) = wasos_display::sanitize_address_paste(&clip, rem) {
+                            let b = char_to_byte(&address_buf, address_cursor);
+                            address_buf.insert_str(b, &clean);
+                            address_cursor += clean.chars().count();
+                        }
+                    }
+                }
+                DisplayEvent::AddressCancel => {
+                    if address_editing {
+                        address_editing = false;
+                        window.set_address_editing(false);
+                        if !host_dialog && active_pick.is_none() {
+                            let _ = host.leave_host_dialog();
+                        }
+                    }
+                }
+                DisplayEvent::AddressSubmit => {
+                    if address_editing {
+                        address_editing = false;
+                        window.set_address_editing(false);
+                        if !host_dialog && active_pick.is_none() {
+                            let _ = host.leave_host_dialog();
+                        }
+                        let submitted = address_buf.trim().to_owned();
+                        if !submitted.is_empty() {
+                            let csize = window.content_size();
+                            let prev_origin = tabs[active_idx].origin.clone();
+                            if is_web_url(&submitted) {
+                                let known = url_hashes.get(&submitted).copied();
+                                load_url_into_tab(
+                                    &host,
+                                    csize,
+                                    &mut tabs[active_idx],
+                                    &mut url_hashes,
+                                    &submitted,
+                                    true,
+                                    known,
+                                );
+                            } else {
+                                load_local_into_tab(
+                                    &host,
+                                    csize,
+                                    &mut tabs[active_idx],
+                                    &submitted,
+                                );
+                            }
+                            if tabs[active_idx].origin != prev_origin {
+                                bg_scheduler.set_pinned(tabs[active_idx].tab, false);
+                            }
+                        }
+                    }
+                }
+                DisplayEvent::NavBack => {
+                    let sid = tabs[active_idx].session;
+                    if let Ok(Some(entry)) = host.nav_back(sid) {
+                        let target = format_entry_url(&entry.origin, &entry.route);
+                        let known = url_hashes.get(&target).copied();
+                        let csize = window.content_size();
+                        let prev_origin = tabs[active_idx].origin.clone();
+                        load_url_into_tab(
+                            &host,
+                            csize,
+                            &mut tabs[active_idx],
+                            &mut url_hashes,
+                            &target,
+                            false,
+                            known,
+                        );
+                        if tabs[active_idx].origin != prev_origin {
+                            bg_scheduler.set_pinned(tabs[active_idx].tab, false);
+                        }
+                    }
+                }
+                DisplayEvent::NavForward => {
+                    let sid = tabs[active_idx].session;
+                    if let Ok(Some(entry)) = host.nav_forward(sid) {
+                        let target = format_entry_url(&entry.origin, &entry.route);
+                        let known = url_hashes.get(&target).copied();
+                        let csize = window.content_size();
+                        let prev_origin = tabs[active_idx].origin.clone();
+                        load_url_into_tab(
+                            &host,
+                            csize,
+                            &mut tabs[active_idx],
+                            &mut url_hashes,
+                            &target,
+                            false,
+                            known,
+                        );
+                        if tabs[active_idx].origin != prev_origin {
+                            bg_scheduler.set_pinned(tabs[active_idx].tab, false);
+                        }
+                    }
+                }
+                DisplayEvent::NavReload => {
+                    let csize = window.content_size();
+                    if is_web_url(&tabs[active_idx].url) {
+                        let sid = tabs[active_idx].session;
+                        match host.nav_reload(sid) {
+                            Ok(entry) => {
+                                let target = format_entry_url(&entry.origin, &entry.route);
+                                load_url_into_tab(
+                                    &host,
+                                    csize,
+                                    &mut tabs[active_idx],
+                                    &mut url_hashes,
+                                    &target,
+                                    false,
+                                    None,
+                                );
+                            }
+                            Err(err) => {
+                                tabs[active_idx].alert =
+                                    Some(format!("RECARGA BLOQUEADA: {err:?}"));
+                            }
+                        }
+                    } else {
+                        let path_str = tabs[active_idx].url.clone();
+                        load_local_into_tab(&host, csize, &mut tabs[active_idx], &path_str);
+                    }
+                }
+                DisplayEvent::HostConfirm => {
+                    if let Some(confirm) = pending_confirm.take() {
+                        window.set_confirm_pending(false);
+                        if !host_dialog && active_pick.is_none() {
+                            let _ = host.leave_host_dialog();
+                        }
+                        match confirm {
+                            PendingHostConfirm::ExternalNav(target_url) => {
+                                let known = url_hashes.get(&target_url).copied();
+                                let csize = window.content_size();
+                                let prev_origin = tabs[active_idx].origin.clone();
+                                load_url_into_tab(
+                                    &host,
+                                    csize,
+                                    &mut tabs[active_idx],
+                                    &mut url_hashes,
+                                    &target_url,
+                                    true,
+                                    known,
+                                );
+                                if tabs[active_idx].origin != prev_origin {
+                                    bg_scheduler.set_pinned(tabs[active_idx].tab, false);
+                                }
+                            }
+                            PendingHostConfirm::LocalPort(port) => {
+                                match host.allow_local_port(tabs[active_idx].session, port) {
+                                    Ok(()) => {
+                                        tabs[active_idx].alert = Some(format!(
+                                            "SERVICIO LOCAL AUTORIZADO (MODO LOCAL): 127.0.0.1:{port} · Pulsa [Ctrl+B] para dejarlo en segundo plano"
+                                        ));
+                                    }
+                                    Err(err) => {
+                                        tabs[active_idx].alert = Some(format!(
+                                            "SERVICIO LOCAL BLOQUEADO (127.0.0.1:{port}): {err:?}"
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                DisplayEvent::HostDeny => {
+                    if let Some(confirm) = pending_confirm.take() {
+                        window.set_confirm_pending(false);
+                        if !host_dialog && active_pick.is_none() {
+                            let _ = host.leave_host_dialog();
+                        }
+                        tabs[active_idx].alert = Some(match confirm {
+                            PendingHostConfirm::ExternalNav(_) => {
+                                "CANCELADO: enlace externo rechazado por usuario".to_owned()
+                            }
+                            PendingHostConfirm::LocalPort(port) => format!(
+                                "CANCELADO: servicio local 127.0.0.1:{port} rechazado por usuario"
+                            ),
+                        });
+                    }
+                }
+                DisplayEvent::ImePreedit { text, cursor_bytes } => {
+                    if address_editing
+                        || host_dialog
+                        || pending_confirm.is_some()
+                        || tabs[active_idx].instance.is_none()
+                    {
+                        continue;
+                    }
+                    if let Ok(ev) = wasos_protocol::InputEvent::ime_preedit(&text, cursor_bytes) {
+                        active_ime_composing = true;
+                        let _ = host.dispatch_input(ev);
+                    }
+                }
+                DisplayEvent::ImeCommit(text) => {
+                    if address_editing
+                        || host_dialog
+                        || pending_confirm.is_some()
+                        || tabs[active_idx].instance.is_none()
+                    {
+                        active_ime_composing = false;
+                        continue;
+                    }
+                    if let Ok(ev) = wasos_protocol::InputEvent::ime_commit(&text) {
+                        active_ime_composing = false;
+                        let _ = host.dispatch_input(ev);
+                    }
+                }
+                DisplayEvent::ImeCancel => {
+                    if active_ime_composing {
+                        active_ime_composing = false;
+                        if !address_editing
+                            && !host_dialog
+                            && pending_confirm.is_none()
+                            && tabs[active_idx].instance.is_some()
+                        {
+                            let _ = host.dispatch_input(wasos_protocol::InputEvent::ime_cancel());
+                        }
+                    }
+                }
+                DisplayEvent::GamepadConnected(slot) => {
+                    // OS05: El mando no concede activación de usuario, navegación ni portapapeles.
+                    tabs[active_idx].alert = Some(format!("MANDO CONECTADO (PAD {})", slot + 1));
+                    continue;
+                }
+                DisplayEvent::GamepadDisconnected(slot) => {
+                    tabs[active_idx].alert = Some(format!("MANDO DESCONECTADO (PAD {})", slot + 1));
+                    continue;
+                }
+                DisplayEvent::Input(input_ev) => {
+                    if let wasos_protocol::InputEvent::Key {
+                        action: wasos_protocol::KeyAction::Down,
+                        code: 0x4000_0044, // SDLK_F11
+                    } = input_ev
+                    {
+                        let fs = window.toggle_fullscreen();
+                        tabs[active_idx].alert = Some(if fs {
+                            "PANTALLA COMPLETA (F11 para salir)".to_owned()
+                        } else {
+                            "VENTANA NORMAL".to_owned()
+                        });
+                        continue;
+                    }
+                    if matches!(
+                        input_ev,
+                        wasos_protocol::InputEvent::Key {
+                            action: wasos_protocol::KeyAction::Down,
+                            code: 109, // 'm'
+                        }
+                    ) && (host_dialog
+                        || host.media_has_active_gpu_playback(tabs[active_idx].session))
+                    {
+                        let muted = host.toggle_audio_session_muted(tabs[active_idx].session);
+                        tabs[active_idx].alert = Some(if muted {
+                            "AUDIO MUTEADO (M para activar)".to_owned()
+                        } else {
+                            "AUDIO ACTIVO".to_owned()
+                        });
+                        continue;
+                    }
+                    if host_dialog
+                        && let wasos_protocol::InputEvent::Text(ref t) = input_ev
+                        && t.eq_ignore_ascii_case("m")
+                    {
+                        let muted = host.toggle_audio_session_muted(tabs[active_idx].session);
+                        tabs[active_idx].alert = Some(if muted {
+                            "AUDIO MUTEADO (F2 -> M para activar)".to_owned()
+                        } else {
+                            "AUDIO ACTIVO".to_owned()
+                        });
+                        continue;
+                    }
+                    if tabs[active_idx].instance.is_none() {
+                        continue;
+                    }
+                    tabs[active_idx].alert = None;
+                    let _ = host.dispatch_input(input_ev);
+                }
+            }
+        }
+
+        if !close_batch.is_empty() {
+            reset_transient_ui(
+                &mut window,
+                &host,
+                &mut address_editing,
+                &mut pending_confirm,
+                host_dialog,
+                active_pick.is_some(),
+            );
+            let mut open_ids: Vec<_> = tabs.iter().map(|t| t.tab).collect();
+            let closed_ids = close_batch.apply(&mut open_ids, &mut active_idx);
+            for closed_id in closed_ids {
+                if let Some(pos) = tabs.iter().position(|t| t.tab == closed_id) {
+                    let removed = tabs.remove(pos);
+                    bg_scheduler.forget_tab(removed.tab);
+                    let _ = host.close_tab(removed.tab);
+                }
+            }
+            poll_active_native_pick(
+                &host,
+                &mut tabs,
+                &mut active_pick,
+                host_dialog,
+                address_editing,
+                &pending_confirm,
+            );
+            if tabs.is_empty() {
+                let blank_origin = VerifiedOrigin::local("blank.wasm").unwrap();
+                match open_desktop_tab(&host, cfg, blank_origin, "Nueva".to_owned(), String::new())
+                {
+                    Ok(fresh) => {
+                        tabs.push(fresh);
+                        active_idx = 0;
+                    }
+                    Err(msg) => {
+                        eprintln!("{msg}");
+                        break 'desktop;
+                    }
+                }
+            }
+            let _ = host.activate_tab(tabs[active_idx].tab);
+        }
+
+        let now = window.ticks_ms();
+        let dt = (now.saturating_sub(last_ms) as u32).clamp(1, 50);
+        last_ms = now;
+
+        // Pestañas en segundo plano: política del host (Pause por defecto).
+        // Solo avanzan las pestañas fijadas explícitamente ([Ctrl+B] / FONDO) o si el host
+        // habilita Throttle, siempre sin entrada, portapapeles ni navegación.
+        let mut bg_stepped = false;
+        for (i, bg_tab) in tabs.iter_mut().enumerate() {
+            if i == active_idx || bg_tab.gpu_halted {
+                continue;
+            }
+            if bg_tab.instance.is_none() {
+                continue;
+            }
+            if bg_scheduler.should_step(bg_tab.tab, false, now) {
+                let mut ignored_confirm = None;
+                match step_active_tab_frame(&host, bg_tab, dt, now, &mut ignored_confirm) {
+                    TabFrameOutcome::Stepped { report, .. } => {
+                        bg_stepped = true;
+                        if report.gpu_submitted {
+                            bg_tab.has_gpu_scene = true;
+                            bg_tab.gpu_scene_dirty = true;
+                            host.complete_gpu_session_inflight(bg_tab.session);
+                        }
+                    }
+                    TabFrameOutcome::TabFailed { .. } => {
+                        bg_scheduler.set_pinned(bg_tab.tab, false);
+                    }
+                    TabFrameOutcome::Idle | TabFrameOutcome::GlobalUnavailable(_) => {}
+                }
+            }
+        }
+
+        let mut submitted = false;
+        let mut presented_2d = false;
+        let mut active_stepped = false;
+        // Decisión nueva en cada vuelta, sin heredarla tras cambiar instancia o pestaña.
+        let mut on_demand = tabs[active_idx].instance.is_none() || tabs[active_idx].gpu_halted;
+        let active_tab_id = tabs[active_idx].tab;
+        if tabs[active_idx].gpu_halted {
+            tabs[active_idx].pending_resize = None;
+        } else if bg_scheduler.should_step(active_tab_id, true, now) {
+            host.set_gamepad_states(window.gamepad_states());
+            if let Some(os_text) = window.clipboard_text() {
+                let _ = host.host_set_clipboard(&os_text);
+            }
+            match step_active_tab_frame(&host, &mut tabs[active_idx], dt, now, &mut pending_confirm)
+            {
+                TabFrameOutcome::Idle => {}
+                TabFrameOutcome::Stepped { inst, report } => {
+                    active_stepped = true;
+                    if let Some(dirty_text) = host.take_clipboard_dirty() {
+                        let _ = window.set_clipboard_text(&dirty_text);
+                    }
+                    submitted = report.gpu_submitted;
+                    if submitted {
+                        tabs[active_idx].has_gpu_scene = true;
+                    }
+                    presented_2d = report.presented.is_some();
+                    on_demand = report.on_demand && !submitted;
+                    if pending_confirm.is_none()
+                        && let Some(req) = report.nav_request
+                    {
+                        match host.evaluate_nav_request_for_session(
+                            tabs[active_idx].session,
+                            &tabs[active_idx].origin,
+                            &req,
+                        ) {
+                            Ok(NavDecision::LoadSameOrigin { target_url, .. }) => {
+                                let known = url_hashes.get(&target_url).copied();
+                                let csize = window.content_size();
+                                let prev_origin = tabs[active_idx].origin.clone();
+                                load_url_into_tab(
+                                    &host,
+                                    csize,
+                                    &mut tabs[active_idx],
+                                    &mut url_hashes,
+                                    &target_url,
+                                    true,
+                                    known,
+                                );
+                                if tabs[active_idx].origin != prev_origin {
+                                    bg_scheduler.set_pinned(tabs[active_idx].tab, false);
+                                }
+                                // No mezclar un frame anterior con la identidad del nuevo destino.
+                                if tabs[active_idx].instance != Some(inst) {
+                                    continue;
+                                }
+                            }
+                            Ok(NavDecision::RequireHostConfirmation { target_url, .. }) => {
+                                pending_confirm = Some(PendingHostConfirm::ExternalNav(target_url));
+                                window.set_confirm_pending(true);
+                                let _ = host.enter_host_dialog();
+                            }
+                            Err(err) => {
+                                tabs[active_idx].alert = Some(format!("BLOQUEADO: {err:?}"));
+                            }
+                        }
+                    }
+                    if pending_confirm.is_none()
+                        && let Some(port) =
+                            host.take_pending_local_port_request(tabs[active_idx].session)
+                    {
+                        pending_confirm = Some(PendingHostConfirm::LocalPort(port));
+                        window.set_confirm_pending(true);
+                        let _ = host.enter_host_dialog();
+                    }
+                }
+                TabFrameOutcome::TabFailed { cleared_confirm } => {
+                    on_demand = true;
+                    if cleared_confirm {
+                        window.set_confirm_pending(false);
+                        if !host_dialog && !address_editing && active_pick.is_none() {
+                            let _ = host.leave_host_dialog();
+                        }
+                    }
+                }
+                TabFrameOutcome::GlobalUnavailable(err) => {
+                    eprintln!("error global de ABI ejecutando frame: {err:?}");
+                    return std::process::ExitCode::FAILURE;
+                }
+            }
+        } else {
+            tabs[active_idx].pending_resize = None;
+        }
+        if active_stepped || bg_stepped {
+            let audio_frames = ((48_000u64 * dt as u64) / 1_000).clamp(1, 4_800) as usize;
+            let _ = host.audio_drain_all(audio_frames);
+        }
+
+        poll_active_native_pick(
+            &host,
+            &mut tabs,
+            &mut active_pick,
+            host_dialog,
+            address_editing,
+            &pending_confirm,
+        );
+        if active_pick.is_none()
+            && let Some(inst) = tabs[active_idx].instance
+            && let Some(request) = host.pending_pick_request(tabs[active_idx].session, inst)
+            && last_opened_pick_id != Some(request.request_id)
+        {
+            let dialog = match (request.kind, request.rights) {
+                (wasos_protocol::FilePickKind::Dir, _) => window.show_open_folder_dialog(),
+                (wasos_protocol::FilePickKind::File, wasos_protocol::FileRights::Read) => {
+                    window.show_open_file_dialog()
+                }
+                (
+                    wasos_protocol::FilePickKind::File,
+                    wasos_protocol::FileRights::Write | wasos_protocol::FileRights::Export,
+                ) => window.show_save_file_dialog(),
+            };
+            let _ = host.enter_host_dialog();
+            eprintln!(
+                "wasos-picker: solicitud #{} abierta ({:?})",
+                request.request_id.0, request.rights
+            );
+            last_opened_pick_id = Some(request.request_id);
+            active_pick = Some(ActiveNativePick { request, dialog });
+        }
+
+        let active = &tabs[active_idx];
+        let chrome_tabs: Vec<_> = tabs
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let muted =
+                    host.is_audio_session_muted(item.session) || host.is_audio_global_muted();
+                let egress = host.session_egress_mode(item.session);
+                let mut label = format!("[{}] {}", idx + 1, item.label);
+                match egress {
+                    wasos_protocol::EgressMode::LoopbackOnly => label.push_str(" [LOCAL]"),
+                    wasos_protocol::EgressMode::Airgap => label.push_str(" [ESTANCO]"),
+                    wasos_protocol::EgressMode::Standard => {}
+                }
+                for port in host.active_local_ports(item.session) {
+                    label.push_str(&format!(" [127.0.0.1:{port}]"));
+                }
+                if bg_scheduler.is_pinned(item.tab) {
+                    label.push_str(" [FONDO]");
+                }
+                if muted {
+                    label.push_str(" [MUTE]");
+                }
+                ChromeTabBarItem {
+                    label,
+                    active: idx == active_idx,
+                }
+            })
+            .collect();
+        let pad_count = window.connected_gamepads();
+        let badge = if pad_count > 0 {
+            if active.badge.is_empty() {
+                "PAD".to_owned()
+            } else {
+                format!("{} · PAD", active.badge)
+            }
+        } else {
+            active.badge.clone()
+        };
+        let mut bar = ChromeBarState {
+            address_text: if address_editing {
+                address_buf.clone()
+            } else {
+                active.url.clone()
+            },
+            address_editing,
+            address_cursor,
+            host_dialog,
+            egress_mode: host.session_egress_mode(active.session),
+            background_pinned: bg_scheduler.is_pinned(active.tab),
+            badge,
+            alert: active.alert.clone(),
+            confirm_prompt: pending_confirm.as_ref().map(|c| match c {
+                PendingHostConfirm::ExternalNav(u) => {
+                    format!("CONFIRMAR EXTERNO: {u}  [Enter] Abrir [Esc] No")
+                }
+                PendingHostConfirm::LocalPort(port) => {
+                    format!(
+                        "CONFIRMAR SERVICIO LOCAL 127.0.0.1:{port} (pasara a MODO LOCAL)? [Enter] Si / [Esc] No"
+                    )
+                }
+            }),
+        };
+
+        let (w, h) = window.pixel_size();
+        let (_, logical_h) = window.window_size();
+        let chrome_h = ((cfg.chrome_height as u64 * h as u64) / logical_h.max(1) as u64) as u32;
+        if w == 0 || chrome_h == 0 || h <= chrome_h {
+            window.delay_ms(16);
+            continue;
+        }
+        let media_gpu = host.media_has_active_gpu_playback(active.session);
+        let gpu_dirty = active.gpu_scene_dirty;
+        let gpu_frame_key = (
+            active.session,
+            active.instance,
+            w,
+            h,
+            tabs.len(),
+            active_idx,
+            address_editing,
+            host_dialog,
+            (
+                bar.egress_mode,
+                bar.background_pinned,
+                pending_confirm.is_some(),
+            ),
+            bar.address_text.clone(),
+            bar.badge.clone(),
+            bar.alert.clone(),
+        );
+        let chrome_changed = last_gpu_frame.as_ref() != Some(&gpu_frame_key);
+        let media_frames = if media_gpu {
+            host.media_active_presented_frames(active.session)
+        } else {
+            0
+        };
+        let media_advanced = media_gpu && last_media_frames != Some((active.session, media_frames));
+        let need_gpu_render =
+            submitted || presented_2d || gpu_dirty || chrome_changed || media_advanced;
+        let chrome = (gpu_local && need_gpu_render)
+            .then(|| wasos_display::render_chrome_rgba(w, chrome_h, &chrome_tabs, &bar));
+        let mut composited_process = false;
+        let mut gpu_fallback_alert: Option<String> = None;
+        let mut gpu_frame_failed = false;
+        if gpu_process
+            && !active.gpu_halted
+            && (submitted || media_gpu || gpu_dirty)
+            && need_gpu_render
+        {
+            let (win_w, win_h) = window.window_size();
+            let logical_chrome_h = cfg.chrome_height;
+            if win_w > 0 && win_h > logical_chrome_h {
+                let scene_dst = if media_gpu && !submitted {
+                    host.media_active_video_dimensions(active.session)
+                        .and_then(|(vw, vh)| {
+                            wasos_display::content_viewport(
+                                DisplayConfig {
+                                    width: vw,
+                                    height: vh,
+                                    chrome_height: logical_chrome_h,
+                                    scale: 1,
+                                },
+                                win_w,
+                                win_h,
+                            )
+                        })
+                        .map_or(
+                            (0, logical_chrome_h, win_w, win_h - logical_chrome_h),
+                            |v| (v.x, v.y, v.w, v.h),
+                        )
+                } else {
+                    (0, logical_chrome_h, win_w, win_h - logical_chrome_h)
+                };
+                let render_w = scene_dst.2.clamp(1, 2048);
+                let render_h = scene_dst.3.clamp(1, 2048);
+                let overlay_buf = if presented_2d && active.instance.is_some() {
+                    host.surface_framebuffer(active.session, active.surface)
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                };
+                let overlay = if let Some(ref bytes) = overlay_buf {
+                    let (ow, oh) = host
+                        .surface_dimensions(active.session, active.surface)
+                        .unwrap_or((cfg.width, cfg.height));
+                    window.set_content_size(ow, oh);
+                    let layout = DisplayConfig {
+                        width: ow,
+                        height: oh,
+                        chrome_height: logical_chrome_h,
+                        scale: 1,
+                    };
+                    let dst = wasos_display::content_viewport(layout, win_w, win_h).map_or(
+                        (0, logical_chrome_h, win_w, win_h - logical_chrome_h),
+                        |v| (v.x, v.y, v.w, v.h),
+                    );
+                    Some((ow, oh, bytes.as_slice(), dst))
+                } else {
+                    let (cw, ch) = window.content_size();
+                    window.set_content_size(cw, ch);
+                    None
+                };
+
+                if dmabuf_enabled {
+                    match host.render_gpu_dmabuf(active.session, render_w, render_h) {
+                        Ok(Some((fd, generation, desc))) => {
+                            if window
+                                .present_browser_dmabuf(
+                                    &chrome_tabs,
+                                    &bar,
+                                    fd,
+                                    generation,
+                                    desc,
+                                    scene_dst,
+                                    overlay,
+                                )
+                                .is_ok()
+                            {
+                                composited_process = true;
+                            } else {
+                                dmabuf_enabled = false;
+                            }
+                        }
+                        Ok(None) => {
+                            dmabuf_enabled = false;
+                        }
+                        Err(err) => {
+                            let msg = format!("GPU AUXILIAR NO DISPONIBLE ({err:?})");
+                            bar.alert = Some(msg.clone());
+                            gpu_fallback_alert = Some(msg);
+                            gpu_frame_failed = true;
+                        }
+                    }
+                }
+
+                if !composited_process && gpu_fallback_alert.is_none() {
+                    match host.render_gpu_offscreen(active.session, render_w, render_h) {
+                        Ok(scene_rgba) => {
+                            if let Err(err) = window.present_browser_composited(
+                                &chrome_tabs,
+                                &bar,
+                                render_w,
+                                render_h,
+                                &scene_rgba,
+                                scene_dst,
+                                overlay,
+                            ) {
+                                eprintln!("error presentando escena compuesta SDL3: {err:?}");
+                                return std::process::ExitCode::FAILURE;
+                            }
+                            composited_process = true;
+                        }
+                        Err(err) => {
+                            let msg = format!("GPU AUXILIAR NO DISPONIBLE ({err:?})");
+                            bar.alert = Some(msg.clone());
+                            gpu_fallback_alert = Some(msg);
+                            gpu_frame_failed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if composited_process {
+            // Frame ya compuesto por SDL3 con barra confiable encima.
+            last_media_frames = media_gpu.then_some((active.session, media_frames));
+            tabs[active_idx].gpu_scene_dirty = false;
+            last_gpu_frame = Some(gpu_frame_key);
+        } else if let Some(ref pixels) = chrome
+            && (submitted || media_gpu || gpu_dirty)
+            && need_gpu_render
+        {
+            let scene_dst = if media_gpu && !submitted {
+                host.media_active_video_dimensions(active.session)
+                    .and_then(|(vw, vh)| {
+                        wasos_display::content_viewport(
+                            DisplayConfig {
+                                width: vw,
+                                height: vh,
+                                chrome_height: chrome_h,
+                                scale: 1,
+                            },
+                            w,
+                            h,
+                        )
+                    })
+                    .map(|v| (v.x, v.y, v.w, v.h))
+            } else {
+                None
+            };
+            let overlay_buf = if presented_2d && active.instance.is_some() {
+                host.surface_framebuffer(active.session, active.surface)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            let overlay = if let Some(ref bytes) = overlay_buf {
+                let (ow, oh) = host
+                    .surface_dimensions(active.session, active.surface)
+                    .unwrap_or((cfg.width, cfg.height));
+                window.set_content_size(ow, oh);
+                let layout = DisplayConfig {
+                    width: ow,
+                    height: oh,
+                    chrome_height: chrome_h,
+                    scale: 1,
+                };
+                let dst = wasos_display::content_viewport(layout, w, h)
+                    .map_or((0, chrome_h, w, h - chrome_h), |v| (v.x, v.y, v.w, v.h));
+                Some((ow, oh, bytes.as_slice(), dst))
+            } else {
+                let (cw, ch) = window.content_size();
+                window.set_content_size(cw, ch);
+                None
+            };
+            if let Err(err) =
+                host.present_gpu_3d(active.session, w, h, chrome_h, pixels, scene_dst, overlay)
+            {
+                eprintln!("error presentando escena 3D: {err:?}");
+                return std::process::ExitCode::FAILURE;
+            }
+            last_media_frames = media_gpu.then_some((active.session, media_frames));
+            tabs[active_idx].gpu_scene_dirty = false;
+            last_gpu_frame = Some(gpu_frame_key);
+        } else if !need_gpu_render
+            && active.instance.is_some()
+            && !active.gpu_halted
+            && last_gpu_frame.as_ref() == Some(&gpu_frame_key)
+        {
+            // Conserva el último frame GPU/vídeo sin sobrescribirlo con la superficie 2D.
+        } else if active.instance.is_some() && !active.gpu_halted {
+            last_gpu_frame = None;
+            let (fb_w, fb_h) = host
+                .surface_dimensions(active.session, active.surface)
+                .unwrap_or((cfg.width, cfg.height));
+            let fb = match host.surface_framebuffer(active.session, active.surface) {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => vec![0u8; (fb_w as usize) * (fb_h as usize) * 4],
+                Err(err) => {
+                    eprintln!("error leyendo superficie: {err:?}");
+                    return std::process::ExitCode::FAILURE;
+                }
+            };
+            if let Some(ref pixels) = chrome {
+                window.set_content_size(fb_w, fb_h);
+                let layout = DisplayConfig {
+                    width: fb_w,
+                    height: fb_h,
+                    chrome_height: chrome_h,
+                    scale: 1,
+                };
+                let Some(v) = wasos_display::content_viewport(layout, w, h) else {
+                    return std::process::ExitCode::FAILURE;
+                };
+                if let Err(err) = host.present_gpu_2d(
+                    w,
+                    h,
+                    chrome_h,
+                    pixels,
+                    fb_w,
+                    fb_h,
+                    &fb,
+                    (v.x, v.y, v.w, v.h),
+                ) {
+                    eprintln!("error presentando superficie 2D: {err:?}");
+                    return std::process::ExitCode::FAILURE;
+                }
+            } else if let Err(err) =
+                window.present_browser_sized(&chrome_tabs, &bar, fb_w, fb_h, &fb)
+            {
+                eprintln!("error presentando frame SDL3: {err:?}");
+                return std::process::ExitCode::FAILURE;
+            }
+        } else {
+            last_gpu_frame = None;
+            let dest_line = format!("Destino: {}", active.url);
+            let alert_line = active.alert.as_deref().unwrap_or("");
+            let is_error = active.badge == "ERROR" || active.gpu_halted;
+            let lines = if is_error {
+                [
+                    alert_line,
+                    dest_line.as_str(),
+                    "Pulsa [R] para recargar la pestana",
+                    "Pulsa [x] o [Ctrl+W] para cerrar · Otras pestanas siguen activas",
+                ]
+            } else {
+                [
+                    dest_line.as_str(),
+                    "Pulsa [L] para escribir una URL (http://localhost o https://)",
+                    "Pulsa [+] o [Ctrl+T] para abrir pestana / [x] o [Ctrl+W] cerrar",
+                    "Pulsa [R] para reintentar · Ejemplo: http://localhost:8080/index.wasm",
+                ]
+            };
+            let title = if is_error {
+                "WasOS · Error en pestana"
+            } else {
+                "WasOS · Sin aplicacion cargada"
+            };
+            if let Some(ref pixels) = chrome {
+                let content =
+                    wasos_display::render_empty_content_rgba(w, h - chrome_h, title, &lines);
+                if let Err(err) = host.present_gpu_2d(
+                    w,
+                    h,
+                    chrome_h,
+                    pixels,
+                    w,
+                    h - chrome_h,
+                    &content,
+                    (0, chrome_h, w, h - chrome_h),
+                ) {
+                    eprintln!("error presentando pantalla vacia: {err:?}");
+                    return std::process::ExitCode::FAILURE;
+                }
+            } else if let Err(err) = window.present_empty_browser(&chrome_tabs, &bar, title, &lines)
+            {
+                eprintln!("error presentando pantalla vacia SDL3: {err:?}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+
+        if gpu_frame_failed {
+            if record_tab_gpu_fault(&mut tabs[active_idx], gpu_fallback_alert) {
+                bg_scheduler.set_pinned(tabs[active_idx].tab, false);
+                host.recover_gpu_child();
+            }
+        } else if let Some(msg) = gpu_fallback_alert {
+            tabs[active_idx].alert = Some(msg);
+        }
+
+        let has_bg_pinned = tabs.iter().enumerate().any(|(i, t)| {
+            i != active_idx
+                && !t.gpu_halted
+                && t.instance.is_some()
+                && bg_scheduler.is_pinned(t.tab)
+        });
+        wait_for_input = can_wait_for_input(
+            &host,
+            on_demand && !media_gpu,
+            active_pick.is_some(),
+            has_bg_pinned,
+        );
+        if !wait_for_input {
+            let idle_media = !need_gpu_render
+                && !presented_2d
+                && host.media_has_active_playback(tabs[active_idx].session);
+            window.delay_ms(if idle_media { 10 } else { 4 });
+        }
+    }
+
+    host.shutdown();
+    if let Ok(stats) = host.fs_stats() {
+        eprintln!("wasos-picker: cierre active_grants={}", stats.active_grants);
+    }
+    std::process::ExitCode::SUCCESS
+}

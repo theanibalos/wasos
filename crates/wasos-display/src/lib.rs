@@ -1,0 +1,38 @@
+//! Ventana nativa de escritorio de WasOS sobre SDL3 GPU y barra de cromo del host.
+
+mod chrome_rgba;
+mod layout;
+mod sdl;
+
+pub use chrome_rgba::{render_chrome_rgba, render_empty_content_rgba};
+
+pub use layout::{
+    CHROME_AIRGAP_WIDTH, CHROME_BG_PIN_WIDTH, CHROME_NEW_TAB_WIDTH, CHROME_TAB_CLOSE_MIN_TAB_WIDTH,
+    CHROME_TAB_CLOSE_WIDTH, CHROME_TAB_MAX_SLOT_WIDTH, CHROME_TABS_START_X, ChromeHit, SCANCODE_1,
+    SCANCODE_2, SCANCODE_3, SCANCODE_A, SCANCODE_B, SCANCODE_BACKSPACE, SCANCODE_D,
+    SCANCODE_DELETE, SCANCODE_DOWN, SCANCODE_E, SCANCODE_END, SCANCODE_ESCAPE, SCANCODE_H,
+    SCANCODE_HOME, SCANCODE_L, SCANCODE_LEFT, SCANCODE_R, SCANCODE_RETURN, SCANCODE_RIGHT,
+    SCANCODE_S, SCANCODE_T, SCANCODE_TAB, SCANCODE_UP, SCANCODE_W, SCANCODE_X, TAB_MAX_SLOT_WIDTH,
+    TabCloseBatch, ViewportRect, airgap_button_x, bg_pin_button_x, chrome_tab_slot_width,
+    compose_cpu_frame, content_viewport, format_address_with_cursor, hit_test_chrome, hit_test_tab,
+    hit_test_tab_in_window, map_address_scancode, map_address_scancode_with_mods,
+    map_confirm_scancode, map_pointer, map_pointer_in_window, map_scancode, map_shortcut_scancode,
+    map_wheel, new_tab_button_x, normalize_gamepad_axis, sanitize_address_paste,
+    sanitize_address_text, sanitize_ime_commit, sanitize_ime_preedit, tab_slot_width,
+    tab_slot_width_in_window, validate_content_rect, validate_content_scissor,
+    validate_present_buffer, validate_sized_buffer,
+};
+pub use sdl::{NativeDialogOutcome, NativeFileDialogHandle, SdlWindow};
+use wasos_protocol::Provider;
+
+pub const DISPLAY_PROVIDER_ID: u64 = 16;
+
+/// Proveedor del servicio de ventana nativa (ID `16`).
+#[derive(Default)]
+pub struct DisplayProvider;
+
+impl Provider for DisplayProvider {
+    fn id(&self) -> u64 {
+        DISPLAY_PROVIDER_ID
+    }
+}

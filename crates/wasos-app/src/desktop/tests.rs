@@ -1,0 +1,394 @@
+use super::*;
+
+use crate::boot;
+use wasos_protocol::Rect;
+
+#[test]
+fn desktop_idle_wakeup() {
+    let host = boot().unwrap();
+    let origin = VerifiedOrigin::local("index.wasm").unwrap();
+    let tab = host.open_tab(origin.clone()).unwrap();
+    let session = host.tab_session(tab).unwrap();
+    let surface = host
+        .create_tab_surface(tab, Rect::new(0, 56, 800, 540).unwrap())
+        .unwrap();
+    let loaded = host
+        .load_local_wasm(
+            session,
+            origin,
+            include_bytes!("../../../../www/index.wasm"),
+            800,
+            540,
+            None,
+        )
+        .unwrap();
+    let mut instance = Some(loaded.instance);
+    let mut step = |now, events: &[AbiEvent]| {
+        host.step_tab_frame_isolated(session, &mut instance, surface, 16, now, events)
+            .unwrap()
+            .unwrap()
+    };
+    let first = step(0, &[]);
+    assert!(first.presented.is_some());
+    assert!(can_wait_for_input(&host, first.on_demand, false, false));
+    assert!(!can_wait_for_input(&host, first.on_demand, true, false));
+    assert!(!can_wait_for_input(&host, first.on_demand, false, true));
+    assert!(!can_wait_for_input(&host, false, false, false));
+    assert!(step(16, &[]).presented.is_none());
+    let next = step(
+        1000,
+        &[AbiEvent {
+            kind: AbiEventKind::Resize,
+            a: 640,
+            b: 480,
+            c: 1000,
+        }],
+    );
+    assert_eq!(next.events_consumed, 1);
+    assert_eq!(next.presented.map(|(w, h, _)| (w, h)), Some((640, 480)));
+    assert!(next.on_demand);
+    host.close_tab(tab).unwrap();
+}
+
+fn trap_module() -> &'static [u8] {
+    // Módulo mínimo: memory(1), wasos_init(i32,i32), wasos_frame(i32) -> unreachable
+    &[
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60, 0x02, 0x7f, 0x7f,
+        0x00, 0x60, 0x01, 0x7f, 0x00, 0x03, 0x03, 0x02, 0x00, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01,
+        0x07, 0x25, 0x03, 0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00, 0x0a, b'w', b'a',
+        b's', b'o', b's', b'_', b'i', b'n', b'i', b't', 0x00, 0x00, 0x0b, b'w', b'a', b's', b'o',
+        b's', b'_', b'f', b'r', b'a', b'm', b'e', 0x00, 0x01, 0x0a, 0x08, 0x02, 0x02, 0x00, 0x0b,
+        0x03, 0x00, 0x00, 0x0b,
+    ]
+}
+
+#[test]
+fn desktop_step_marks_error_and_clears_confirm() {
+    let host = boot().unwrap();
+    let origin = VerifiedOrigin::local("trap.wasm").unwrap();
+    let tab_id = host.open_tab(origin.clone()).unwrap();
+    let session = host.tab_session(tab_id).unwrap();
+    let surface = host
+        .create_tab_surface(tab_id, Rect::new(0, 56, 160, 100).unwrap())
+        .unwrap();
+    let loaded = host
+        .load_local_wasm(session, origin.clone(), trap_module(), 160, 100, None)
+        .unwrap();
+    let mut tab = DesktopTab {
+        tab: tab_id,
+        session,
+        surface,
+        instance: Some(loaded.instance),
+        frame_gen: 0,
+        origin,
+        label: "Local".to_owned(),
+        url: "trap.wasm".to_owned(),
+        badge: "LOCAL".to_owned(),
+        alert: None,
+        pending_resize: Some((320, 200)),
+        gpu_faults: 0,
+        gpu_halted: false,
+        has_gpu_scene: false,
+        gpu_scene_dirty: false,
+    };
+    let mut pending_confirm = Some(PendingHostConfirm::ExternalNav(
+        "https://externo.wasos.local/".to_owned(),
+    ));
+
+    match step_active_tab_frame(&host, &mut tab, 16, 100, &mut pending_confirm) {
+        TabFrameOutcome::TabFailed { cleared_confirm } => assert!(cleared_confirm),
+        _ => panic!("esperaba TabFailed"),
+    }
+    assert!(tab.instance.is_none());
+    assert!(tab.pending_resize.is_none());
+    assert_eq!(tab.badge, "ERROR");
+    assert!(
+        tab.alert
+            .as_deref()
+            .is_some_and(|m| m.contains("ERROR EN FRAME"))
+    );
+    assert!(pending_confirm.is_none());
+    assert_eq!(host.abi_session_instances(session), Ok(0));
+
+    // Un error global de proveedor (ABI ausente) mantiene su propio diagnóstico.
+    let loaded2 = host
+        .load_local_wasm(
+            session,
+            tab.origin.clone(),
+            &[
+                0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60, 0x02, 0x7f,
+                0x7f, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x03, 0x03, 0x02, 0x00, 0x01, 0x05, 0x03, 0x01,
+                0x00, 0x01, 0x07, 0x25, 0x03, 0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00,
+                0x0a, b'w', b'a', b's', b'o', b's', b'_', b'i', b'n', b'i', b't', 0x00, 0x00, 0x0b,
+                b'w', b'a', b's', b'o', b's', b'_', b'f', b'r', b'a', b'm', b'e', 0x00, 0x01, 0x0a,
+                0x07, 0x02, 0x02, 0x00, 0x0b, 0x02, 0x00, 0x0b,
+            ],
+            160,
+            100,
+            None,
+        )
+        .unwrap();
+    tab.instance = Some(loaded2.instance);
+    tab.badge = "LOCAL".to_owned();
+    tab.alert = None;
+    assert!(host.remove_abi());
+    match step_active_tab_frame(&host, &mut tab, 16, 116, &mut pending_confirm) {
+        TabFrameOutcome::GlobalUnavailable(AbiError::Unavailable) => {}
+        _ => panic!("esperaba GlobalUnavailable"),
+    }
+    assert!(tab.instance.is_some());
+    assert_eq!(tab.badge, "LOCAL");
+    assert!(tab.alert.is_none());
+}
+
+#[test]
+fn desktop_pending_frame_progress() {
+    let host = boot().unwrap();
+    let origin = VerifiedOrigin::local("index.wasm").unwrap();
+
+    let tab_a_id = host.open_tab(origin.clone()).unwrap();
+    let s_a = host.tab_session(tab_a_id).unwrap();
+    let surf_a = host
+        .create_tab_surface(tab_a_id, Rect::new(0, 56, 160, 100).unwrap())
+        .unwrap();
+    let loaded_a = host
+        .load_local_wasm(
+            s_a,
+            origin.clone(),
+            include_bytes!("../../../../www/index.wasm"),
+            160,
+            100,
+            None,
+        )
+        .unwrap();
+    let tab_a = DesktopTab {
+        tab: tab_a_id,
+        session: s_a,
+        surface: surf_a,
+        instance: Some(loaded_a.instance),
+        frame_gen: 1,
+        origin: origin.clone(),
+        label: "A".to_owned(),
+        url: "a.wasm".to_owned(),
+        badge: "LOCAL".to_owned(),
+        alert: None,
+        pending_resize: None,
+        gpu_faults: 0,
+        gpu_halted: false,
+        has_gpu_scene: false,
+        gpu_scene_dirty: false,
+    };
+
+    let tab_b_id = host.open_tab(origin.clone()).unwrap();
+    let s_b = host.tab_session(tab_b_id).unwrap();
+    let surf_b = host
+        .create_tab_surface(tab_b_id, Rect::new(0, 56, 160, 100).unwrap())
+        .unwrap();
+    let loaded_b = host
+        .load_local_wasm(
+            s_b,
+            origin.clone(),
+            include_bytes!("../../../../www/index.wasm"),
+            160,
+            100,
+            None,
+        )
+        .unwrap();
+    let mut tab_b = DesktopTab {
+        tab: tab_b_id,
+        session: s_b,
+        surface: surf_b,
+        instance: Some(loaded_b.instance),
+        frame_gen: 1,
+        origin,
+        label: "B".to_owned(),
+        url: "b.wasm".to_owned(),
+        badge: "LOCAL".to_owned(),
+        alert: None,
+        pending_resize: None,
+        gpu_faults: 0,
+        gpu_halted: false,
+        has_gpu_scene: false,
+        gpu_scene_dirty: false,
+    };
+
+    let mut queue = TabFrameQueue::default();
+    let (_tx_a, rx_a) = std::sync::mpsc::channel();
+    let ticket_a = PendingFrameTicket {
+        tab: tab_a_id,
+        session: s_a,
+        instance: loaded_a.instance,
+        frame_gen: 1,
+    };
+    assert!(queue.submit(ticket_a, rx_a));
+    // Cola acotada a 1 frame pendiente por pestaña.
+    let (_tx_dup, rx_dup) = std::sync::mpsc::channel();
+    assert!(!queue.submit(ticket_a, rx_dup));
+    assert!(queue.is_pending(tab_a_id));
+    assert!(queue.has_pending());
+    assert!(queue.poll_for_tab(&tab_a).is_none());
+
+    // Mientras A está pendiente, cambiar a B y avanzar B no se bloquea.
+    let mut pending_confirm = None;
+    match step_active_tab_frame(&host, &mut tab_b, 16, 100, &mut pending_confirm) {
+        TabFrameOutcome::Stepped { report, .. } => assert!(report.presented.is_some()),
+        _ => panic!("tab_b debe avanzar sin bloquearse por tab_a"),
+    }
+
+    // Cerrar A cancela su entrada pendiente sin afectar a B.
+    queue.cancel(tab_a_id);
+    assert!(!queue.is_pending(tab_a_id));
+    assert!(!queue.has_pending());
+    host.close_tab(tab_a_id).unwrap();
+    host.close_tab(tab_b_id).unwrap();
+}
+
+#[test]
+fn desktop_late_frame_attack() {
+    let host = boot().unwrap();
+    let origin = VerifiedOrigin::local("index.wasm").unwrap();
+    let tab_id = host.open_tab(origin.clone()).unwrap();
+    let session = host.tab_session(tab_id).unwrap();
+    let surface = host
+        .create_tab_surface(tab_id, Rect::new(0, 56, 4, 4).unwrap())
+        .unwrap();
+    let old_loaded = host
+        .load_local_wasm(
+            session,
+            origin.clone(),
+            include_bytes!("../../../../www/index.wasm"),
+            4,
+            4,
+            None,
+        )
+        .unwrap();
+    let mut queue = TabFrameQueue::default();
+    let (tx_old, rx_old) = std::sync::mpsc::channel();
+    assert!(queue.submit(
+        PendingFrameTicket {
+            tab: tab_id,
+            session,
+            instance: old_loaded.instance,
+            frame_gen: 1,
+        },
+        rx_old,
+    ));
+
+    // Reemplazar instancia (navegación / recarga) incrementando frame_gen.
+    let new_loaded = host
+        .load_local_wasm(
+            session,
+            origin.clone(),
+            include_bytes!("../../../../www/index.wasm"),
+            4,
+            4,
+            None,
+        )
+        .unwrap();
+    let tab = DesktopTab {
+        tab: tab_id,
+        session,
+        surface,
+        instance: Some(new_loaded.instance),
+        frame_gen: 2,
+        origin,
+        label: "Reemplazada".to_owned(),
+        url: "new.wasm".to_owned(),
+        badge: "LOCAL".to_owned(),
+        alert: None,
+        pending_resize: None,
+        gpu_faults: 0,
+        gpu_halted: false,
+        has_gpu_scene: false,
+        gpu_scene_dirty: false,
+    };
+
+    // Inyectar frame tardío de la instancia previa con navegación forjada y píxeles.
+    tx_old
+        .send(Ok(AbiFrameReport {
+            presented: Some((4, 4, vec![0xAA; 4 * 4 * 4])),
+            events_consumed: 0,
+            logs: vec!["forged".to_owned()],
+            nav_request: Some(wasos_protocol::AbiNavRequest::SameOrigin {
+                route: wasos_protocol::AppRoute::parse("/forged").unwrap(),
+                mode: wasos_protocol::NavMode::Push,
+            }),
+            gpu_submitted: false,
+            on_demand: false,
+        }))
+        .unwrap();
+
+    // El resultado tardío se descarta silenciosamente y limpia la ranura.
+    assert!(queue.poll_for_tab(&tab).is_none());
+    assert!(!queue.is_pending(tab_id));
+    host.close_tab(tab_id).unwrap();
+}
+
+#[test]
+fn desktop_tab_gpu_circuit_breaker_halts_and_resets() {
+    let host = crate::boot().unwrap();
+    let origin = VerifiedOrigin::http_loopback("localhost", Some(8080)).unwrap();
+    let tab_id = host.open_tab(origin.clone()).unwrap();
+    let session = host.tab_session(tab_id).unwrap();
+    let surface = host
+        .create_tab_surface(tab_id, Rect::new(0, 56, 320, 200).unwrap())
+        .unwrap();
+    let mut tab = DesktopTab {
+        tab: tab_id,
+        session,
+        surface,
+        instance: None,
+        frame_gen: 0,
+        origin,
+        label: "3D".to_owned(),
+        url: "scene3d.wasm".to_owned(),
+        badge: "LOCAL".to_owned(),
+        alert: None,
+        pending_resize: None,
+        gpu_faults: 0,
+        gpu_halted: false,
+        has_gpu_scene: false,
+        gpu_scene_dirty: false,
+    };
+
+    // 1.er fallo: conserva aviso transitorio pero no detiene la pestaña todavía.
+    assert!(!record_tab_gpu_fault(
+        &mut tab,
+        Some("GPU AUXILIAR NO DISPONIBLE (DeviceUnavailable)".to_owned())
+    ));
+    assert_eq!(tab.gpu_faults, 1);
+    assert!(!tab.gpu_halted);
+    assert!(
+        tab.alert
+            .as_deref()
+            .is_some_and(|msg| msg.contains("GPU AUXILIAR NO DISPONIBLE"))
+    );
+
+    // 2.º fallo: dispara circuit breaker, detiene la pestaña (0% CPU/GPU) y avisa.
+    assert!(record_tab_gpu_fault(
+        &mut tab,
+        Some("GPU AUXILIAR NO DISPONIBLE (DeviceUnavailable)".to_owned())
+    ));
+    assert_eq!(tab.gpu_faults, 2);
+    assert!(tab.gpu_halted);
+    let alert = tab.alert.as_deref().unwrap_or("");
+    assert!(alert.contains("PESTAÑA DETENIDA"), "alert={alert}");
+    assert!(alert.contains("RECARGAR"), "alert={alert}");
+
+    // Recargar la pestaña limpia contadores, alerta y estado detenido.
+    let mut tmp = std::env::temp_dir();
+    tmp.push(format!(
+        "wasos-cb-reset-{}-{}.wasm",
+        std::process::id(),
+        tab_id.0
+    ));
+    std::fs::write(&tmp, include_bytes!("../../../../www/index.wasm")).unwrap();
+    super::loader::load_local_into_tab(&host, (320, 200), &mut tab, tmp.to_str().unwrap());
+    let _ = std::fs::remove_file(&tmp);
+
+    assert_eq!(tab.gpu_faults, 0);
+    assert!(!tab.gpu_halted);
+    assert!(tab.alert.is_none());
+
+    host.close_tab(tab_id).unwrap();
+}

@@ -1,0 +1,13 @@
+[package]
+name = "wasos-gpu"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+libc = "0.2"
+wasos-protocol = { path = "../wasos-protocol" }
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "wgsl"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ash = { version = "0.38", default-features = false }

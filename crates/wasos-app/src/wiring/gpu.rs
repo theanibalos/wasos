@@ -1,0 +1,551 @@
+use crate::Host;
+use wasos_protocol::DuplicateProvider;
+
+impl Host {
+    pub fn install_gpu(&self) -> Result<(), DuplicateProvider> {
+        self.install_gpu_backend(
+            Box::new(GpuAdapter {
+                inner: wasos_gpu::GpuService::default(),
+            }),
+            wasos_gpu::GpuService::default(),
+        )
+    }
+
+    pub fn install_gpu_with_limits(
+        &self,
+        limits: wasos_protocol::GpuLimits,
+    ) -> Result<(), wasos_protocol::GpuError> {
+        let svc = wasos_gpu::GpuService::with_limits(limits)?;
+        let provider = wasos_gpu::GpuService::with_limits(limits)?;
+        self.install_gpu_backend(Box::new(GpuAdapter { inner: svc }), provider)
+            .map_err(|_| wasos_protocol::GpuError::Unavailable)
+    }
+
+    pub fn install_gpu_process(&self) -> Result<(), wasos_protocol::GpuError> {
+        self.install_gpu_process_with_budget(
+            wasos_protocol::GpuLimits::default(),
+            wasos_protocol::GpuExecutionBudget::default(),
+        )
+    }
+
+    pub fn install_gpu_process_with_budget(
+        &self,
+        limits: wasos_protocol::GpuLimits,
+        budget: wasos_protocol::GpuExecutionBudget,
+    ) -> Result<(), wasos_protocol::GpuError> {
+        let bin = gpu_child_binary();
+        self.install_gpu_process_with_command(bin, vec!["--gpu-child".to_owned()], limits, budget)
+    }
+
+    pub fn install_gpu_process_with_command(
+        &self,
+        program: std::path::PathBuf,
+        args: Vec<String>,
+        limits: wasos_protocol::GpuLimits,
+        budget: wasos_protocol::GpuExecutionBudget,
+    ) -> Result<(), wasos_protocol::GpuError> {
+        let svc = wasos_gpu::ProcessGpuService::new(program.clone(), args.clone(), limits, budget)?;
+        let provider = wasos_gpu::ProcessGpuService::new(program, args, limits, budget)?;
+        self.install_gpu_backend(Box::new(ProcessGpuAdapter { inner: svc }), provider)
+            .map_err(|_| wasos_protocol::GpuError::Unavailable)
+    }
+}
+
+pub(super) fn run_gpu_child_stdio() -> std::process::ExitCode {
+    wasos_gpu::run_gpu_child_stdio()
+}
+
+fn gpu_child_binary() -> std::path::PathBuf {
+    let exe = std::env::current_exe().expect("ejecutable actual");
+    if let Some(parent) = exe.parent()
+        && parent.file_name().is_some_and(|name| name == "deps")
+        && let Some(profile_dir) = parent.parent()
+    {
+        let candidate = profile_dir.join(format!("wasos-app{}", std::env::consts::EXE_SUFFIX));
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    exe
+}
+
+struct ProcessGpuAdapter {
+    inner: wasos_gpu::ProcessGpuService,
+}
+
+impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
+    fn create_buffer(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        usage: wasos_protocol::GpuBufferUsage,
+        size: usize,
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner.create_buffer(session, usage, size)
+    }
+
+    fn write_buffer(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        handle: wasos_protocol::GpuHandle,
+        offset: usize,
+        data: &[u8],
+    ) -> Result<(), wasos_protocol::GpuError> {
+        self.inner.write_buffer(session, handle, offset, data)
+    }
+
+    fn create_texture(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        desc: wasos_protocol::GpuTextureDesc,
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner.create_texture(session, desc)
+    }
+
+    fn write_texture(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        handle: wasos_protocol::GpuHandle,
+        bytes_per_row: u32,
+        data: &[u8],
+    ) -> Result<(), wasos_protocol::GpuError> {
+        self.inner
+            .write_texture(session, handle, bytes_per_row, data)
+    }
+
+    fn create_texture_pipeline(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        desc: wasos_protocol::GpuPipelineDesc,
+        planes: &[wasos_protocol::GpuHandle],
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner.create_texture_pipeline(session, desc, planes)
+    }
+
+    fn create_shader(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        wgsl: &str,
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner.create_shader(session, wgsl)
+    }
+
+    fn create_pipeline(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        desc: wasos_protocol::GpuPipelineDesc,
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner.create_pipeline(session, desc)
+    }
+
+    fn submit_commands(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        cmd_bytes: &[u8],
+    ) -> Result<(), wasos_protocol::GpuError> {
+        self.inner.submit_commands(session, cmd_bytes)
+    }
+
+    fn destroy_handle(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        handle: wasos_protocol::GpuHandle,
+    ) -> Result<(), wasos_protocol::GpuError> {
+        self.inner.destroy_handle(session, handle)
+    }
+}
+
+impl crate::GpuBackend for ProcessGpuAdapter {
+    fn as_bridge_mut(&mut self) -> &mut dyn wasos_protocol::GpuBridge {
+        &mut self.inner
+    }
+
+    fn attach_window(
+        &mut self,
+        _handle: wasos_protocol::NativeWindowHandle,
+        _width: u32,
+        _height: u32,
+    ) -> Result<(), wasos_protocol::GpuError> {
+        Err(wasos_protocol::GpuError::DeviceUnavailable)
+    }
+
+    fn detach_window(&mut self) {}
+
+    fn render_offscreen(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, wasos_protocol::GpuError> {
+        self.inner.render_session_offscreen(session, width, height)
+    }
+
+    fn render_dmabuf(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<(i32, u64, wasos_protocol::GpuSharedSurfaceDesc)>, wasos_protocol::GpuError>
+    {
+        self.inner.render_session_dmabuf(session, width, height)
+    }
+
+    fn complete_session_inflight(&mut self, session: wasos_protocol::SessionId) {
+        self.inner.complete_session_inflight(session);
+    }
+
+    fn present_window_3d(
+        &mut self,
+        _session: wasos_protocol::SessionId,
+        _win_w: u32,
+        _win_h: u32,
+        _chrome_h: u32,
+        _chrome_rgba: &[u8],
+        _scene_dst: Option<(u32, u32, u32, u32)>,
+        _overlay: Option<(u32, u32, &[u8], (u32, u32, u32, u32))>,
+    ) -> Result<(), wasos_protocol::GpuError> {
+        Err(wasos_protocol::GpuError::DeviceUnavailable)
+    }
+
+    fn present_window_2d(
+        &mut self,
+        _win_w: u32,
+        _win_h: u32,
+        _chrome_h: u32,
+        _chrome_rgba: &[u8],
+        _fb_w: u32,
+        _fb_h: u32,
+        _fb_rgba: &[u8],
+        _dst_rect: (u32, u32, u32, u32),
+    ) -> Result<(), wasos_protocol::GpuError> {
+        Err(wasos_protocol::GpuError::DeviceUnavailable)
+    }
+
+    fn stats(&self) -> crate::GpuStats {
+        crate::GpuStats {
+            active_buffers: self.inner.active_buffers(),
+            active_shaders: self.inner.active_shaders(),
+            active_pipelines: self.inner.active_pipelines(),
+            total_vram_bytes: self.inner.total_vram_bytes(),
+        }
+    }
+
+    fn budget_stats(&self) -> crate::GpuBudgetStats {
+        let s = self.inner.budget_stats();
+        crate::GpuBudgetStats {
+            shader_compiles: s.shader_compiles,
+            command_submissions: s.command_submissions,
+            inflight_work: s.inflight_work,
+            total_vram_bytes: s.total_vram_bytes,
+            child_pid: s.child_pid,
+            host_vulkan_initialized: s.host_vulkan_initialized,
+        }
+    }
+
+    fn kill_gpu_child(&mut self) -> bool {
+        self.inner.kill_child()
+    }
+
+    fn recover_gpu_child(&mut self) {
+        self.inner.recover_from_failure();
+    }
+
+    fn is_out_of_process(&self) -> bool {
+        true
+    }
+
+    fn close_session(&mut self, session: wasos_protocol::SessionId) {
+        self.inner.close_session(session);
+    }
+
+    fn clear_all(&mut self) {
+        self.inner.clear_all();
+    }
+}
+
+struct GpuAdapter {
+    inner: wasos_gpu::GpuService,
+}
+
+impl wasos_protocol::GpuBridge for GpuAdapter {
+    fn create_buffer(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        usage: wasos_protocol::GpuBufferUsage,
+        size: usize,
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner.create_buffer(session, usage, size)
+    }
+
+    fn write_buffer(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        handle: wasos_protocol::GpuHandle,
+        offset: usize,
+        data: &[u8],
+    ) -> Result<(), wasos_protocol::GpuError> {
+        self.inner.write_buffer(session, handle, offset, data)
+    }
+
+    fn create_texture(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        desc: wasos_protocol::GpuTextureDesc,
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner.create_texture(session, desc)
+    }
+
+    fn write_texture(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        handle: wasos_protocol::GpuHandle,
+        bytes_per_row: u32,
+        data: &[u8],
+    ) -> Result<(), wasos_protocol::GpuError> {
+        self.inner
+            .write_texture(session, handle, bytes_per_row, data)
+    }
+
+    fn create_texture_pipeline(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        desc: wasos_protocol::GpuPipelineDesc,
+        planes: &[wasos_protocol::GpuHandle],
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner.create_texture_pipeline(session, desc, planes)
+    }
+
+    fn create_shader(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        wgsl: &str,
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner.create_shader(session, wgsl)
+    }
+
+    fn create_pipeline(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        desc: wasos_protocol::GpuPipelineDesc,
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner.create_pipeline(session, desc)
+    }
+
+    fn submit_commands(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        cmd_bytes: &[u8],
+    ) -> Result<(), wasos_protocol::GpuError> {
+        self.inner.submit_commands(session, cmd_bytes)
+    }
+
+    fn destroy_handle(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        handle: wasos_protocol::GpuHandle,
+    ) -> Result<(), wasos_protocol::GpuError> {
+        self.inner.destroy_handle(session, handle)
+    }
+}
+
+impl crate::GpuBackend for GpuAdapter {
+    fn as_bridge_mut(&mut self) -> &mut dyn wasos_protocol::GpuBridge {
+        &mut self.inner
+    }
+
+    fn attach_window(
+        &mut self,
+        handle: wasos_protocol::NativeWindowHandle,
+        width: u32,
+        height: u32,
+    ) -> Result<(), wasos_protocol::GpuError> {
+        self.inner.attach_window(handle, width, height)
+    }
+
+    fn detach_window(&mut self) {
+        self.inner.detach_window();
+    }
+
+    fn render_offscreen(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, wasos_protocol::GpuError> {
+        self.inner.render_session_offscreen(session, width, height)
+    }
+
+    fn present_window_3d(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        win_w: u32,
+        win_h: u32,
+        chrome_h: u32,
+        chrome_rgba: &[u8],
+        scene_dst: Option<(u32, u32, u32, u32)>,
+        overlay: Option<(u32, u32, &[u8], (u32, u32, u32, u32))>,
+    ) -> Result<(), wasos_protocol::GpuError> {
+        self.inner.present_window_3d(
+            session,
+            win_w,
+            win_h,
+            chrome_h,
+            chrome_rgba,
+            scene_dst,
+            overlay,
+        )
+    }
+
+    fn present_window_2d(
+        &mut self,
+        win_w: u32,
+        win_h: u32,
+        chrome_h: u32,
+        chrome_rgba: &[u8],
+        fb_w: u32,
+        fb_h: u32,
+        fb_rgba: &[u8],
+        dst_rect: (u32, u32, u32, u32),
+    ) -> Result<(), wasos_protocol::GpuError> {
+        self.inner.present_window_2d(
+            win_w,
+            win_h,
+            chrome_h,
+            chrome_rgba,
+            fb_w,
+            fb_h,
+            fb_rgba,
+            dst_rect,
+        )
+    }
+
+    fn stats(&self) -> crate::GpuStats {
+        crate::GpuStats {
+            active_buffers: self.inner.active_buffers(),
+            active_shaders: self.inner.active_shaders(),
+            active_pipelines: self.inner.active_pipelines(),
+            total_vram_bytes: self.inner.total_vram_bytes(),
+        }
+    }
+
+    fn budget_stats(&self) -> crate::GpuBudgetStats {
+        let s = self.inner.budget_stats();
+        crate::GpuBudgetStats {
+            shader_compiles: s.shader_compiles,
+            command_submissions: s.command_submissions,
+            inflight_work: s.inflight_work,
+            total_vram_bytes: s.total_vram_bytes,
+            child_pid: s.child_pid,
+            host_vulkan_initialized: s.host_vulkan_initialized,
+        }
+    }
+
+    fn close_session(&mut self, session: wasos_protocol::SessionId) {
+        self.inner.close_session(session);
+    }
+
+    fn complete_session_inflight(&mut self, session: wasos_protocol::SessionId) {
+        self.inner.complete_session_inflight(session);
+    }
+
+    fn clear_all(&mut self) {
+        self.inner.clear_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GpuAdapter;
+    use crate::GpuBackend;
+    use wasos_protocol::{
+        GpuBridge, GpuError, GpuPipelineDesc, GpuTextureDesc, GpuTextureFormat, GpuVertexLayout,
+        SessionId,
+    };
+
+    const PLANE: GpuTextureDesc = GpuTextureDesc {
+        width: 2,
+        height: 2,
+        format: GpuTextureFormat::R8Unorm,
+    };
+
+    fn pipeline(bridge: &mut dyn GpuBridge, session: SessionId) -> GpuPipelineDesc {
+        let shader = bridge
+            .create_shader(
+                session,
+                r#"
+            @group(0) @binding(0) var y: texture_2d<f32>;
+            @group(0) @binding(1) var u: texture_2d<f32>;
+            @group(0) @binding(2) var v: texture_2d<f32>;
+            @vertex fn vs_main(@location(0) p: vec3f) -> @builtin(position) vec4f {
+                return vec4f(p, 1.);
+            }
+            @fragment fn fs_main() -> @location(0) vec4f {
+                let p = vec2i(0);
+                return vec4f(textureLoad(y,p,0).r, textureLoad(u,p,0).r, textureLoad(v,p,0).r, 1.);
+            }
+        "#,
+            )
+            .unwrap();
+        GpuPipelineDesc {
+            shader,
+            vertex_layout: GpuVertexLayout::Pos3Color3,
+            depth_test: false,
+            cull_back: false,
+            alpha_blend: false,
+            line_list: false,
+        }
+    }
+
+    #[test]
+    fn gpu_texture_bridge_planes() {
+        let mut adapter = GpuAdapter {
+            inner: Default::default(),
+        };
+        let session = SessionId(1);
+        let bridge = adapter.as_bridge_mut();
+        let planes = [76, 84, 255].map(|value| {
+            let plane = bridge.create_texture(session, PLANE).unwrap();
+            bridge
+                .write_texture(session, plane, 2, &[value; 4])
+                .unwrap();
+            plane
+        });
+        let desc = pipeline(bridge, session);
+        bridge
+            .create_texture_pipeline(session, desc, &planes)
+            .unwrap();
+        assert_eq!(adapter.stats().total_vram_bytes, 12);
+        assert_eq!(adapter.stats().active_pipelines, 1);
+        adapter.close_session(session);
+        assert_eq!(adapter.stats().total_vram_bytes, 0);
+        assert_eq!(adapter.stats().active_pipelines, 0);
+    }
+
+    #[test]
+    fn gpu_texture_bridge_owner_attack() {
+        let mut adapter = GpuAdapter {
+            inner: Default::default(),
+        };
+        let (owner, other) = (SessionId(1), SessionId(2));
+        let foreign = adapter.create_texture(owner, PLANE).unwrap();
+        let y = adapter.create_texture(other, PLANE).unwrap();
+        let u = adapter.create_texture(other, PLANE).unwrap();
+        let desc = pipeline(&mut adapter, other);
+        assert_eq!(
+            adapter.write_texture(other, foreign, 2, &[1; 4]),
+            Err(GpuError::PermissionDenied)
+        );
+        assert_eq!(
+            adapter.create_texture_pipeline(other, desc, &[y, u, foreign]),
+            Err(GpuError::PermissionDenied)
+        );
+        assert_eq!(adapter.stats().active_pipelines, 0);
+        adapter.close_session(other);
+        assert_eq!(adapter.stats().total_vram_bytes, 4);
+        adapter
+            .as_bridge_mut()
+            .write_texture(owner, foreign, 2, &[2; 4])
+            .unwrap();
+        adapter.close_session(owner);
+        assert_eq!(adapter.stats().total_vram_bytes, 0);
+    }
+}

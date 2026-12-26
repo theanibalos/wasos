@@ -1,0 +1,14 @@
+[workspace]
+members = ["crates/wasos-protocol", "crates/wasos-kernel", "crates/wasos-app", "crates/wasos-worker", "crates/wasos-shell", "crates/wasos-data", "crates/wasos-surface", "crates/wasos-input", "crates/wasos-fs", "crates/wasos-net", "crates/wasos-https", "crates/wasos-nav", "crates/wasos-cache", "crates/wasos-blocks", "crates/wasos-display", "crates/wasos-gpu", "crates/wasos-audio", "crates/wasos-storage", "crates/wasos-media", "fixtures/*"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+# Las pruebas heredan dev. Para depurar con símbolos, usar CARGO_PROFILE_DEV_DEBUG=2.
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "symbols"

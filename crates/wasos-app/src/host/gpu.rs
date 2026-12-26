@@ -1,0 +1,279 @@
+use super::Host;
+use wasos_protocol::{
+    DuplicateProvider, GpuBridge, GpuError, NativeWindowHandle, Provider, SessionId,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuStats {
+    pub active_buffers: usize,
+    pub active_shaders: usize,
+    pub active_pipelines: usize,
+    pub total_vram_bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuBudgetStats {
+    pub shader_compiles: usize,
+    pub command_submissions: usize,
+    pub inflight_work: usize,
+    pub total_vram_bytes: usize,
+    pub child_pid: Option<u32>,
+    pub host_vulkan_initialized: bool,
+}
+
+#[allow(dead_code)]
+pub(crate) trait GpuBackend: GpuBridge {
+    fn as_bridge_mut(&mut self) -> &mut dyn GpuBridge;
+    fn attach_window(
+        &mut self,
+        handle: NativeWindowHandle,
+        width: u32,
+        height: u32,
+    ) -> Result<(), GpuError>;
+    fn detach_window(&mut self);
+    fn render_offscreen(
+        &mut self,
+        session: SessionId,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, GpuError>;
+    fn render_dmabuf(
+        &mut self,
+        _session: SessionId,
+        _width: u32,
+        _height: u32,
+    ) -> Result<Option<(i32, u64, wasos_protocol::GpuSharedSurfaceDesc)>, GpuError> {
+        Ok(None)
+    }
+    fn complete_session_inflight(&mut self, _session: SessionId) {}
+    #[allow(clippy::too_many_arguments)]
+    fn present_window_3d(
+        &mut self,
+        session: SessionId,
+        win_w: u32,
+        win_h: u32,
+        chrome_h: u32,
+        chrome_rgba: &[u8],
+        scene_dst: Option<(u32, u32, u32, u32)>,
+        overlay: Option<(u32, u32, &[u8], (u32, u32, u32, u32))>,
+    ) -> Result<(), GpuError>;
+    #[allow(clippy::too_many_arguments)]
+    fn present_window_2d(
+        &mut self,
+        win_w: u32,
+        win_h: u32,
+        chrome_h: u32,
+        chrome_rgba: &[u8],
+        fb_w: u32,
+        fb_h: u32,
+        fb_rgba: &[u8],
+        dst_rect: (u32, u32, u32, u32),
+    ) -> Result<(), GpuError>;
+    fn stats(&self) -> GpuStats;
+    fn budget_stats(&self) -> GpuBudgetStats;
+    fn kill_gpu_child(&mut self) -> bool {
+        false
+    }
+    fn recover_gpu_child(&mut self) {}
+    fn is_out_of_process(&self) -> bool {
+        false
+    }
+    fn close_session(&mut self, session: SessionId);
+    fn clear_all(&mut self);
+}
+
+impl Host {
+    #[allow(dead_code)]
+    pub(crate) fn install_gpu_backend(
+        &self,
+        backend: Box<dyn GpuBackend>,
+        provider: impl Provider + 'static,
+    ) -> Result<(), DuplicateProvider> {
+        if let Some((id, _)) = self.gpu.borrow().as_ref() {
+            return Err(DuplicateProvider(*id));
+        }
+        let id = provider.id();
+        self.kernel.borrow_mut().register(provider)?;
+        self.gpu.replace(Some((id, backend)));
+        Ok(())
+    }
+
+    pub fn has_gpu_backend(&self) -> bool {
+        self.gpu.borrow().is_some()
+    }
+
+    pub fn is_gpu_process(&self) -> bool {
+        self.gpu
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, backend)| backend.is_out_of_process())
+    }
+
+    pub fn gpu_stats(&self) -> Result<GpuStats, GpuError> {
+        let gpu = self.gpu.borrow();
+        let (_, backend) = gpu.as_ref().ok_or(GpuError::Unavailable)?;
+        Ok(backend.stats())
+    }
+
+    pub fn gpu_budget_stats(&self) -> Result<GpuBudgetStats, GpuError> {
+        let gpu = self.gpu.borrow();
+        let (_, backend) = gpu.as_ref().ok_or(GpuError::Unavailable)?;
+        Ok(backend.budget_stats())
+    }
+
+    pub fn gpu_child_pid(&self) -> Option<u32> {
+        self.gpu
+            .borrow()
+            .as_ref()
+            .and_then(|(_, backend)| backend.budget_stats().child_pid)
+    }
+
+    pub fn kill_gpu_child(&self) -> bool {
+        self.gpu
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|(_, backend)| backend.kill_gpu_child())
+    }
+
+    pub fn recover_gpu_child(&self) {
+        if let Some((_, backend)) = self.gpu.borrow_mut().as_mut() {
+            backend.recover_gpu_child();
+        }
+    }
+
+    pub fn close_gpu_session(&self, session: SessionId) {
+        if let Some((_, backend)) = self.gpu.borrow_mut().as_mut() {
+            backend.close_session(session);
+        }
+    }
+
+    pub fn complete_gpu_session_inflight(&self, session: SessionId) {
+        if let Some((_, backend)) = self.gpu.borrow_mut().as_mut() {
+            backend.complete_session_inflight(session);
+        }
+    }
+
+    pub fn attach_gpu_window(
+        &self,
+        handle: NativeWindowHandle,
+        width: u32,
+        height: u32,
+    ) -> Result<(), GpuError> {
+        let mut gpu = self.gpu.borrow_mut();
+        let (_, backend) = gpu.as_mut().ok_or(GpuError::Unavailable)?;
+        backend.attach_window(handle, width, height)
+    }
+
+    pub fn detach_gpu_window(&self) {
+        if let Some((_, backend)) = self.gpu.borrow_mut().as_mut() {
+            backend.detach_window();
+        }
+    }
+
+    pub fn render_gpu_offscreen(
+        &self,
+        session: SessionId,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, GpuError> {
+        let mut gpu = self.gpu.borrow_mut();
+        let (_, backend) = gpu.as_mut().ok_or(GpuError::Unavailable)?;
+        backend.render_offscreen(session, width, height)
+    }
+
+    pub fn render_gpu_dmabuf(
+        &self,
+        session: SessionId,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<(i32, u64, wasos_protocol::GpuSharedSurfaceDesc)>, GpuError> {
+        let mut gpu = self.gpu.borrow_mut();
+        let (_, backend) = gpu.as_mut().ok_or(GpuError::Unavailable)?;
+        backend.render_dmabuf(session, width, height)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn present_gpu_3d(
+        &self,
+        session: SessionId,
+        win_w: u32,
+        win_h: u32,
+        chrome_h: u32,
+        chrome_rgba: &[u8],
+        scene_dst: Option<(u32, u32, u32, u32)>,
+        overlay: Option<(u32, u32, &[u8], (u32, u32, u32, u32))>,
+    ) -> Result<(), GpuError> {
+        if let Some(rect) = scene_dst {
+            validate_present_rect(win_w, win_h, chrome_h, rect)?;
+        }
+        if let Some((_, _, _, rect)) = overlay {
+            validate_present_rect(win_w, win_h, chrome_h, rect)?;
+        }
+        let mut gpu = self.gpu.borrow_mut();
+        let (_, backend) = gpu.as_mut().ok_or(GpuError::Unavailable)?;
+        backend.present_window_3d(
+            session,
+            win_w,
+            win_h,
+            chrome_h,
+            chrome_rgba,
+            scene_dst,
+            overlay,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn present_gpu_2d(
+        &self,
+        win_w: u32,
+        win_h: u32,
+        chrome_h: u32,
+        chrome_rgba: &[u8],
+        fb_w: u32,
+        fb_h: u32,
+        fb_rgba: &[u8],
+        dst_rect: (u32, u32, u32, u32),
+    ) -> Result<(), GpuError> {
+        validate_present_rect(win_w, win_h, chrome_h, dst_rect)?;
+        let mut gpu = self.gpu.borrow_mut();
+        let (_, backend) = gpu.as_mut().ok_or(GpuError::Unavailable)?;
+        backend.present_window_2d(
+            win_w,
+            win_h,
+            chrome_h,
+            chrome_rgba,
+            fb_w,
+            fb_h,
+            fb_rgba,
+            dst_rect,
+        )
+    }
+
+    pub fn remove_gpu(&self) -> bool {
+        let Some((id, mut backend)) = self.gpu.take() else {
+            return false;
+        };
+        self.detach_media_gpu();
+        backend.clear_all();
+        self.kernel.borrow_mut().unregister(id)
+    }
+}
+
+fn validate_present_rect(
+    win_w: u32,
+    win_h: u32,
+    chrome_h: u32,
+    rect: (u32, u32, u32, u32),
+) -> Result<(), GpuError> {
+    let (x, y, w, h) = rect;
+    if win_w == 0 || win_h < 2 || chrome_h == 0 || chrome_h >= win_h {
+        return Err(GpuError::InvalidArgument);
+    }
+    if w == 0 || h == 0 || y < chrome_h {
+        return Err(GpuError::InvalidArgument);
+    }
+    if x.checked_add(w).is_none_or(|r| r > win_w) || y.checked_add(h).is_none_or(|b| b > win_h) {
+        return Err(GpuError::InvalidArgument);
+    }
+    Ok(())
+}

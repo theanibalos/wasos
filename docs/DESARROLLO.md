@@ -1,0 +1,89 @@
+# Desarrollo de WasOS
+
+Desde la raíz, ejecuta `./dev --help`. La compilación local es el camino principal. El destino se elige para cada orden y no queda guardado entre sesiones.
+
+| Objetivo | En este equipo | En Debian por SSH |
+|---|---|---|
+| Consultar recursos y estado | `./dev status` | `./dev --remote status` |
+| Compilar el navegador | `./dev build` | `./dev --remote build` |
+| Compilar y abrir el índice | `./dev up` | `./dev --remote up` |
+| Recompilar las demos | `./dev wasm` | `./dev --remote wasm` |
+| Formato, compilación y arquitectura | `./dev check` | `./dev --remote check` |
+| Navegación con todas las features | `./dev browser` | `./dev --remote browser` |
+| Regresión de todo el workspace | `./dev test` | `./dev --remote test` |
+| Comprobación acumulativa | `./dev gate` | `./dev --remote gate` |
+
+`--local` hace explícito el destino predeterminado. Si falla SSH, el proceso termina con error. No hay selección automática por disponibilidad, carga, variables de entorno ni historial. La elección de destino es determinista. Los binarios de dos sistemas pueden diferir.
+
+## Probar la aplicación
+
+1. Necesitas Docker Compose y curl para el servidor local, y SDL3 y ALSA para el escritorio Linux. Para compilar localmente usa Rust con rustfmt, Python 3, pkg-config y las bibliotecas de desarrollo de SDL3 y ALSA. El entorno de referencia usa Rust 1.99.1.
+2. Ejecuta `./dev up` o `./dev --remote up`. Ambos abren WasOS en este equipo con el directorio de Nginx en `http://localhost:8080/index.wasm`.
+3. Si ya hay un binario disponible, `./dev run` abre la última compilación sin invocar Cargo. Para una demo concreta usa `./dev run http://localhost:8080/scene3d.wasm`.
+4. Al editar una demo en `examples/`, recompílala con el comando wasm del destino elegido. La primera compilación local de demos necesita `rustup target add wasm32-unknown-unknown`. Nginx lee los cambios de `www/` directamente. Vuelve a abrir la URL.
+5. `./dev lab` inicia Nginx y verifica los módulos, el catálogo, los rangos y la compresión. Requiere el comando brotli. Tras modificar el Dockerfile usa `docker compose -f infra/docker-compose.yml up -d --build`. Para detener Nginx usa `./dev down`.
+
+## Vídeo de laboratorio (LAB02)
+
+Desde la raíz, antes del primer arranque de Docker, crea el directorio con tu usuario. Si ya hay una muestra preparada, basta con `./dev lab` y la última orden para abrirla con el binario existente.
+
+```sh
+mkdir -p target/player-media
+cargo run --locked -p wasos-blocks --example player
+./dev lab
+./dev build
+./dev run http://localhost:8080/player.wasm
+```
+
+El ejemplo usa FFmpeg local para preparar cinco segundos de imagen y tono. **Cada publicación reemplaza la muestra anterior**. Para preparar en su lugar un archivo de confianza con vídeo y audio usa `cargo run --locked -p wasos-blocks --example player -- "$HOME/Videos/hamster.mp4"`. Hazlo con el reproductor cerrado. El original permanece fuera del servidor. Los derivados en `target/player-media/` son accesibles desde otros procesos locales mientras Nginx esté activo. No subirlos. `./dev down` detiene el servicio y conserva los archivos.
+
+Player Media abre la primera parte desde el índice. Espacio o clic pausa y reanuda. Cada parte dura hasta 11 s y hay un máximo de cuatro (primeros 44 s). Para continuar, cambia el nombre en la URL por `player2.wasm`, `player3.wasm` o `player4.wasm`. Todas usan el mismo reproductor. La conversión a WASAV01 a 64 × 64 y 25 fps pierde detalle. El navegador aún necesita MED05A para abrir el MP4 directamente.
+
+## Pruebas y entrega
+
+Para ejecutar un caso por nombre se usa el paquete, un filtro y después las opciones de Cargo. Comprueba el nombre del caso en la salida. Un filtro que no ejecute ninguna prueba aprobada falla.
+
+```sh
+./dev case wasos-app hyperlink_same_and_cross_origin --test browser --all-features
+./dev --remote case wasos-app hyperlink_silent_redirect_attack --test browser --all-features
+```
+
+Antes de cerrar un ID, ejecuta sus casos y la puerta del checklist en el mismo destino. `gate` ejecuta `check`, `browser` y `test` en orden. Añade las pruebas específicas y la evidencia del ID. Si cambió la estructura, regenera el mapa localmente con `python3 scripts/gen-ai-context.py` antes de sincronizar. El mapa se verifica también en la VM.
+
+El script local usa dos trabajos de compilación y un hilo de pruebas por defecto. Puedes reducirlo con `CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=1 ./dev test`. La regresión incluye reconstrucciones completas por servicio y puede mantener la CPU ocupada varios minutos. Si el equipo se apaga por temperatura, evita repetir la carga hasta revisar la refrigeración. Elige explícitamente `--remote` para descargar el trabajo.
+
+## Infraestructura y recuperación
+
+La configuración local de `infra/builder/` permanece fuera de Git. Para trabajar por red hacen falta SSH, rsync y flock. La VM recibe un espejo de los archivos del proyecto, incluidos cambios sin commit. Evita editar la copia remota. Los artefactos de Cargo permanecen en Debian y solo se recupera el ejecutable solicitado o los Wasm. Ambas rutas escriben el último escritorio en `target/wasos-desktop`.
+
+Si falla el acceso, revisa `./dev --remote status` y comprueba que el host remoto esté encendido y accesible con la configuración local de `infra/builder/`. Si hay otro trabajo remoto en curso, espera a que termine antes de sincronizar. No publiques los archivos privados de infra/builder.
+
+### Paralelismo en Debian
+
+En la VM de 24 vCPU, `./dev --remote build` permite 24 trabajos de Cargo. Las órdenes remotas `test`, `gate` y `case` usan tres trabajos por Cargo y ocho hilos de pruebas. Cada prueba de retirada compila su propia copia y hereda el límite de tres trabajos. Así, ocho retiradas simultáneas pueden solicitar hasta 24 trabajos de compilación en conjunto. Es un presupuesto de concurrencia, no una cuota de CPU del sistema. Las mediciones están en [BUILD02](evidence/BUILD02.md).
+
+## Crear y publicar una app mínima (PUB01)
+
+Una aplicación WasOS no necesita SDK ni manifiesto opcional (`.wasman`). Como referencia, [examples/build.sh](../examples/build.sh) compila cada `examples/*/main.rs` a un único binario `.wasm`:
+
+```sh
+rustc --edition=2024 --target wasm32-unknown-unknown --crate-type cdylib \
+    -C opt-level=s -C panic=abort -C strip=symbols main.rs -o app.wasm
+```
+
+Contrato mínimo `wasos_v0` (ver [AI_CONTEXT.md](../AI_CONTEXT.md)):
+
+- **Memoria y exports requeridos**: `memory`, `wasos_init(width: i32, height: i32)` y `wasos_frame(dt_ms: i32)`.
+- **Export opcional**: `wasos_on_demand()` si la app solo necesita redibujar tras eventos (ver [PERF01](evidence/PERF01.md)).
+- **Imports admitidos**: únicamente funciones del módulo `wasos_v0` listadas en `AI_CONTEXT.md` (por ejemplo `surface_present`, `input_poll`, `time_now_ms`, `log`, `nav_request`, `gpu_*`, `resource_*`, `audio_*`, `fs_*`, `storage_*`, `media_*`). Cualquier import fuera de la lista blanca o de otro módulo se rechaza antes de ejecutar `wasos_init`.
+- **Apertura sin manifiesto**: copia `app.wasm` a un servidor HTTPS (o HTTP en loopback para laboratorio) y ábrelo en WasOS. Un `404` al consultar `app.wasm.wasman` se trata como ausencia normal de manifiesto.
+- **Publicación de laboratorio**: todas las demos actuales de `examples/` (`audio`, `blog`, `canvas`, `cursor`, `cyberrun`, `devserver`, `egui_demo`, `pacman3d`, `paddle`, `player`, `progressive`, `scene3d`, `texto`) están en `examples/`. Las principales están enlazadas en `examples/index/main.rs` (`index.wasm`).
+
+## Adaptador opcional `egui-wasos` (SDK01)
+
+`examples/egui_demo/egui_wasos.rs` proporciona un adaptador `#![no_std]` reutilizable exclusivamente del lado del guest sobre `wasos_v0`, sin `eframe`, sin `wasm-bindgen`, sin WASI y sin modificar el binario del host:
+
+- Traduce `input_poll`, `time_now_ms`, `gpu_*` (incluyendo *alpha blending*, `SetScissorRect` y `LineList` de `GPU04`) y el selector no bloqueante `fs_pick_open`/`fs_pick_poll`/`fs_read`/`fs_close`.
+- `examples/egui_demo/main.rs` lo demuestra renderizando un panel inmediato interactivo sobre un viewport 3D con aristas wireframe en la misma pestaña (`www/egui_demo.wasm`).
+- Pulsa **FPS** debajo del botón azul de la demo para iniciar o detener la medición. Cada medio segundo se actualizan los fotogramas por segundo, el intervalo medio (**MS**) y el más largo (**MAX**) en milisegundos. La demo mide el tiempo entre llamadas a `wasos_frame`. Un valor superior a 999 aparece como `>999`.
+- **Retirada limpia**: eliminar `examples/egui_demo/` y `www/egui_demo.wasm` no afecta a `wasos-protocol`, `wasos-kernel`, `wasos-gpu`, `wasos-worker` ni `wasos-app`.

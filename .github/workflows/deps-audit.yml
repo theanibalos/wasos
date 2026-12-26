@@ -1,0 +1,44 @@
+name: deps-audit
+
+on:
+  push:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - crates/**/Cargo.toml
+      - scripts/build-media-helper.sh
+      - scripts/audit-deps.py
+      - scripts/sync-deps-advisories.py
+      - scripts/deps-audit-policy.json
+      - scripts/deps-advisories.json
+      - .github/workflows/deps-audit.yml
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - crates/**/Cargo.toml
+      - scripts/build-media-helper.sh
+      - scripts/audit-deps.py
+      - scripts/sync-deps-advisories.py
+      - scripts/deps-audit-policy.json
+      - scripts/deps-advisories.json
+      - .github/workflows/deps-audit.yml
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Auditar Cargo.lock y dependencias nativas
+        run: python3 scripts/audit-deps.py --out target/deps-audit-report.json
+      - name: Probar política y fixtures de auditoría
+        run: python3 scripts/test-deps-audit.py -v
+      - name: Publicar informe de auditoría
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: deps-audit-report
+          path: target/deps-audit-report.json

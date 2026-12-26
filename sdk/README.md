@@ -1,0 +1,45 @@
+# WasOS SDK (`wasos-sdk`)
+
+Workspace independiente del navegador para crear y publicar aplicaciones `.wasm` para WasOS **sin `extern "C"`, sin `unsafe` y sin WASI**.
+
+> [!NOTE]
+> Este directorio tiene su propio `Cargo.toml` y **no depende del host ni modifica el binario del navegador**. Puedes copiar `sdk/wasos-sdk` y `sdk/template` a cualquier otro repositorio.
+
+## Contenido
+
+- **`wasos-sdk/`** — Crate `#![no_std]` con cero dependencias externas que envuelve todos los imports de `wasos_v0`:
+  - Núcleo: `App`, `export_app!`, `Canvas`, `rgba`, `surface_present`, `time_now_ms`, `log`, `nav_request`
+  - Entrada: `input::Event`, `input::poll`, `input::gamepad_state`
+  - Archivos y carpetas: `fs::{pick_open, pick_poll, pick_cancel, read, write, close, dir_pick_open, dir_pick_poll, dir_pick_cancel, dir_list, dir_open_file, dir_close}`
+  - Portapapeles: `clipboard::{read, write}`
+  - Almacenamiento por origen: `storage::{get, set, delete}`
+  - Audio PCM: `audio::{open, write_pcm, clock_ms, close}`
+  - Red: `net::{fetch_start, fetch_poll, fetch_cancel, ws_open, ws_send, ws_recv, ws_close}`
+  - Recursos `.wasman`: `resources::{info, read_start, read_poll, read_cancel}`
+  - Media: `media::{open, info, set_paused, set_volume, video_planes, seek, poll_frame, release_frame, close}`
+  - GPU (WGSL/wgpu): `gpu::{create_buffer, write_buffer, create_texture, write_texture, create_shader, create_pipeline, create_texture_pipeline, submit, destroy}`
+  - Servidor local loopback (`127.0.0.1`): `local::{listen, accept, recv, send, close_conn, close_listener}`
+- **`template/`** — Plantilla mínima interactiva en Rust `#![no_std]` lista para clonar y editar.
+- **`AGENTS.md`** — Guía autocontenida con contrato, cuotas, eventos y códigos de error para desarrolladores y agentes de IA ([AGENTS.md](AGENTS.md)).
+
+## Compilar la plantilla
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --manifest-path sdk/Cargo.toml --target wasm32-unknown-unknown --release
+```
+
+El artefacto listo para ejecutar o publicar queda en:
+
+```text
+sdk/target/wasm32-unknown-unknown/release/wasos_template.wasm
+```
+
+## Probar en WasOS
+
+```sh
+cp sdk/target/wasm32-unknown-unknown/release/wasos_template.wasm www/app.wasm
+./dev run http://localhost:8080/app.wasm
+```
+
+Para publicar en un servidor HTTPS real, consulta la sección 4 de [docs/GUIA_APPS.md](../docs/GUIA_APPS.md).

@@ -1,0 +1,145 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Versión / tag del release (ej. v0.1.0)
+        required: true
+        default: v0.1.0
+      publish:
+        description: Publicar artefactos en Releases (Gitea/GitHub)
+        type: boolean
+        required: true
+        default: true
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Linux x86_64
+    runs-on: ubuntu-latest
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verificar toolchain Rust y dependencias nativas
+        run: |
+          set -euo pipefail
+          command -v cargo >/dev/null
+          command -v rustc >/dev/null
+          if command -v apt-get >/dev/null 2>&1; then
+            SUDO=""
+            if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+              SUDO="sudo"
+            fi
+            missing=()
+            for pkg in patchelf pkg-config libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libasound2-dev; do
+              dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+            done
+            if [ "${#missing[@]}" -gt 0 ]; then
+              $SUDO apt-get update
+              $SUDO apt-get install -y --no-install-recommends "${missing[@]}"
+            fi
+            if ! ldconfig -p 2>/dev/null | grep -q 'libSDL3\.so'; then
+              $SUDO apt-get update
+              $SUDO apt-get install -y --no-install-recommends \
+                cmake libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+                libxfixes-dev libxi-dev libxss-dev libwayland-dev \
+                libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev
+              curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-3.2.8/SDL3-3.2.8.tar.gz \
+                | tar -xz -C /tmp
+              cmake -S /tmp/SDL3-3.2.8 -B /tmp/sdl3-build \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_INSTALL_PREFIX=/usr \
+                -DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu \
+                -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF
+              cmake --build /tmp/sdl3-build -j2
+              $SUDO cmake --install /tmp/sdl3-build
+              $SUDO ldconfig
+              rm -rf /tmp/SDL3-3.2.8 /tmp/sdl3-build
+            fi
+          fi
+
+      - name: Descargar dependencias fijadas en Cargo.lock
+        run: cargo fetch --locked
+
+      - name: Compilar release y validar puertas de seguridad
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          python3 scripts/check-release-gate.py --quiet
+          python3 scripts/gen-ai-context.py --check
+          ./dev --local release
+          # Nota: dentro de contenedores Docker sin privilegios el perfil seccomp bloquea
+          # clone3(CLONE_NEWUSER|...), por lo que `release_supported_profile` (que arranca
+          # `wasos-abi-child` aislado) se valida en host Linux real (`./dev gate`), mientras
+          # aquí verificamos el binario release, el perfil `--third-party` y la puerta REL01.
+          ./target/wasos-desktop --desktop --third-party --check-profile
+          cargo test --release --locked -p wasos-app --all-features --test release -- --skip release_supported_profile
+
+      - name: Empaquetar release (Linux x86_64)
+        id: pkg
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.tag }}"
+          else
+            VERSION="${GITHUB_REF_NAME}"
+          fi
+          ./scripts/package-release.sh "$VERSION" --skip-build
+          ./scripts/package-appimage.sh "$VERSION" --skip-build
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tarball=dist/wasos-${VERSION}-linux-x86_64.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "appimage=dist/WasOS-${VERSION}-x86_64.AppImage" >> "$GITHUB_OUTPUT"
+
+      - name: Publicar release y subir artefactos (Gitea/GitHub)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+          TARBALL: ${{ steps.pkg.outputs.tarball }}
+          APPIMAGE: ${{ steps.pkg.outputs.appimage }}
+        run: |
+          set -euo pipefail
+          API="${GITHUB_API_URL%/}/repos/${GITHUB_REPOSITORY}"
+          AUTH="Authorization: token ${GITHUB_TOKEN}"
+
+          # Buscar si ya existe un release para este tag (idempotente)
+          REL_JSON="$(curl -sfS -H "$AUTH" "${API}/releases/tags/${VERSION}" || true)"
+          if [ -z "$REL_JSON" ]; then
+            PAYLOAD="$(python3 -c 'import json,os; v=os.environ["VERSION"]; print(json.dumps({"tag_name": v, "name": f"WasOS {v}", "body": f"Release automatizado WasOS {v} (linux-x86_64, GPL-3.0-or-later).", "draft": False, "prerelease": False}))')"
+            REL_JSON="$(curl -sfS -X POST -H "$AUTH" -H "Content-Type: application/json" -d "$PAYLOAD" "${API}/releases")"
+          fi
+
+          REL_ID="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' <<< "$REL_JSON")"
+          UPLOAD_URL="$(python3 -c 'import json,sys; u=json.load(sys.stdin).get("upload_url",""); print(u.split("{",1)[0])' <<< "$REL_JSON")"
+
+          upload_asset() {
+            local file="$1"
+            local name
+            name="$(basename "$file")"
+            if [[ "$UPLOAD_URL" == http* ]]; then
+              curl -sfS -X POST -H "$AUTH" -H "Content-Type: application/octet-stream" \
+                --data-binary "@${file}" \
+                "${UPLOAD_URL}?name=${name}" >/dev/null
+            else
+              curl -sfS -X POST -H "$AUTH" \
+                -F "attachment=@${file}" \
+                "${API}/releases/${REL_ID}/assets?name=${name}" >/dev/null
+            fi
+          }
+
+          upload_asset "$TARBALL"
+          upload_asset "$APPIMAGE"
+          upload_asset "dist/SHA256SUMS.txt"
+          echo "Publicado WasOS ${VERSION} en ${GITHUB_REPOSITORY}"

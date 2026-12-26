@@ -1,0 +1,55 @@
+[package]
+name = "wasos-app"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+default-run = "wasos-app"
+
+[dependencies]
+wasos-worker = { path = "../wasos-worker", optional = true }
+wasos-shell = { path = "../wasos-shell", optional = true }
+wasos-data = { path = "../wasos-data", optional = true }
+wasos-surface = { path = "../wasos-surface", optional = true }
+wasos-input = { path = "../wasos-input", optional = true }
+wasos-fs = { path = "../wasos-fs", optional = true }
+wasos-net = { path = "../wasos-net", optional = true }
+wasos-https = { path = "../wasos-https", optional = true }
+wasos-nav = { path = "../wasos-nav", optional = true }
+wasos-cache = { path = "../wasos-cache", optional = true }
+wasos-blocks = { path = "../wasos-blocks", optional = true }
+wasos-display = { path = "../wasos-display", optional = true }
+wasos-gpu = { path = "../wasos-gpu", optional = true }
+wasos-audio = { path = "../wasos-audio", optional = true }
+wasos-storage = { path = "../wasos-storage", optional = true }
+wasos-media = { path = "../wasos-media", optional = true }
+wasos-protocol = { path = "../wasos-protocol" }
+wasos-alpha = { path = "../../fixtures/alpha", optional = true }
+wasos-beta = { path = "../../fixtures/beta", optional = true }
+wasos-kernel = { path = "../wasos-kernel" }
+
+[dev-dependencies]
+wat = { version = "1.264", default-features = false }
+serde_json = "1"
+
+[features]
+worker-local = ["dep:wasos-worker"]
+worker-process = ["dep:wasos-worker"]
+shell = ["dep:wasos-shell"]
+data-plane = ["dep:wasos-data"]
+surface = ["dep:wasos-surface"]
+input = ["dep:wasos-input"]
+fs = ["dep:wasos-fs"]
+net = ["dep:wasos-net"]
+https = ["dep:wasos-https"]
+nav = ["dep:wasos-nav"]
+cache = ["dep:wasos-cache"]
+blocks = ["dep:wasos-blocks"]
+abi = ["dep:wasos-worker"]
+display = ["dep:wasos-display"]
+gpu = ["dep:wasos-gpu"]
+audio = ["dep:wasos-audio"]
+storage = ["dep:wasos-storage"]
+media = ["dep:wasos-media"]
+alpha = ["dep:wasos-alpha"]
+beta = ["dep:wasos-beta"]

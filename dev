@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+compose=(docker compose -f infra/docker-compose.yml)
+destino=local
+case "${1:-}" in
+    --local) shift ;;
+    --remote) destino=remote; shift ;;
+esac
+work() {
+    echo "WasOS · $destino · $1" >&2
+    if [[ $destino == remote ]]; then
+        ./scripts/remote-build.sh "$@"
+    else
+        ./scripts/build-workflow.sh "$@"
+    fi
+}
+
+usage() {
+    cat <<'HELP'
+Uso: ./dev [--local | --remote] COMANDO
+Sin opción se utiliza el equipo local. --remote selecciona Debian en Proxmox.
+  status       Consultar el equipo seleccionado y Nginx
+  run [URL]    Abrir la última compilación local con Nginx
+  up [URL]     Compilar y abrir WasOS
+  build        Compilar el escritorio
+  release      Compilar el escritorio optimizado y sin símbolos
+  wasm         Compilar las demos y actualizar www/
+  lab          Levantar Nginx y comprobar catálogo, rangos y compresión
+  down         Detener el laboratorio HTTP
+  check        Comprobar formato, workspace, perfiles y arquitectura
+  browser      Ejecutar la suite de navegación con todas las features
+  test         Ejecutar la regresión del workspace con caché
+  case PAQUETE CASO [OPCIONES]  Ejecutar una prueba de Cargo
+  gate         Ejecutar check, browser y test
+Manual: docs/DESARROLLO.md
+HELP
+}
+
+lab() {
+    "${compose[@]}" up -d
+    curl -fsS --retry 8 --retry-connrefused --retry-delay 1 --max-time 5 \
+        http://127.0.0.1:8080/index.wasm -o /dev/null
+}
+
+case "${1:-help}" in
+    help|-h|--help) usage ;;
+    status)
+        if [[ $destino == remote ]]; then ./scripts/remote-build.sh status
+        else hostname; rustc -V; nproc; free -h; df -h .; fi
+        "${compose[@]}" ps ;;
+    build|release|wasm|check|browser|test|case|gate) work "$@" ;;
+    up|run)
+        if [[ $1 == up ]]; then work build; fi
+        [[ -x target/wasos-desktop ]] || { echo "Ejecuta ./dev build primero" >&2; exit 1; }
+        lab
+        exec ./target/wasos-desktop --desktop "${2:-http://localhost:8080/index.wasm}" ;;
+    lab) lab; python3 infra/test_lab.py -v ;;
+    down) "${compose[@]}" down ;;
+    *) usage >&2; exit 2 ;;
+esac

@@ -1,0 +1,9 @@
+[package]
+name = "wasos-blocks"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+bao = "0.13.1"
+wasos-protocol = { path = "../wasos-protocol" }

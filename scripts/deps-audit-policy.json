@@ -1,0 +1,85 @@
+{
+  "owner": "seguridad-wasos",
+  "cadence": {
+    "on_dependency_change": true,
+    "weekly": "0 6 * * 1"
+  },
+  "max_db_age_days": 14,
+  "max_exception_days": 30,
+  "critical_crates": [
+    "wasmtime",
+    "cranelift-codegen",
+    "rustls",
+    "aws-lc-rs",
+    "wgpu",
+    "cpal",
+    "libc"
+  ],
+  "native_dependencies": [
+    {
+      "name": "SDL3",
+      "pkg_config": "sdl3",
+      "component": "wasos-display",
+      "link_mode": "dynamic-ffi",
+      "license_note": "zlib (verificar versión instalada en host)",
+      "purpose": "Ventana nativa, eventos, portapapeles, IME, mando y diálogos"
+    },
+    {
+      "name": "ALSA",
+      "pkg_config": "alsa",
+      "component": "wasos-audio (vía cpal)",
+      "link_mode": "dynamic",
+      "license_note": "LGPL-2.1+ (sistema Linux)",
+      "purpose": "Salida de audio PCM en Linux"
+    },
+    {
+      "name": "Vulkan",
+      "pkg_config": "vulkan",
+      "component": "wasos-gpu (vía wgpu)",
+      "link_mode": "dynamic-loader",
+      "license_note": "Apache-2.0 (loader) / driver del sistema",
+      "purpose": "Presentación GPU opcional de laboratorio (hasta M33)"
+    },
+    {
+      "name": "libavformat",
+      "pkg_config": "libavformat",
+      "component": "wasos-media-helper",
+      "link_mode": "dynamic-helper-only",
+      "license_note": "Revisar build FFmpeg (GPL no redistribuible en laboratorio actual)",
+      "purpose": "Demuxing MP4/WebM/MP3 en proceso auxiliar aislado"
+    },
+    {
+      "name": "libavcodec",
+      "pkg_config": "libavcodec",
+      "component": "wasos-media-helper",
+      "link_mode": "dynamic-helper-only",
+      "license_note": "Revisar build FFmpeg (GPL no redistribuible en laboratorio actual)",
+      "purpose": "Decodificación H.264/HEVC/AV1/VP9/AAC/Opus/MP3 en auxiliar aislado"
+    },
+    {
+      "name": "libavutil",
+      "pkg_config": "libavutil",
+      "component": "wasos-media-helper",
+      "link_mode": "dynamic-helper-only",
+      "license_note": "Revisar build FFmpeg (GPL no redistribuible en laboratorio actual)",
+      "purpose": "Utilidades y buffers de frames en auxiliar aislado"
+    },
+    {
+      "name": "libswresample",
+      "pkg_config": "libswresample",
+      "component": "wasos-media-helper",
+      "link_mode": "dynamic-helper-only",
+      "license_note": "Revisar build FFmpeg (GPL no redistribuible en laboratorio actual)",
+      "purpose": "Remuestreo PCM f32le en auxiliar aislado"
+    },
+    {
+      "name": "libc",
+      "pkg_config": null,
+      "component": "wasos-worker, wasos-media, wasos-fs",
+      "link_mode": "system",
+      "license_note": "Sistema Linux (glibc/musl)",
+      "purpose": "Syscalls de sandbox, seccomp, poll, memfd y rlimit"
+    }
+  ],
+  "exceptions": []
+}
