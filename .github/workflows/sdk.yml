@@ -18,6 +18,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Comprobar formato del SDK
         run: cargo fmt --manifest-path sdk/Cargo.toml --all -- --check
+      - name: Instalar target wasm32
+        run: rustup target add wasm32-unknown-unknown
       - name: Compilar workspace del SDK (host y wasm32)
         run: |
           cargo check --manifest-path sdk/Cargo.toml -p wasos-sdk --locked
