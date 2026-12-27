@@ -54,7 +54,7 @@ case "${1:-help}" in
         if [[ $1 == up ]]; then work build; fi
         [[ -x target/wasos-desktop ]] || { echo "Ejecuta ./dev build primero" >&2; exit 1; }
         lab
-        exec ./target/wasos-desktop --desktop "${2:-http://localhost:8080/index.wasm}" ;;
+        exec ./target/wasos-desktop --desktop "${2:-https://wasos.app/index.wasm}" ;;
     lab) lab; python3 infra/test_lab.py -v ;;
     down) "${compose[@]}" down ;;
     *) usage >&2; exit 2 ;;

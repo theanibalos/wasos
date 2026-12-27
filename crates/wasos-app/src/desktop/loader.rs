@@ -10,7 +10,7 @@ use wasos_protocol::{
 };
 
 pub(super) const MAX_DESKTOP_WASM_BYTES: u64 = 2 * 1024 * 1024;
-pub(super) const DEFAULT_DOCKER_INDEX: &str = "http://localhost:8080/index.wasm";
+pub(super) const DEFAULT_DOCKER_INDEX: &str = "https://wasos.app/index.wasm";
 pub(super) const EMBEDDED_WELCOME_WASM: &[u8] = include_bytes!("../../../../www/index.wasm");
 
 pub(super) fn short_hash(hash: &ContentHash) -> String {

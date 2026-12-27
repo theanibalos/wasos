@@ -2116,7 +2116,7 @@ pub(super) fn run_desktop_window(
                     dest_line.as_str(),
                     "Pulsa [L] para escribir una URL (http://localhost o https://)",
                     "Pulsa [+] o [Ctrl+T] para abrir pestana / [x] o [Ctrl+W] cerrar",
-                    "Pulsa [R] para reintentar · Ejemplo: http://localhost:8080/index.wasm",
+                    "Pulsa [R] para reintentar · Ejemplo: https://wasos.app/index.wasm",
                 ]
             };
             let title = if is_error {

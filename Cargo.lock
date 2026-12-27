@@ -2068,14 +2068,14 @@ dependencies = [
 
 [[package]]
 name = "wasos-alpha"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "wasos-protocol",
 ]
 
 [[package]]
 name = "wasos-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde_json",
  "wasos-alpha",
@@ -2103,7 +2103,7 @@ dependencies = [
 
 [[package]]
 name = "wasos-audio"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cpal",
  "wasos-protocol",
@@ -2111,14 +2111,14 @@ dependencies = [
 
 [[package]]
 name = "wasos-beta"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "wasos-protocol",
 ]
 
 [[package]]
 name = "wasos-blocks"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bao",
  "wasos-protocol",
@@ -2126,7 +2126,7 @@ dependencies = [
 
 [[package]]
 name = "wasos-cache"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "libc",
@@ -2135,21 +2135,21 @@ dependencies = [
 
 [[package]]
 name = "wasos-data"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "wasos-protocol",
 ]
 
 [[package]]
 name = "wasos-display"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "wasos-protocol",
 ]
 
 [[package]]
 name = "wasos-fs"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "wasos-protocol",
@@ -2157,7 +2157,7 @@ dependencies = [
 
 [[package]]
 name = "wasos-gpu"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ash",
  "libc",
@@ -2167,7 +2167,7 @@ dependencies = [
 
 [[package]]
 name = "wasos-https"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rustls",
  "rustls-pki-types",
@@ -2176,21 +2176,21 @@ dependencies = [
 
 [[package]]
 name = "wasos-input"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "wasos-protocol",
 ]
 
 [[package]]
 name = "wasos-kernel"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "wasos-protocol",
 ]
 
 [[package]]
 name = "wasos-media"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "wasos-protocol",
@@ -2198,32 +2198,32 @@ dependencies = [
 
 [[package]]
 name = "wasos-nav"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "wasos-protocol",
 ]
 
 [[package]]
 name = "wasos-net"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "wasos-protocol",
 ]
 
 [[package]]
 name = "wasos-protocol"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "wasos-shell"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "wasos-protocol",
 ]
 
 [[package]]
 name = "wasos-storage"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "wasos-protocol",
@@ -2231,14 +2231,14 @@ dependencies = [
 
 [[package]]
 name = "wasos-surface"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "wasos-protocol",
 ]
 
 [[package]]
 name = "wasos-worker"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "wasmparser 0.264.0",

@@ -21,7 +21,7 @@
     }
   },
   "coverage": {
-    "cargo_lock_sha256": "75ec629aa0ff5a2b5b3c4b08715d987197719f6f52590f6d85d76c65e68d74e5",
+    "cargo_lock_sha256": "6d84d9c547b8e2f2654b0c9c821d415c0716e5337c140da994ff26ab312735c1",
     "rust_packages_queried": [
       {
         "name": "addr2line",
