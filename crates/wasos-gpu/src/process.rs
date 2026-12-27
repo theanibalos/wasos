@@ -19,8 +19,10 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::process::{ChildStdin, ChildStdout};
 use std::time::{Duration, Instant};
 use wasos_protocol::{
-    GpuBridge, GpuBufferUsage, GpuError, GpuExecutionBudget, GpuHandle, GpuLimits, GpuPipelineDesc,
-    GpuTextureDesc, GpuTextureFormat, GpuVertexLayout, Provider, SessionId,
+    GPU_MAX_BIND_GROUP_ENTRIES, GPU_MAX_BIND_GROUPS_PER_PIPELINE, GPU_MAX_COMPUTE_ENTRY_BYTES,
+    GpuBindEntryKind, GpuBindGroupEntry, GpuBridge, GpuBufferUsage, GpuError, GpuExecutionBudget,
+    GpuHandle, GpuLimits, GpuPipelineDesc, GpuTextureDesc, GpuTextureFormat, GpuVertexLayout,
+    Provider, SessionId,
 };
 
 pub const GPU_PROCESS_PROVIDER_ID: u64 = 22;
@@ -49,12 +51,16 @@ const OP_COMPLETE_INFLIGHT: u16 = 17;
 const OP_WRITE_TEXTURE_SHM: u16 = 18;
 const OP_SET_SESSION_LIMITS: u16 = 19;
 const OP_CLEAR_SESSION_LIMITS: u16 = 20;
+const OP_CREATE_RENDER_TARGET: u16 = 21;
+const OP_CREATE_BIND_GROUP: u16 = 22;
+const OP_CREATE_BIND_GROUP_PIPELINE: u16 = 23;
+const OP_CREATE_COMPUTE_PIPELINE: u16 = 24;
 #[cfg(target_os = "linux")]
-const GPU_SHM_FD: i32 = 3;
+pub(crate) const GPU_SHM_FD: i32 = 3;
 #[cfg(target_os = "linux")]
 const GPU_SHM_BYTES: usize = 16 * 1024 * 1024;
 #[cfg(target_os = "linux")]
-const GPU_UPLOAD_SHM_FD: i32 = 4;
+pub(crate) const GPU_UPLOAD_SHM_FD: i32 = 4;
 #[cfg(target_os = "linux")]
 const GPU_UPLOAD_SHM_BYTES: usize = 16 * 1024 * 1024;
 const GPU_SESSION_FAULT_LIMIT: u32 = 2;
@@ -66,12 +72,8 @@ const ALLOWED_ENV_VARS: &[&str] = &[
     "VK_ICD_FILENAMES",
     "VK_DRIVER_FILES",
     "MESA_VK_DEVICE_SELECT",
-    "XDG_RUNTIME_DIR",
-    "DISPLAY",
-    "WAYLAND_DISPLAY",
     "LIBGL_ALWAYS_SOFTWARE",
     "LP_NUM_THREADS",
-    "HOME",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +82,7 @@ enum HandleKind {
     Texture { size: usize },
     Shader,
     Pipeline,
+    BindGroup,
 }
 
 #[derive(Default)]
@@ -89,6 +92,7 @@ struct ProcSessionCounts {
     textures: usize,
     shaders: usize,
     pipelines: usize,
+    bind_groups: usize,
     shader_compiles: usize,
     command_submissions: usize,
     inflight_work: usize,
@@ -380,18 +384,7 @@ impl ProcessGpuService {
         limits: GpuLimits,
         budget: GpuExecutionBudget,
     ) -> Result<Self, GpuError> {
-        let validated_limits = GpuLimits::new(
-            limits.max_buffer_bytes,
-            limits.max_session_vram_bytes,
-            limits.max_total_vram_bytes,
-            limits.max_buffers_per_session,
-            limits.max_shaders_per_session,
-            limits.max_pipelines_per_session,
-            limits.max_shader_bytes,
-            limits.max_cmd_bytes,
-            limits.max_draw_calls_per_frame,
-            limits.max_vertices_per_frame,
-        )?;
+        let validated_limits = limits.validate()?;
         let validated_budget = GpuExecutionBudget::new(
             budget.max_shader_compiles_per_session,
             budget.max_shader_compiles_global,
@@ -1056,6 +1049,134 @@ impl GpuBridge for ProcessGpuService {
         Ok(handle)
     }
 
+    fn create_render_target(
+        &mut self,
+        session: SessionId,
+        desc: GpuTextureDesc,
+    ) -> Result<GpuHandle, GpuError> {
+        let mut effective = self.effective_session_limits(session);
+        effective.max_total_vram_bytes = self.effective_total_vram_limit();
+        let cur = self.session_counts.get(&session.0);
+        let cur_vram = cur.map_or(0, |c| c.vram_bytes);
+        let cur_count = cur.map_or(0, |c| c.buffers + c.textures);
+        if cur_count >= effective.max_buffers_per_session {
+            return Err(GpuError::QuotaExceeded);
+        }
+        let bytes = desc.vram_bytes(&effective, cur_vram, self.total_vram_bytes)?;
+        let mut payload = Vec::with_capacity(20);
+        payload.extend_from_slice(&session.0.to_le_bytes());
+        payload.extend_from_slice(&desc.width.to_le_bytes());
+        payload.extend_from_slice(&desc.height.to_le_bytes());
+        payload.extend_from_slice(&(desc.format as u32).to_le_bytes());
+        let resp = self.call_for_session(session, OP_CREATE_RENDER_TARGET, &payload)?;
+        let handle = decode_handle(&resp)?;
+        self.handles
+            .insert(handle.0, (session, HandleKind::Texture { size: bytes }));
+        let c = self.session_counts.entry(session.0).or_default();
+        c.textures += 1;
+        c.vram_bytes += bytes;
+        self.total_vram_bytes += bytes;
+        Ok(handle)
+    }
+
+    fn create_bind_group(
+        &mut self,
+        session: SessionId,
+        entries: &[GpuBindGroupEntry],
+    ) -> Result<GpuHandle, GpuError> {
+        if entries.is_empty() || entries.len() > GPU_MAX_BIND_GROUP_ENTRIES {
+            return Err(GpuError::InvalidArgument);
+        }
+        let sess_limits = self.effective_session_limits(session);
+        let cur = self.session_counts.get(&session.0);
+        if cur.map_or(0, |c| c.bind_groups) >= sess_limits.max_buffers_per_session {
+            return Err(GpuError::QuotaExceeded);
+        }
+        let mut payload = Vec::with_capacity(12 + entries.len() * 12);
+        payload.extend_from_slice(&session.0.to_le_bytes());
+        payload.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        for e in entries {
+            payload.extend_from_slice(&e.binding.to_le_bytes());
+            payload.extend_from_slice(&(e.kind as u32).to_le_bytes());
+            payload.extend_from_slice(&e.handle.0.to_le_bytes());
+        }
+        let resp = self.call_for_session(session, OP_CREATE_BIND_GROUP, &payload)?;
+        let handle = decode_handle(&resp)?;
+        self.handles
+            .insert(handle.0, (session, HandleKind::BindGroup));
+        self.session_counts
+            .entry(session.0)
+            .or_default()
+            .bind_groups += 1;
+        Ok(handle)
+    }
+
+    fn create_bind_group_pipeline(
+        &mut self,
+        session: SessionId,
+        desc: GpuPipelineDesc,
+        bind_groups: &[GpuHandle],
+    ) -> Result<GpuHandle, GpuError> {
+        if bind_groups.len() > GPU_MAX_BIND_GROUPS_PER_PIPELINE {
+            return Err(GpuError::InvalidArgument);
+        }
+        let sess_limits = self.effective_session_limits(session);
+        let cur = self.session_counts.get(&session.0);
+        if cur.map_or(0, |c| c.pipelines) >= sess_limits.max_pipelines_per_session {
+            return Err(GpuError::QuotaExceeded);
+        }
+        let mut payload = Vec::with_capacity(24 + bind_groups.len() * 4);
+        payload.extend_from_slice(&session.0.to_le_bytes());
+        encode_pipeline_desc(&mut payload, desc);
+        payload.extend_from_slice(&(bind_groups.len() as u32).to_le_bytes());
+        for bg in bind_groups {
+            payload.extend_from_slice(&bg.0.to_le_bytes());
+        }
+        let resp = self.call_for_session(session, OP_CREATE_BIND_GROUP_PIPELINE, &payload)?;
+        let handle = decode_handle(&resp)?;
+        self.handles
+            .insert(handle.0, (session, HandleKind::Pipeline));
+        self.session_counts.entry(session.0).or_default().pipelines += 1;
+        self.active_pipelines += 1;
+        Ok(handle)
+    }
+
+    fn create_compute_pipeline(
+        &mut self,
+        session: SessionId,
+        shader: GpuHandle,
+        entry_point: &str,
+        bind_groups: &[GpuHandle],
+    ) -> Result<GpuHandle, GpuError> {
+        if bind_groups.len() > GPU_MAX_BIND_GROUPS_PER_PIPELINE
+            || entry_point.len() > GPU_MAX_COMPUTE_ENTRY_BYTES
+        {
+            return Err(GpuError::InvalidArgument);
+        }
+        let sess_limits = self.effective_session_limits(session);
+        let cur = self.session_counts.get(&session.0);
+        if cur.map_or(0, |c| c.pipelines) >= sess_limits.max_pipelines_per_session {
+            return Err(GpuError::QuotaExceeded);
+        }
+        let entry_bytes = entry_point.as_bytes();
+        let mut payload = Vec::with_capacity(20 + entry_bytes.len() + bind_groups.len() * 4);
+        payload.extend_from_slice(&session.0.to_le_bytes());
+        payload.extend_from_slice(&shader.0.to_le_bytes());
+        payload.extend_from_slice(&(entry_bytes.len() as u32).to_le_bytes());
+        payload.extend_from_slice(entry_bytes);
+        payload.extend_from_slice(&(bind_groups.len() as u32).to_le_bytes());
+        for bg in bind_groups {
+            payload.extend_from_slice(&bg.0.to_le_bytes());
+        }
+        let resp = self.call_for_session(session, OP_CREATE_COMPUTE_PIPELINE, &payload)?;
+        let handle = decode_handle(&resp)?;
+        self.handles
+            .insert(handle.0, (session, HandleKind::Pipeline));
+        self.session_counts.entry(session.0).or_default().pipelines += 1;
+        self.active_pipelines += 1;
+        Ok(handle)
+    }
+
     fn create_shader(&mut self, session: SessionId, wgsl: &str) -> Result<GpuHandle, GpuError> {
         if wgsl.is_empty() {
             return Err(GpuError::ShaderInvalid);
@@ -1161,6 +1282,9 @@ impl GpuBridge for ProcessGpuService {
                     c.pipelines = c.pipelines.saturating_sub(1);
                     self.active_pipelines = self.active_pipelines.saturating_sub(1);
                 }
+                HandleKind::BindGroup => {
+                    c.bind_groups = c.bind_groups.saturating_sub(1);
+                }
             }
         }
         Ok(())
@@ -1173,10 +1297,18 @@ pub fn run_gpu_child_stdio() -> ExitCode {
     let mut shm_child = shm::GpuShmChild::adopt_from_fd3();
     #[cfg(target_os = "linux")]
     let upload_shm_child = shm::GpuShmUploadChild::adopt_from_fd4();
-    #[cfg(target_os = "linux")]
-    harden_gpu_child(shm_child.is_some(), upload_shm_child.is_some());
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        let conf =
+            crate::sandbox::harden_gpu_child(shm_child.is_some(), upload_shm_child.is_some());
+        if !conf.is_strictly_confined() {
+            return ExitCode::FAILURE;
+        }
+    }
+    #[cfg(all(target_os = "linux", not(target_arch = "x86_64")))]
+    let _ = crate::sandbox::harden_gpu_child(shm_child.is_some(), upload_shm_child.is_some());
     #[cfg(not(target_os = "linux"))]
-    harden_gpu_child(false, false);
+    let _ = crate::sandbox::harden_gpu_child(false, false);
     let stdin_fd = libc::STDIN_FILENO;
     let stdout_fd = libc::STDOUT_FILENO;
     let mut service: Option<GpuService> = None;
@@ -1384,6 +1516,91 @@ fn handle_child_op(
             let h = svc.create_texture_pipeline(session, desc, &planes)?;
             Ok(h.0.to_le_bytes().to_vec())
         }
+        OP_CREATE_RENDER_TARGET => {
+            if p.len() != 20 {
+                return Err(GpuError::InvalidArgument);
+            }
+            let session = SessionId(read_u64(p, 0)?);
+            let width = read_u32(p, 8)?;
+            let height = read_u32(p, 12)?;
+            let format =
+                GpuTextureFormat::from_u32(read_u32(p, 16)?).ok_or(GpuError::InvalidArgument)?;
+            let h = svc.create_render_target(
+                session,
+                GpuTextureDesc {
+                    width,
+                    height,
+                    format,
+                },
+            )?;
+            Ok(h.0.to_le_bytes().to_vec())
+        }
+        OP_CREATE_BIND_GROUP => {
+            if p.len() < 12 {
+                return Err(GpuError::InvalidArgument);
+            }
+            let session = SessionId(read_u64(p, 0)?);
+            let count = read_u32(p, 8)? as usize;
+            if count == 0 || count > GPU_MAX_BIND_GROUP_ENTRIES || p.len() != 12 + count * 12 {
+                return Err(GpuError::InvalidArgument);
+            }
+            let mut entries = Vec::with_capacity(count);
+            for i in 0..count {
+                let base = 12 + i * 12;
+                let binding = read_u32(p, base)?;
+                let kind = GpuBindEntryKind::from_u32(read_u32(p, base + 4)?)
+                    .ok_or(GpuError::InvalidArgument)?;
+                let handle = GpuHandle(read_u32(p, base + 8)?);
+                entries.push(GpuBindGroupEntry {
+                    binding,
+                    kind,
+                    handle,
+                });
+            }
+            let h = svc.create_bind_group(session, &entries)?;
+            Ok(h.0.to_le_bytes().to_vec())
+        }
+        OP_CREATE_BIND_GROUP_PIPELINE => {
+            if p.len() < 24 {
+                return Err(GpuError::InvalidArgument);
+            }
+            let session = SessionId(read_u64(p, 0)?);
+            let desc = decode_pipeline_desc(&p[8..20])?;
+            let count = read_u32(p, 20)? as usize;
+            if count > GPU_MAX_BIND_GROUPS_PER_PIPELINE || p.len() != 24 + count * 4 {
+                return Err(GpuError::InvalidArgument);
+            }
+            let mut bgs = Vec::with_capacity(count);
+            for i in 0..count {
+                bgs.push(GpuHandle(read_u32(p, 24 + i * 4)?));
+            }
+            let h = svc.create_bind_group_pipeline(session, desc, &bgs)?;
+            Ok(h.0.to_le_bytes().to_vec())
+        }
+        OP_CREATE_COMPUTE_PIPELINE => {
+            if p.len() < 20 {
+                return Err(GpuError::InvalidArgument);
+            }
+            let session = SessionId(read_u64(p, 0)?);
+            let shader = GpuHandle(read_u32(p, 8)?);
+            let entry_len = read_u32(p, 12)? as usize;
+            if entry_len > GPU_MAX_COMPUTE_ENTRY_BYTES || p.len() < 16 + entry_len + 4 {
+                return Err(GpuError::InvalidArgument);
+            }
+            let entry = std::str::from_utf8(&p[16..16 + entry_len])
+                .map_err(|_| GpuError::InvalidArgument)?;
+            let bg_count_off = 16 + entry_len;
+            let count = read_u32(p, bg_count_off)? as usize;
+            if count > GPU_MAX_BIND_GROUPS_PER_PIPELINE || p.len() != bg_count_off + 4 + count * 4 {
+                return Err(GpuError::InvalidArgument);
+            }
+            let mut bgs = Vec::with_capacity(count);
+            for i in 0..count {
+                bgs.push(GpuHandle(read_u32(p, bg_count_off + 4 + i * 4)?));
+            }
+            let h = svc.create_compute_pipeline(session, shader, entry, &bgs)?;
+            Ok(h.0.to_le_bytes().to_vec())
+        }
         OP_CREATE_SHADER => {
             if p.len() < 8 {
                 return Err(GpuError::InvalidArgument);
@@ -1496,37 +1713,8 @@ fn handle_child_op(
     }
 }
 
-fn harden_gpu_child(keep_shm_fd: bool, keep_upload_fd: bool) {
-    #[cfg(target_os = "linux")]
-    unsafe {
-        let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
-        let _ = libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
-        let _ = libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-        let core_zero = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        let _ = libc::setrlimit(libc::RLIMIT_CORE, &core_zero);
-        let first_close = if keep_upload_fd {
-            (GPU_UPLOAD_SHM_FD + 1) as usize
-        } else if keep_shm_fd {
-            (GPU_SHM_FD + 1) as usize
-        } else {
-            3usize
-        };
-        let _ = libc::syscall(
-            libc::SYS_close_range,
-            first_close,
-            u32::MAX as usize,
-            0usize,
-        );
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = (keep_shm_fd, keep_upload_fd);
-}
-
 fn encode_session_limits_payload(session: SessionId, limits: &GpuLimits) -> Vec<u8> {
-    let mut out = Vec::with_capacity(11 * 8);
+    let mut out = Vec::with_capacity(14 * 8);
     out.extend_from_slice(&session.0.to_le_bytes());
     for val in [
         limits.max_buffer_bytes as u64,
@@ -1539,6 +1727,9 @@ fn encode_session_limits_payload(session: SessionId, limits: &GpuLimits) -> Vec<
         limits.max_cmd_bytes as u64,
         limits.max_draw_calls_per_frame as u64,
         limits.max_vertices_per_frame as u64,
+        limits.max_compute_dispatches_per_frame as u64,
+        limits.max_workgroups_per_dim as u64,
+        limits.max_total_workgroups_per_frame,
     ] {
         out.extend_from_slice(&val.to_le_bytes());
     }
@@ -1546,7 +1737,7 @@ fn encode_session_limits_payload(session: SessionId, limits: &GpuLimits) -> Vec<
 }
 
 fn decode_session_limits_payload(p: &[u8]) -> Result<(SessionId, GpuLimits), GpuError> {
-    if p.len() != 11 * 8 {
+    if p.len() != 14 * 8 {
         return Err(GpuError::InvalidLimits);
     }
     let session = SessionId(read_u64(p, 0)?);
@@ -1562,12 +1753,13 @@ fn decode_session_limits_payload(p: &[u8]) -> Result<(SessionId, GpuLimits), Gpu
         u(7)? as usize,
         u(8)? as usize,
         u(9)? as u32,
-    )?;
+    )?
+    .with_compute_limits(u(10)? as usize, u(11)? as u32, u(12)?)?;
     Ok((session, limits))
 }
 
 fn encode_init_payload(limits: &GpuLimits, budget: &GpuExecutionBudget) -> Vec<u8> {
-    let mut out = Vec::with_capacity(16 * 8);
+    let mut out = Vec::with_capacity(19 * 8);
     for val in [
         limits.max_buffer_bytes as u64,
         limits.max_session_vram_bytes as u64,
@@ -1579,6 +1771,9 @@ fn encode_init_payload(limits: &GpuLimits, budget: &GpuExecutionBudget) -> Vec<u
         limits.max_cmd_bytes as u64,
         limits.max_draw_calls_per_frame as u64,
         limits.max_vertices_per_frame as u64,
+        limits.max_compute_dispatches_per_frame as u64,
+        limits.max_workgroups_per_dim as u64,
+        limits.max_total_workgroups_per_frame,
         budget.max_shader_compiles_per_session as u64,
         budget.max_shader_compiles_global as u64,
         budget.max_command_submissions_per_session as u64,
@@ -1592,7 +1787,7 @@ fn encode_init_payload(limits: &GpuLimits, budget: &GpuExecutionBudget) -> Vec<u
 }
 
 fn decode_init_payload(p: &[u8]) -> Result<(GpuLimits, GpuExecutionBudget), GpuError> {
-    if p.len() != 16 * 8 {
+    if p.len() != 19 * 8 {
         return Err(GpuError::InvalidLimits);
     }
     let u = |idx: usize| read_u64(p, idx * 8);
@@ -1607,14 +1802,15 @@ fn decode_init_payload(p: &[u8]) -> Result<(GpuLimits, GpuExecutionBudget), GpuE
         u(7)? as usize,
         u(8)? as usize,
         u(9)? as u32,
-    )?;
+    )?
+    .with_compute_limits(u(10)? as usize, u(11)? as u32, u(12)?)?;
     let budget = GpuExecutionBudget::new(
-        u(10)? as usize,
-        u(11)? as usize,
-        u(12)? as usize,
         u(13)? as usize,
         u(14)? as usize,
-        u(15)?,
+        u(15)? as usize,
+        u(16)? as usize,
+        u(17)? as usize,
+        u(18)?,
     )?;
     Ok((limits, budget))
 }

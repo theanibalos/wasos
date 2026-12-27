@@ -8,7 +8,10 @@ use wasmtime::{
     Engine, Extern, Linker, Module, SharedMemory, Store, StoreLimits, StoreLimitsBuilder, Trap,
     Val, ValType,
 };
-use wasos_protocol::{ABI_MAX_GUEST_THREADS, ABI_MODULE, ABI_THREAD_ENTRY_EXPORT, AbiLimits};
+use wasos_protocol::{
+    ABI_MAX_GUEST_THREADS, ABI_MODULE, ABI_THREAD_ENTRY_EXPORT, AbiLimits, WASI_ERRNO_NOSYS,
+    WASI_LITE_MODULE,
+};
 
 const STUCK_WAIT_GRACE: Duration = Duration::from_millis(50);
 
@@ -382,7 +385,7 @@ impl GuestThreadPool {
             .memories(1)
             .memory_size(task.limits.max_memory_bytes)
             .tables(1)
-            .table_elements(256)
+            .table_elements(super::max_table_elements(&task.limits))
             .trap_on_grow_failure(true)
             .build();
         let state = WorkerState {
@@ -448,32 +451,41 @@ impl GuestThreadPool {
 
         // Los hilos trabajadores nunca tocan puentes del host ni IPC: cualquier otro import
         // declarado por el módulo se enlaza a un stub que devuelve `-1`.
+        let st_wasi_lite = task.limits.wasi_lite_enabled();
         for import in task.module.imports() {
-            if import.module() != ABI_MODULE {
+            let import_mod = import.module();
+            if import_mod != ABI_MODULE && !(import_mod == WASI_LITE_MODULE && st_wasi_lite) {
                 return Err(());
             }
             let name = import.name();
-            if matches!(
-                name,
-                "memory" | "time_now_ms" | "thread_spawn" | "thread_join"
-            ) {
+            if import_mod == ABI_MODULE
+                && matches!(
+                    name,
+                    "memory" | "time_now_ms" | "thread_spawn" | "thread_join"
+                )
+            {
                 continue;
             }
             if let wasmtime::ExternType::Func(func_ty) = import.ty() {
                 let results_ty: Vec<ValType> = func_ty.results().collect();
+                let stub_i32 = if import_mod == WASI_LITE_MODULE {
+                    i32::from(WASI_ERRNO_NOSYS)
+                } else {
+                    -1
+                };
                 linker
                     .func_new(
-                        ABI_MODULE,
+                        import_mod,
                         name,
                         func_ty,
                         move |_caller, _params, results| {
                             for (slot, ty) in results.iter_mut().zip(results_ty.iter()) {
                                 *slot = match ty {
-                                    ValType::I32 => Val::I32(-1),
+                                    ValType::I32 => Val::I32(stub_i32),
                                     ValType::I64 => Val::I64(-1),
                                     ValType::F32 => Val::F32(0),
                                     ValType::F64 => Val::F64(0),
-                                    _ => Val::I32(-1),
+                                    _ => Val::I32(stub_i32),
                                 };
                             }
                             Ok(())

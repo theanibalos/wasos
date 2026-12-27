@@ -243,6 +243,28 @@ impl Host {
         Ok(limits)
     }
 
+    /// Activa o desactiva explícitamente `wasi-lite` (8 funciones sin autoridad ambiental)
+    /// únicamente para la sesión indicada. Por defecto permanece en `false` y se revoca
+    /// al cambiar de origen (`revoke_session_abi_profile`).
+    pub fn set_session_wasi_lite(
+        &self,
+        session: SessionId,
+        enabled: bool,
+    ) -> Result<wasos_protocol::AbiLimits, AbiError> {
+        if self.abi.borrow().is_none() {
+            return Err(AbiError::Unavailable);
+        }
+        if !self.sessions.borrow().contains_key(&session.0) {
+            return Err(AbiError::WrongOwner);
+        }
+        let current = self.session_abi_limits(session)?;
+        let updated = current.with_wasi_lite(enabled).validate()?;
+        self.session_abi_limits
+            .borrow_mut()
+            .insert(session.0, updated);
+        Ok(updated)
+    }
+
     pub fn revoke_session_abi_profile(&self, session: SessionId) {
         self.session_abi_limits.borrow_mut().remove(&session.0);
         self.revoke_session_gpu_limits(session);
@@ -387,6 +409,36 @@ impl Host {
             .as_mut()
             .and_then(|(_, c)| c.aot_get(bytes, fp));
         Some((fp, pre))
+    }
+
+    pub fn has_aot_artifact(
+        &self,
+        bytes: &[u8],
+        limits_override: Option<wasos_protocol::AbiLimits>,
+    ) -> bool {
+        self.lookup_aot_artifact(bytes, limits_override)
+            .is_some_and(|(_, pre)| pre.is_some())
+    }
+
+    pub fn store_aot_artifact(
+        &self,
+        bytes: &[u8],
+        limits_override: Option<wasos_protocol::AbiLimits>,
+        artifact: &[u8],
+    ) -> Result<(), wasos_protocol::CacheError> {
+        let fp = self
+            .abi
+            .borrow()
+            .as_ref()
+            .ok_or(wasos_protocol::CacheError::Unavailable)?
+            .1
+            .aot_engine_fingerprint(limits_override)
+            .map_err(|_| wasos_protocol::CacheError::Unavailable)?;
+        let mut cache = self.cache.borrow_mut();
+        let (_, backend) = cache
+            .as_mut()
+            .ok_or(wasos_protocol::CacheError::Unavailable)?;
+        backend.aot_put(bytes, fp, artifact).map(|_| ())
     }
 
     fn finish_aot_spawn(

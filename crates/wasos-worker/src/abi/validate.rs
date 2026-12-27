@@ -1,7 +1,7 @@
 //! Validación estructural y de firmas de módulos Wasm `wasos_v0`.
 
 use wasmparser::{Parser, ValType, Validator, types::EntityType};
-use wasos_protocol::{ABI_MODULE, AbiError, AbiLimits};
+use wasos_protocol::{ABI_MODULE, AbiError, AbiLimits, WASI_LITE_MODULE};
 
 /// Módulo Wasm core validado conforme al contrato `wasos_v0`.
 #[derive(Debug, Clone)]
@@ -33,6 +33,7 @@ impl ValidatedAbiModule {
             return Err(AbiError::InvalidModule);
         }
         let threads_enabled = limits.wasm_threads_enabled();
+        let wasi_lite_enabled = limits.wasi_lite_enabled();
         let types = Validator::new()
             .validate_all(bytes)
             .map_err(|_| AbiError::InvalidModule)?;
@@ -41,6 +42,21 @@ impl ValidatedAbiModule {
         let mut event_only = true;
         let mut has_memory = false;
         for (module, name, entity) in types.core_imports().ok_or(AbiError::InvalidModule)? {
+            if module == WASI_LITE_MODULE {
+                if !wasi_lite_enabled {
+                    return Err(AbiError::ForbiddenImport);
+                }
+                let EntityType::Func(func_id) = entity else {
+                    return Err(AbiError::ForbiddenImport);
+                };
+                let sig = types[func_id].unwrap_func();
+                if !super::wasi_lite::is_allowed_wasi_lite_import(name, sig.params(), sig.results())
+                {
+                    return Err(AbiError::ForbiddenImport);
+                }
+                event_only = false;
+                continue;
+            }
             if module != ABI_MODULE {
                 return Err(AbiError::ForbiddenImport);
             }
@@ -127,6 +143,35 @@ impl ValidatedAbiModule {
                         && sig.results() == [ValType::I32]
                 }
                 "gpu_create_texture_pipeline" => {
+                    sig.params()
+                        == [
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                        ]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_create_render_target" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_create_bind_group" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "gpu_create_bind_group_pipeline" => {
+                    sig.params()
+                        == [
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                        ]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_create_compute_pipeline" => {
                     sig.params()
                         == [
                             ValType::I32,

@@ -18,6 +18,19 @@ pub const GPU_DEFAULT_MAX_INFLIGHT_PER_SESSION: usize = 64;
 pub const GPU_DEFAULT_MAX_INFLIGHT_GLOBAL: usize = 256;
 pub const GPU_DEFAULT_WATCHDOG_TIMEOUT_MS: u64 = 2_000;
 
+/// Límites del subconjunto universal WebGPU (GP07).
+pub const GPU_MAX_BIND_GROUP_ENTRIES: usize = 8;
+pub const GPU_MAX_BIND_GROUPS_PER_PIPELINE: usize = 2;
+pub const GPU_MAX_BINDING_SLOT: u32 = 15;
+pub const GPU_MAX_COMPUTE_ENTRY_BYTES: usize = 64;
+pub const GPU_DEFAULT_MAX_BIND_GROUPS_PER_SESSION: usize = 64;
+pub const GPU_DEFAULT_MAX_COMPUTE_DISPATCHES_PER_FRAME: usize = 8;
+pub const GPU_DEFAULT_MAX_WORKGROUPS_PER_DIM: u32 = 256;
+pub const GPU_DEFAULT_MAX_TOTAL_WORKGROUPS_PER_FRAME: u64 = 4_096;
+pub const GPU_HEAVY_MAX_COMPUTE_DISPATCHES_PER_FRAME: usize = 64;
+pub const GPU_HEAVY_MAX_WORKGROUPS_PER_DIM: u32 = 1024;
+pub const GPU_HEAVY_MAX_TOTAL_WORKGROUPS_PER_FRAME: u64 = 65_536;
+
 /// Flags de pipeline compatibles con `wasos_v0::gpu_create_pipeline`.
 pub const GPU_PIPELINE_FLAG_DEPTH_TEST: u32 = 1 << 0;
 pub const GPU_PIPELINE_FLAG_CULL_BACK: u32 = 1 << 1;
@@ -54,6 +67,7 @@ pub struct GpuHandle(pub u32);
 pub enum GpuTextureFormat {
     Rgba8Unorm = 1,
     R8Unorm = 2,
+    Depth32Float = 3,
 }
 
 impl GpuTextureFormat {
@@ -61,6 +75,7 @@ impl GpuTextureFormat {
         match raw {
             1 => Some(Self::Rgba8Unorm),
             2 => Some(Self::R8Unorm),
+            3 => Some(Self::Depth32Float),
             _ => None,
         }
     }
@@ -69,7 +84,16 @@ impl GpuTextureFormat {
         match self {
             Self::Rgba8Unorm => 4,
             Self::R8Unorm => 1,
+            Self::Depth32Float => 4,
         }
+    }
+
+    pub const fn is_color(self) -> bool {
+        matches!(self, Self::Rgba8Unorm | Self::R8Unorm)
+    }
+
+    pub const fn is_depth(self) -> bool {
+        matches!(self, Self::Depth32Float)
     }
 }
 
@@ -152,6 +176,7 @@ impl GpuTextureCommand {
                     width: read_u32_le(bytes, &mut pos)?,
                     height: read_u32_le(bytes, &mut pos)?,
                     format: GpuTextureFormat::from_u32(read_u32_le(bytes, &mut pos)?)
+                        .filter(|f| f.is_color())
                         .ok_or(GpuError::MalformedCommandStream)?,
                 };
                 desc.vram_bytes(limits, 0, 0)?;
@@ -190,6 +215,7 @@ pub enum GpuBufferUsage {
     Vertex = 1,
     Uniform = 2,
     Index = 3,
+    Storage = 4,
 }
 
 impl GpuBufferUsage {
@@ -198,9 +224,40 @@ impl GpuBufferUsage {
             1 => Some(Self::Vertex),
             2 => Some(Self::Uniform),
             3 => Some(Self::Index),
+            4 => Some(Self::Storage),
             _ => None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GpuBindEntryKind {
+    UniformBuffer = 1,
+    StorageBufferReadOnly = 2,
+    StorageBufferReadWrite = 3,
+    Texture2D = 4,
+    SamplerLinear = 5,
+}
+
+impl GpuBindEntryKind {
+    pub const fn from_u32(raw: u32) -> Option<Self> {
+        match raw {
+            1 => Some(Self::UniformBuffer),
+            2 => Some(Self::StorageBufferReadOnly),
+            3 => Some(Self::StorageBufferReadWrite),
+            4 => Some(Self::Texture2D),
+            5 => Some(Self::SamplerLinear),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuBindGroupEntry {
+    pub binding: u32,
+    pub kind: GpuBindEntryKind,
+    /// Handle del buffer o textura; debe ser `GpuHandle(0)` para `SamplerLinear`.
+    pub handle: GpuHandle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,6 +315,9 @@ pub struct GpuLimits {
     pub max_cmd_bytes: usize,
     pub max_draw_calls_per_frame: usize,
     pub max_vertices_per_frame: u32,
+    pub max_compute_dispatches_per_frame: usize,
+    pub max_workgroups_per_dim: u32,
+    pub max_total_workgroups_per_frame: u64,
 }
 
 impl GpuLimits {
@@ -300,7 +360,30 @@ impl GpuLimits {
             max_cmd_bytes,
             max_draw_calls_per_frame,
             max_vertices_per_frame,
+            max_compute_dispatches_per_frame: GPU_DEFAULT_MAX_COMPUTE_DISPATCHES_PER_FRAME,
+            max_workgroups_per_dim: GPU_DEFAULT_MAX_WORKGROUPS_PER_DIM,
+            max_total_workgroups_per_frame: GPU_DEFAULT_MAX_TOTAL_WORKGROUPS_PER_FRAME,
         })
+    }
+    pub fn with_compute_limits(
+        mut self,
+        max_compute_dispatches_per_frame: usize,
+        max_workgroups_per_dim: u32,
+        max_total_workgroups_per_frame: u64,
+    ) -> Result<Self, GpuError> {
+        if max_compute_dispatches_per_frame == 0
+            || max_workgroups_per_dim == 0
+            || max_total_workgroups_per_frame == 0
+            || max_workgroups_per_dim > GPU_HEAVY_MAX_WORKGROUPS_PER_DIM
+            || max_total_workgroups_per_frame > GPU_HEAVY_MAX_TOTAL_WORKGROUPS_PER_FRAME
+            || max_compute_dispatches_per_frame > GPU_HEAVY_MAX_COMPUTE_DISPATCHES_PER_FRAME
+        {
+            return Err(GpuError::InvalidLimits);
+        }
+        self.max_compute_dispatches_per_frame = max_compute_dispatches_per_frame;
+        self.max_workgroups_per_dim = max_workgroups_per_dim;
+        self.max_total_workgroups_per_frame = max_total_workgroups_per_frame;
+        Ok(self)
     }
     pub fn validate(self) -> Result<Self, GpuError> {
         Self::new(
@@ -314,6 +397,11 @@ impl GpuLimits {
             self.max_cmd_bytes,
             self.max_draw_calls_per_frame,
             self.max_vertices_per_frame,
+        )?
+        .with_compute_limits(
+            self.max_compute_dispatches_per_frame,
+            self.max_workgroups_per_dim,
+            self.max_total_workgroups_per_frame,
         )
     }
 
@@ -330,6 +418,9 @@ impl GpuLimits {
             max_cmd_bytes: GPU_MAX_CMD_BYTES,
             max_draw_calls_per_frame: 4096,
             max_vertices_per_frame: 8_000_000,
+            max_compute_dispatches_per_frame: GPU_HEAVY_MAX_COMPUTE_DISPATCHES_PER_FRAME,
+            max_workgroups_per_dim: GPU_HEAVY_MAX_WORKGROUPS_PER_DIM,
+            max_total_workgroups_per_frame: GPU_HEAVY_MAX_TOTAL_WORKGROUPS_PER_FRAME,
         }
     }
 }
@@ -347,6 +438,9 @@ impl Default for GpuLimits {
             max_cmd_bytes: GPU_MAX_CMD_BYTES,
             max_draw_calls_per_frame: GPU_DEFAULT_MAX_DRAW_CALLS_PER_FRAME,
             max_vertices_per_frame: GPU_DEFAULT_MAX_VERTICES_PER_FRAME,
+            max_compute_dispatches_per_frame: GPU_DEFAULT_MAX_COMPUTE_DISPATCHES_PER_FRAME,
+            max_workgroups_per_dim: GPU_DEFAULT_MAX_WORKGROUPS_PER_DIM,
+            max_total_workgroups_per_frame: GPU_DEFAULT_MAX_TOTAL_WORKGROUPS_PER_FRAME,
         }
     }
 }
@@ -455,6 +549,36 @@ pub enum GpuCommand {
         width: u32,
         height: u32,
     },
+    BeginRenderPassOffscreen {
+        color: GpuHandle,
+        /// `GpuHandle(0)` omite depth attachment; en otro caso debe ser `Depth32Float`.
+        depth: GpuHandle,
+        clear_r: f32,
+        clear_g: f32,
+        clear_b: f32,
+        clear_a: f32,
+    },
+    EndRenderPass,
+    SetViewport {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        min_depth: f32,
+        max_depth: f32,
+    },
+    SetBindGroup {
+        group: u32,
+        bind_group: GpuHandle,
+    },
+    BeginComputePass,
+    SetComputePipeline(GpuHandle),
+    DispatchWorkgroups {
+        x: u32,
+        y: u32,
+        z: u32,
+    },
+    EndComputePass,
 }
 
 pub fn encode_gpu_commands(cmds: &[GpuCommand]) -> Vec<u8> {
@@ -514,6 +638,62 @@ pub fn encode_gpu_commands(cmds: &[GpuCommand]) -> Vec<u8> {
                 out.extend_from_slice(&width.to_le_bytes());
                 out.extend_from_slice(&height.to_le_bytes());
             }
+            GpuCommand::BeginRenderPassOffscreen {
+                color,
+                depth,
+                clear_r,
+                clear_g,
+                clear_b,
+                clear_a,
+            } => {
+                out.push(9);
+                out.extend_from_slice(&color.0.to_le_bytes());
+                out.extend_from_slice(&depth.0.to_le_bytes());
+                out.extend_from_slice(&clear_r.to_le_bytes());
+                out.extend_from_slice(&clear_g.to_le_bytes());
+                out.extend_from_slice(&clear_b.to_le_bytes());
+                out.extend_from_slice(&clear_a.to_le_bytes());
+            }
+            GpuCommand::EndRenderPass => {
+                out.push(10);
+            }
+            GpuCommand::SetViewport {
+                x,
+                y,
+                width,
+                height,
+                min_depth,
+                max_depth,
+            } => {
+                out.push(11);
+                out.extend_from_slice(&x.to_le_bytes());
+                out.extend_from_slice(&y.to_le_bytes());
+                out.extend_from_slice(&width.to_le_bytes());
+                out.extend_from_slice(&height.to_le_bytes());
+                out.extend_from_slice(&min_depth.to_le_bytes());
+                out.extend_from_slice(&max_depth.to_le_bytes());
+            }
+            GpuCommand::SetBindGroup { group, bind_group } => {
+                out.push(12);
+                out.extend_from_slice(&group.to_le_bytes());
+                out.extend_from_slice(&bind_group.0.to_le_bytes());
+            }
+            GpuCommand::BeginComputePass => {
+                out.push(13);
+            }
+            GpuCommand::SetComputePipeline(h) => {
+                out.push(14);
+                out.extend_from_slice(&h.0.to_le_bytes());
+            }
+            GpuCommand::DispatchWorkgroups { x, y, z } => {
+                out.push(15);
+                out.extend_from_slice(&x.to_le_bytes());
+                out.extend_from_slice(&y.to_le_bytes());
+                out.extend_from_slice(&z.to_le_bytes());
+            }
+            GpuCommand::EndComputePass => {
+                out.push(16);
+            }
         }
     }
     out
@@ -536,6 +716,14 @@ fn read_unit_f32_le(bytes: &[u8], pos: &mut usize) -> Result<f32, GpuError> {
     Ok(val)
 }
 
+fn read_finite_f32_le(bytes: &[u8], pos: &mut usize) -> Result<f32, GpuError> {
+    let val = f32::from_bits(read_u32_le(bytes, pos)?);
+    if !val.is_finite() {
+        return Err(GpuError::MalformedCommandStream);
+    }
+    Ok(val)
+}
+
 pub fn decode_gpu_commands(bytes: &[u8], limits: &GpuLimits) -> Result<Vec<GpuCommand>, GpuError> {
     if bytes.len() > limits.max_cmd_bytes {
         return Err(GpuError::QuotaExceeded);
@@ -544,6 +732,8 @@ pub fn decode_gpu_commands(bytes: &[u8], limits: &GpuLimits) -> Result<Vec<GpuCo
     let mut pos = 0usize;
     let mut draw_calls = 0usize;
     let mut total_vertices = 0u32;
+    let mut compute_dispatches = 0usize;
+    let mut total_workgroups = 0u64;
 
     while pos < bytes.len() {
         let tag = bytes[pos];
@@ -664,6 +854,106 @@ pub fn decode_gpu_commands(bytes: &[u8], limits: &GpuLimits) -> Result<Vec<GpuCo
                     height,
                 }
             }
+            9 => {
+                let color = read_u32_le(bytes, &mut pos)?;
+                if color == 0 {
+                    return Err(GpuError::InvalidHandle);
+                }
+                let depth = read_u32_le(bytes, &mut pos)?;
+                let clear_r = read_unit_f32_le(bytes, &mut pos)?;
+                let clear_g = read_unit_f32_le(bytes, &mut pos)?;
+                let clear_b = read_unit_f32_le(bytes, &mut pos)?;
+                let clear_a = read_unit_f32_le(bytes, &mut pos)?;
+                GpuCommand::BeginRenderPassOffscreen {
+                    color: GpuHandle(color),
+                    depth: GpuHandle(depth),
+                    clear_r,
+                    clear_g,
+                    clear_b,
+                    clear_a,
+                }
+            }
+            10 => GpuCommand::EndRenderPass,
+            11 => {
+                let x = read_finite_f32_le(bytes, &mut pos)?;
+                let y = read_finite_f32_le(bytes, &mut pos)?;
+                let width = read_finite_f32_le(bytes, &mut pos)?;
+                let height = read_finite_f32_le(bytes, &mut pos)?;
+                let min_depth = read_unit_f32_le(bytes, &mut pos)?;
+                let max_depth = read_unit_f32_le(bytes, &mut pos)?;
+                let max_dim = GPU_MAX_TEXTURE_DIMENSION as f32;
+                if x < 0.0
+                    || y < 0.0
+                    || width <= 0.0
+                    || height <= 0.0
+                    || min_depth > max_depth
+                    || x + width > max_dim
+                    || y + height > max_dim
+                {
+                    return Err(GpuError::MalformedCommandStream);
+                }
+                GpuCommand::SetViewport {
+                    x,
+                    y,
+                    width,
+                    height,
+                    min_depth,
+                    max_depth,
+                }
+            }
+            12 => {
+                let group = read_u32_le(bytes, &mut pos)?;
+                let raw = read_u32_le(bytes, &mut pos)?;
+                if group as usize >= GPU_MAX_BIND_GROUPS_PER_PIPELINE {
+                    return Err(GpuError::MalformedCommandStream);
+                }
+                if raw == 0 {
+                    return Err(GpuError::InvalidHandle);
+                }
+                GpuCommand::SetBindGroup {
+                    group,
+                    bind_group: GpuHandle(raw),
+                }
+            }
+            13 => GpuCommand::BeginComputePass,
+            14 => {
+                let raw = read_u32_le(bytes, &mut pos)?;
+                if raw == 0 {
+                    return Err(GpuError::InvalidHandle);
+                }
+                GpuCommand::SetComputePipeline(GpuHandle(raw))
+            }
+            15 => {
+                let x = read_u32_le(bytes, &mut pos)?;
+                let y = read_u32_le(bytes, &mut pos)?;
+                let z = read_u32_le(bytes, &mut pos)?;
+                if x == 0 || y == 0 || z == 0 {
+                    return Err(GpuError::MalformedCommandStream);
+                }
+                if x > limits.max_workgroups_per_dim
+                    || y > limits.max_workgroups_per_dim
+                    || z > limits.max_workgroups_per_dim
+                {
+                    return Err(GpuError::QuotaExceeded);
+                }
+                let groups = (x as u64)
+                    .checked_mul(y as u64)
+                    .and_then(|v| v.checked_mul(z as u64))
+                    .ok_or(GpuError::QuotaExceeded)?;
+                compute_dispatches = compute_dispatches
+                    .checked_add(1)
+                    .ok_or(GpuError::QuotaExceeded)?;
+                total_workgroups = total_workgroups
+                    .checked_add(groups)
+                    .ok_or(GpuError::QuotaExceeded)?;
+                if compute_dispatches > limits.max_compute_dispatches_per_frame
+                    || total_workgroups > limits.max_total_workgroups_per_frame
+                {
+                    return Err(GpuError::QuotaExceeded);
+                }
+                GpuCommand::DispatchWorkgroups { x, y, z }
+            }
+            16 => GpuCommand::EndComputePass,
             _ => return Err(GpuError::MalformedCommandStream),
         };
         cmds.push(cmd);
@@ -711,6 +1001,33 @@ pub trait GpuBridge {
         session: SessionId,
         desc: GpuPipelineDesc,
         planes: &[GpuHandle],
+    ) -> Result<GpuHandle, GpuError>;
+    /// Crea un render target offscreen (`RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_DST`).
+    fn create_render_target(
+        &mut self,
+        session: SessionId,
+        desc: GpuTextureDesc,
+    ) -> Result<GpuHandle, GpuError>;
+    /// Crea un bind group flexible con buffers uniform/storage, texturas y sampler lineal.
+    fn create_bind_group(
+        &mut self,
+        session: SessionId,
+        entries: &[GpuBindGroupEntry],
+    ) -> Result<GpuHandle, GpuError>;
+    /// Crea una pipeline gráfica con 0..=2 layouts derivados de bind groups de la misma sesión.
+    fn create_bind_group_pipeline(
+        &mut self,
+        session: SessionId,
+        desc: GpuPipelineDesc,
+        bind_groups: &[GpuHandle],
+    ) -> Result<GpuHandle, GpuError>;
+    /// Crea una pipeline de cómputo validada por Naga con 0..=2 layouts derivados de bind groups.
+    fn create_compute_pipeline(
+        &mut self,
+        session: SessionId,
+        shader: GpuHandle,
+        entry_point: &str,
+        bind_groups: &[GpuHandle],
     ) -> Result<GpuHandle, GpuError>;
     fn create_shader(&mut self, session: SessionId, wgsl: &str) -> Result<GpuHandle, GpuError>;
     fn create_pipeline(

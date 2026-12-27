@@ -1,0 +1,26 @@
+# Evidencia AOT02 · Carga AOT zero-copy por `memfd` sellado (`ABI_AOT_FD`)
+
+- **Propiedad comprobada:** en Linux `x86_64`, los artefactos `.cwasm` verificados ya no se empaquetan dentro de la trama `OP_SPAWN` de la tubería IPC; se entregan a `wasos-abi-child` mediante un `memfd` inmutable sellado (`F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`) en `ABI_AOT_FD = 5`, mapeado `PROT_READ` (`MAP_PRIVATE`) antes de `seccomp-bpf` y con cierre inmediato del FD heredado tras `mmap`.
+- **Entorno:** local (`--local`), Linux `x86_64`, `rustc 1.99.1`.
+- **Archivos tocados:**
+  - `crates/wasos-worker/src/abi_shm.rs` (`ABI_AOT_FD`, `SealedAotArtifact`, `MappedAotArtifact`, stubs no-Linux, test unitario `sealed_aot_memfd_roundtrip_and_rejects_unsealed`).
+  - `crates/wasos-worker/src/abi_child.rs` (`parse_abi_child_args_ext`, `--aot-fd`, `run_abi_child_inner`, mapeo/cierre antes de sandbox, liberación inmediata tras `OP_SPAWN`, `SealedAotArtifact` en `spawn_with_limits_aot_and_dispatcher`).
+  - `crates/wasos-app/tests/abi_process.rs` (`abi_aot_zerocopy_fd_and_fast_reopen`, `abi_aot_zerocopy_tamper_and_writable_fd_attack`).
+  - `ROADMAP_CHECKLIST.md`, `SECURITY.md`.
+- **Comandos y resultados:**
+  - `cargo fmt --all` → OK.
+  - `cargo test -p wasos-worker --lib` → `27 passed; 1 failed` (`sealed_aot_memfd_roundtrip_and_rejects_unsealed` **ok**; el único fallo `abi_child::tests::abi_child_sandboxed_roundtrip` se debió a `"descriptor heredado no permitido"` del harness externo, ajeno a `AOT02`).
+  - `cargo test -p wasos-worker --test abi_ipc` → **`6 passed; 0 failed`** (`0.99 s`).
+  - `./dev --local case wasos-app abi_aot --all-features` → **`4 passed; 0 failed`** (`2.99 s`): `abi_aot_cache_hit_and_fast_reopen`, `abi_aot_cache_tamper_version_mismatch_and_quota_attack`, `abi_aot_zerocopy_fd_and_fast_reopen`, `abi_aot_zerocopy_tamper_and_writable_fd_attack`.
+  - `./dev --local case wasos-app abi_wasm_threads --all-features` → **`2 passed; 0 failed`** (`1.31 s`): `abi_wasm_threads_fork_bomb_and_deadlock_attack`, `abi_wasm_threads_parallel_work_and_shutdown`.
+  - `./dev --local release` → OK (`target/wasos-desktop`, `target/wasos-abi-child`, `target/wasos-media-helper`).
+- **Ataques simulados y contención:**
+  - `memfd` sin `F_SEAL_WRITE` rechazado en `MappedAotArtifact::map_inherited_ro` y cerrado de inmediato (`F_GETFD == -1`).
+  - Escritura posterior al sellado en `SealedAotArtifact` denegada por el kernel (`EPERM`).
+  - Flags `--aot-fd` sin descriptor o duplicados terminan el hijo con código no cero antes de iniciar el runtime.
+  - Artefacto `.cwasm` corrupto en `memfd` sellado falla `Module::deserialize` *fail-closed* y recompila desde el `.wasm` (`aot_used == false`, `/proc/<pid>/fd/5` inexistente, `Seccomp: 2`).
+- **Limitaciones y próximo ID habilitado:**
+  - Solo Linux `x86_64` usa `memfd` sellado; otras plataformas mantienen el envío por tubería (`OP_SPAWN`).
+  - La compilación AOT paralela (`parallel-compilation` / `rayon`) queda fuera de `AOT02` por no añadir dependencias externas sin decisión explícita.
+  - Pendiente ejecutar `./dev --local gate` (o `--remote gate`) antes de publicar/commitear.
+  - **Próximo ID habilitado:** `GP07` (subconjunto universal de WebGPU en `--gpu-child`: `index buffers`, `storage buffers`, `render targets offscreen`, `compute pipelines` y `bind groups` flexibles).

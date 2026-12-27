@@ -4,8 +4,9 @@ use wasos_protocol::{GpuTextureDesc, GpuTextureFormat};
 pub(super) struct Texture {
     pub owner: SessionId,
     pub size: usize,
-    desc: GpuTextureDesc,
-    image: wgpu::Texture,
+    pub desc: GpuTextureDesc,
+    pub render_attachment: bool,
+    pub image: wgpu::Texture,
 }
 
 pub(super) struct TextureBindings {
@@ -43,7 +44,7 @@ impl GpuDeviceState {
         let mut entries = Vec::new();
         for (binding, &handle) in planes.iter().enumerate() {
             let tex = self.owned_texture(session, handle)?;
-            if tex.desc.format != format {
+            if !tex.desc.format.is_color() || tex.desc.format != format {
                 return Err(GpuError::InvalidArgument);
             }
             views.push(tex.image.create_view(&Default::default()));
@@ -126,6 +127,26 @@ impl GpuService {
         session: SessionId,
         desc: GpuTextureDesc,
     ) -> Result<GpuHandle, GpuError> {
+        self.create_texture_inner(session, desc, false)
+    }
+
+    pub fn create_render_target(
+        &mut self,
+        session: SessionId,
+        desc: GpuTextureDesc,
+    ) -> Result<GpuHandle, GpuError> {
+        self.create_texture_inner(session, desc, true)
+    }
+
+    fn create_texture_inner(
+        &mut self,
+        session: SessionId,
+        desc: GpuTextureDesc,
+        render_attachment: bool,
+    ) -> Result<GpuHandle, GpuError> {
+        if !render_attachment && !desc.format.is_color() {
+            return Err(GpuError::InvalidArgument);
+        }
         let mut effective = self.effective_session_limits(session);
         effective.max_total_vram_bytes = self.effective_total_vram_limit();
         let size = desc.vram_bytes(
@@ -147,11 +168,44 @@ impl GpuService {
         if desc.width.max(desc.height) > state.device.limits().max_texture_dimension_2d {
             return Err(GpuError::QuotaExceeded);
         }
+        let (wgpu_format, usage) = match (desc.format, render_attachment) {
+            (GpuTextureFormat::Rgba8Unorm, false) => (
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            ),
+            (GpuTextureFormat::R8Unorm, false) => (
+                wgpu::TextureFormat::R8Unorm,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            ),
+            (GpuTextureFormat::Rgba8Unorm, true) => (
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::COPY_SRC,
+            ),
+            (GpuTextureFormat::R8Unorm, true) => (
+                wgpu::TextureFormat::R8Unorm,
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::COPY_SRC,
+            ),
+            (GpuTextureFormat::Depth32Float, true) => (
+                wgpu::TextureFormat::Depth32Float,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            ),
+            (GpuTextureFormat::Depth32Float, false) => return Err(GpuError::InvalidArgument),
+        };
         let scope = state
             .device
             .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let image = state.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("video-plane"),
+            label: Some(if render_attachment {
+                "wasos-render-target"
+            } else {
+                "video-plane"
+            }),
             size: wgpu::Extent3d {
                 width: desc.width,
                 height: desc.height,
@@ -160,11 +214,8 @@ impl GpuService {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: match desc.format {
-                GpuTextureFormat::Rgba8Unorm => wgpu::TextureFormat::Rgba8Unorm,
-                GpuTextureFormat::R8Unorm => wgpu::TextureFormat::R8Unorm,
-            },
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            format: wgpu_format,
+            usage,
             texture_binding_view_dimension: None,
             view_formats: &[],
         });
@@ -177,6 +228,7 @@ impl GpuService {
                 owner: session,
                 desc,
                 size,
+                render_attachment,
                 image,
             },
         );
@@ -200,6 +252,9 @@ impl GpuService {
             .max_session_vram_bytes;
         let state = self.state.as_mut().ok_or(GpuError::InvalidHandle)?;
         let tex = state.owned_texture(session, handle)?;
+        if !tex.desc.format.is_color() {
+            return Err(GpuError::InvalidArgument);
+        }
         if bytes_per_row as usize != tex.desc.width as usize * tex.desc.format.bytes_per_pixel()
             || data.len() != tex.size
         {

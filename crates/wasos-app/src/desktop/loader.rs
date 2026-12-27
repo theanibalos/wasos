@@ -74,7 +74,7 @@ pub(super) fn load_local_into_tab(
             format!("{max_wasm_bytes} B")
         };
         tab.alert = Some(format!(
-            "BLOQUEADO: el modulo supera {label} (pulsa Enter si se solicita perfil pesado)"
+            "BLOQUEADO: el modulo supera {label} (requiere perfil pesado)"
         ));
         return;
     }
@@ -401,8 +401,16 @@ pub(super) fn open_desktop_tab(
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum DroppedWasmOutcome {
+    Opened(usize),
+    NeedsHeavyProfile { path: String, reason: String },
+}
+
 /// Abre un archivo `.wasm` soltado en la ventana en una pestaña nueva aislada,
 /// sin conceder acceso a la carpeta de origen ni aceptar enlaces, carpetas o no-`.wasm`.
+/// Si supera la cuota estándar (`8 MiB`) pero entra en el perfil pesado (`32 MiB`),
+/// solicita consentimiento explícito antes de abrir la pestaña.
 pub(super) fn open_dropped_wasm_tab(
     host: &Host,
     cfg: DisplayConfig,
@@ -410,7 +418,7 @@ pub(super) fn open_dropped_wasm_tab(
     tabs: &mut Vec<DesktopTab>,
     active_idx: &mut usize,
     raw_path: &str,
-) -> Result<usize, String> {
+) -> Result<DroppedWasmOutcome, String> {
     let validated = wasos_display::validate_dropped_wasm_path(raw_path)
         .map_err(|_| "DROP RECHAZADO: solo se admiten archivos .wasm locales".to_owned())?;
     let path = std::path::Path::new(&validated);
@@ -420,6 +428,25 @@ pub(super) fn open_dropped_wasm_tab(
         return Err(
             "DROP RECHAZADO: debe ser un archivo regular (sin enlaces ni carpetas)".to_owned(),
         );
+    }
+    let default_max = wasos_protocol::AbiLimits::default().max_module_bytes as u64;
+    let heavy_max = wasos_protocol::AbiLimits::heavy_app_profile().max_module_bytes as u64;
+    if meta.len() > heavy_max {
+        return Err(format!(
+            "DROP RECHAZADO: el modulo pesa {:.2} MiB (limite maximo {} MiB)",
+            meta.len() as f64 / (1024.0 * 1024.0),
+            heavy_max / (1024 * 1024)
+        ));
+    }
+    if meta.len() > default_max {
+        return Ok(DroppedWasmOutcome::NeedsHeavyProfile {
+            path: validated,
+            reason: format!(
+                "el modulo pesa {:.2} MiB (limite estandar {} MiB)",
+                meta.len() as f64 / (1024.0 * 1024.0),
+                default_max / (1024 * 1024)
+            ),
+        });
     }
     let origin = path
         .file_name()
@@ -439,6 +466,69 @@ pub(super) fn open_dropped_wasm_tab(
     tabs.push(new_tab);
     let idx = tabs.len() - 1;
     *active_idx = idx;
+    let _ = host.activate_tab(tabs[idx].tab);
+    Ok(DroppedWasmOutcome::Opened(idx))
+}
+
+/// Abre una pestaña aislada tras aceptar explícitamente el perfil pesado para un `.wasm` soltado.
+pub(super) fn open_dropped_wasm_heavy_tab(
+    host: &Host,
+    cfg: DisplayConfig,
+    content_size: (u32, u32),
+    tabs: &mut Vec<DesktopTab>,
+    active_idx: &mut usize,
+    mem_budget: &mut wasos_protocol::MultiTabMemoryBudget,
+    bg_scheduler: &wasos_protocol::BackgroundTabScheduler,
+    validated_path: &str,
+) -> Result<usize, String> {
+    let path = std::path::Path::new(validated_path);
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|_| format!("DROP RECHAZADO: no se pudo acceder a {}", path.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(
+            "DROP RECHAZADO: debe ser un archivo regular (sin enlaces ni carpetas)".to_owned(),
+        );
+    }
+    let heavy_max = wasos_protocol::AbiLimits::heavy_app_profile().max_module_bytes as u64;
+    if meta.len() > heavy_max {
+        return Err(format!(
+            "DROP RECHAZADO: el modulo pesa {:.2} MiB (limite maximo {} MiB)",
+            meta.len() as f64 / (1024.0 * 1024.0),
+            heavy_max / (1024 * 1024)
+        ));
+    }
+    let origin = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| VerifiedOrigin::local(n).ok())
+        .unwrap_or_else(|| VerifiedOrigin::local("app.wasm").unwrap());
+    let prev_idx = *active_idx;
+    let new_tab = open_desktop_tab(host, cfg, origin, "Local".to_owned(), String::new())?;
+    tabs.push(new_tab);
+    let idx = tabs.len() - 1;
+    *active_idx = idx;
+    let _ = super::try_confirm_heavy_profile_with_budget(
+        host,
+        tabs,
+        idx,
+        mem_budget,
+        bg_scheduler,
+        |tab| load_local_into_tab(host, content_size, tab, validated_path),
+    );
+    if tabs[idx].instance.is_none() {
+        let err = tabs[idx]
+            .alert
+            .take()
+            .unwrap_or_else(|| "DROP RECHAZADO: no se pudo cargar el modulo pesado".to_owned());
+        if let Some(failed) = tabs.pop() {
+            let _ = host.close_tab(failed.tab);
+        }
+        *active_idx = prev_idx.min(tabs.len().saturating_sub(1));
+        if let Some(cur) = tabs.get(*active_idx) {
+            let _ = host.activate_tab(cur.tab);
+        }
+        return Err(err);
+    }
     let _ = host.activate_tab(tabs[idx].tab);
     Ok(idx)
 }

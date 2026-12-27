@@ -14,17 +14,30 @@ use std::time::{Duration, Instant};
 
 use wasos_https::ws::{StreamWsConnection, compute_accept_key};
 use wasos_protocol::{
-    AppRoute, AudioFormat, AudioSampleFormat, MEDIA_ABI_FRAME_META_BYTES, MEDIA_ABI_INFO_BYTES,
-    MediaAbiFrameMeta, MediaAbiInfo, MediaAudioConfig, MediaAudioFrame, MediaBufferLease,
-    MediaCodec, MediaContainerFormat, MediaDecoderId, MediaFrameLeaseId, MediaGeneration,
-    MediaLimits, MediaPixelFormat, MediaPlaneLayout, MediaTimeBase, MediaTrackConfig, MediaTrackId,
-    MediaTrackInfo, MediaTrackLimits, MediaVideoConfig, MediaVideoFrame, NavGeneration, NetUrl,
-    ResourceManifest, SessionId, VerifiedOrigin, WsConnection, WsUrl,
+    AbiLimits, AppRoute, AudioFormat, AudioSampleFormat, GpuBindEntryKind, GpuBufferUsage,
+    GpuLimits, GpuTextureCommand, GpuTextureDesc, GpuTextureFormat, GpuVertexLayout,
+    MEDIA_ABI_FRAME_META_BYTES, MEDIA_ABI_INFO_BYTES, MediaAbiFrameMeta, MediaAbiInfo,
+    MediaAudioConfig, MediaAudioFrame, MediaBufferLease, MediaCodec, MediaContainerFormat,
+    MediaDecoderId, MediaFrameLeaseId, MediaGeneration, MediaLimits, MediaPixelFormat,
+    MediaPlaneLayout, MediaTimeBase, MediaTrackConfig, MediaTrackId, MediaTrackInfo,
+    MediaTrackLimits, MediaVideoConfig, MediaVideoFrame, NavGeneration, NetUrl, ResourceManifest,
+    SessionId, VerifiedOrigin, WsConnection, WsUrl, decode_gpu_commands,
 };
 use wasos_worker::ValidatedAbiModule;
 use wasos_worker::abi_ipc::{ABI_IPC_HEADER_BYTES, AbiBridgeOutcome, AbiRpcFrame, AbiRpcHeader};
 
-const ALL_TARGETS: &[&str] = &["ipc", "abi", "manifest", "url", "ws", "mp4", "h264", "aac"];
+const ALL_TARGETS: &[&str] = &[
+    "ipc",
+    "abi",
+    "manifest",
+    "url",
+    "ws",
+    "mp4",
+    "h264",
+    "aac",
+    "gpu_cmd",
+    "wasi_lite",
+];
 const MAX_MUTATED_BYTES: usize = 64 * 1024;
 const MAX_BOX_DEPTH: usize = 16;
 const MAX_NAL_COUNT: usize = 512;
@@ -220,6 +233,37 @@ fn fuzz_ipc(data: &[u8]) {
 
 fn fuzz_abi(data: &[u8]) {
     let _ = ValidatedAbiModule::parse(data);
+}
+
+fn fuzz_gpu_cmd(data: &[u8]) {
+    let default_limits = GpuLimits::default();
+    let heavy_limits = GpuLimits::heavy_app_profile();
+    let _ = decode_gpu_commands(data, &default_limits);
+    let _ = decode_gpu_commands(data, &heavy_limits);
+    let _ = GpuTextureCommand::decode(data, &default_limits);
+    if data.len() >= 12 {
+        let w = read_u32_le(data, 0).unwrap_or(0);
+        let h = read_u32_le(data, 4).unwrap_or(0);
+        let fmt_raw = read_u32_le(data, 8).unwrap_or(0);
+        let _ = GpuBufferUsage::from_u32(fmt_raw);
+        let _ = GpuBindEntryKind::from_u32(fmt_raw);
+        let _ = GpuVertexLayout::from_u32(fmt_raw);
+        if let Some(format) = GpuTextureFormat::from_u32(fmt_raw) {
+            let desc = GpuTextureDesc {
+                width: w,
+                height: h,
+                format,
+            };
+            let _ = desc.vram_bytes(&default_limits, 0, 0);
+        }
+    }
+}
+
+fn fuzz_wasi_lite(data: &[u8]) {
+    let off = AbiLimits::default().with_wasi_lite(false);
+    let on = AbiLimits::default().with_wasi_lite(true);
+    let _ = ValidatedAbiModule::parse_with_limits(data, &off);
+    let _ = ValidatedAbiModule::parse_with_limits(data, &on);
 }
 
 fn fuzz_manifest(data: &[u8]) {
@@ -515,6 +559,8 @@ fn run_target(
             "mp4" => fuzz_mp4(data),
             "h264" => fuzz_h264(data),
             "aac" => fuzz_aac(data),
+            "gpu_cmd" => fuzz_gpu_cmd(data),
+            "wasi_lite" => fuzz_wasi_lite(data),
             other => panic!("unknown target: {other}"),
         }
     }));

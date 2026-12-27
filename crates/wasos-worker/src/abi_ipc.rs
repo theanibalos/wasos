@@ -19,17 +19,32 @@ use wasos_protocol::{AbiEvent, AbiEventKind, SessionId};
 pub const ABI_IPC_VERSION: u16 = 1;
 pub const ABI_IPC_HEADER_BYTES: usize = 20;
 pub const MAX_ABI_IPC_BYTES: usize = 66 * 1024 * 1024;
+/// Tope ampliado solo para tramas de arranque/precompilación AOT (`OP_SPAWN`, `OP_REP_SPAWN_OK`, `OP_REP_PRECOMPILE_OK`).
+pub const MAX_ABI_AOT_IPC_BYTES: usize = wasos_protocol::ABI_MAX_MODULE_BYTES
+    + wasos_protocol::ABI_MAX_AOT_ARTIFACT_BYTES
+    + 4 * 1024 * 1024;
 pub const MAX_ABI_CONTROL_PAYLOAD_BYTES: usize = 64 * 1024;
 pub const MAX_ABI_BULK_PAYLOAD_BYTES: usize = MAX_ABI_IPC_BYTES - ABI_IPC_HEADER_BYTES;
+
+pub const fn max_ipc_bytes_for(kind: AbiRpcKind, op: u16) -> usize {
+    match (kind, op) {
+        (AbiRpcKind::HostCommand, OP_SPAWN)
+        | (AbiRpcKind::HostReply, OP_REP_SPAWN_OK)
+        | (AbiRpcKind::HostReply, OP_REP_PRECOMPILE_OK) => MAX_ABI_AOT_IPC_BYTES,
+        _ => MAX_ABI_IPC_BYTES,
+    }
+}
 
 pub const OP_SPAWN: u16 = 1;
 pub const OP_STEP: u16 = 2;
 pub const OP_DESTROY: u16 = 3;
+pub const OP_PRECOMPILE_AOT: u16 = 4;
 
 pub const OP_REP_SPAWN_OK: u16 = 1;
 pub const OP_REP_FRAME_OK: u16 = 2;
 pub const OP_REP_DESTROY_OK: u16 = 3;
 pub const OP_REP_ERR: u16 = 4;
+pub const OP_REP_PRECOMPILE_OK: u16 = 5;
 
 pub const OP_BRIDGE_PROBE: u16 = 0x0100;
 pub const OP_BRIDGE_UNAVAILABLE: u16 = 0x0101;
@@ -405,6 +420,10 @@ pub const OP_BRIDGE_GPU_CREATE_SHADER: u16 = 0x0805;
 pub const OP_BRIDGE_GPU_CREATE_PIPELINE: u16 = 0x0806;
 pub const OP_BRIDGE_GPU_SUBMIT: u16 = 0x0807;
 pub const OP_BRIDGE_GPU_DESTROY: u16 = 0x0808;
+pub const OP_BRIDGE_GPU_CREATE_RENDER_TARGET: u16 = 0x0809;
+pub const OP_BRIDGE_GPU_CREATE_BIND_GROUP: u16 = 0x080A;
+pub const OP_BRIDGE_GPU_CREATE_BIND_GROUP_PIPELINE: u16 = 0x080B;
+pub const OP_BRIDGE_GPU_CREATE_COMPUTE_PIPELINE: u16 = 0x080C;
 
 pub fn encode_gpu_error(err: wasos_protocol::GpuError) -> u8 {
     use wasos_protocol::GpuError;
@@ -712,18 +731,28 @@ impl From<io::Error> for AbiIpcError {
     }
 }
 
-fn validate_payload_len(class: AbiRpcClass, payload_len: usize) -> Result<(), AbiIpcError> {
+fn validate_payload_len(
+    class: AbiRpcClass,
+    kind: AbiRpcKind,
+    op: u16,
+    payload_len: usize,
+) -> Result<(), AbiIpcError> {
+    let max_frame = max_ipc_bytes_for(kind, op);
     let total = ABI_IPC_HEADER_BYTES.checked_add(payload_len);
-    if total.is_none_or(|n| n > MAX_ABI_IPC_BYTES) {
+    if total.is_none_or(|n| n > max_frame) {
         return Err(AbiIpcError::FrameTooLarge {
             len: payload_len,
-            max: MAX_ABI_IPC_BYTES,
+            max: max_frame,
         });
     }
-    if payload_len > class.max_payload_bytes() {
+    let max_class_payload = match class {
+        AbiRpcClass::Control => MAX_ABI_CONTROL_PAYLOAD_BYTES,
+        AbiRpcClass::BulkData => max_frame - ABI_IPC_HEADER_BYTES,
+    };
+    if payload_len > max_class_payload {
         return Err(AbiIpcError::ControlPayloadTooLarge {
             len: payload_len,
-            max: class.max_payload_bytes(),
+            max: max_class_payload,
         });
     }
     Ok(())
@@ -751,10 +780,11 @@ impl AbiRpcHeader {
         if correlation_id == 0 {
             return Err(AbiIpcError::InvalidCorrelation);
         }
-        validate_payload_len(class, payload_len)?;
+        validate_payload_len(class, kind, op, payload_len)?;
+        let max_frame = max_ipc_bytes_for(kind, op);
         let payload_len = u32::try_from(payload_len).map_err(|_| AbiIpcError::FrameTooLarge {
             len: payload_len,
-            max: MAX_ABI_IPC_BYTES,
+            max: max_frame,
         })?;
         Ok(Self {
             version: ABI_IPC_VERSION,
@@ -777,7 +807,7 @@ impl AbiRpcHeader {
         if self.correlation_id == 0 {
             return Err(AbiIpcError::InvalidCorrelation);
         }
-        validate_payload_len(self.class, self.payload_len as usize)
+        validate_payload_len(self.class, self.kind, self.op, self.payload_len as usize)
     }
 
     pub fn encode(&self) -> [u8; ABI_IPC_HEADER_BYTES] {
@@ -812,7 +842,7 @@ impl AbiRpcHeader {
             return Err(AbiIpcError::InvalidCorrelation);
         }
         let payload_len = u32::from_le_bytes([raw[16], raw[17], raw[18], raw[19]]);
-        validate_payload_len(class, payload_len as usize)?;
+        validate_payload_len(class, kind, op, payload_len as usize)?;
         Ok(Self {
             version,
             class,

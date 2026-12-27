@@ -5,6 +5,7 @@ use std::io;
 
 pub const ABI_SHM_SLOT0_FD: i32 = 3;
 pub const ABI_SHM_SLOT1_FD: i32 = 4;
+pub const ABI_AOT_FD: i32 = 5;
 pub const ABI_SHM_FORMAT_RGBA8: u8 = 1;
 pub const DEFAULT_SHM_SLOT_BYTES: usize = 16 * 1024 * 1024;
 pub const SHARED_FRAME_DESC_BYTES: usize = 30;
@@ -118,6 +119,8 @@ mod linux {
     };
 
     const REQUIRED_SEALS: libc::c_int = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+    const REQUIRED_AOT_SEALS: libc::c_int =
+        libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
 
     struct MappedRegion {
         fd: Option<OwnedFd>,
@@ -390,10 +393,165 @@ mod linux {
             region.write_bytes(0, rgba)
         }
     }
+
+    /// `memfd` inmutable (sellado con `F_SEAL_WRITE`) para pasar artefactos `.cwasm`
+    /// verificados a `wasos-abi-child` sin copiar cientos de MiB por tubería IPC (AOT02).
+    pub struct SealedAotArtifact {
+        fd: OwnedFd,
+        len: usize,
+    }
+
+    impl SealedAotArtifact {
+        pub fn create_from_bytes(bytes: &[u8]) -> io::Result<Self> {
+            if bytes.is_empty() || bytes.len() > wasos_protocol::ABI_MAX_AOT_ARTIFACT_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "artefacto AOT vacío o fuera de cuota",
+                ));
+            }
+            // SAFETY: literal C válido terminado en NUL.
+            let raw_fd = unsafe {
+                libc::memfd_create(
+                    c"wasos-abi-aot".as_ptr(),
+                    libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+                )
+            };
+            if raw_fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: descriptor propio recién creado.
+            let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+            let mut off = 0usize;
+            while off < bytes.len() {
+                let chunk = &bytes[off..];
+                let wrote = unsafe {
+                    libc::write(
+                        fd.as_raw_fd(),
+                        chunk.as_ptr().cast::<libc::c_void>(),
+                        chunk.len(),
+                    )
+                };
+                if wrote < 0 {
+                    let err = io::Error::last_os_error();
+                    if err.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(err);
+                }
+                if wrote == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "escritura corta en memfd AOT",
+                    ));
+                }
+                off += wrote as usize;
+            }
+            // SAFETY: `fd` admite sellos porque se creó con `MFD_ALLOW_SEALING`.
+            if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, REQUIRED_AOT_SEALS) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self {
+                fd,
+                len: bytes.len(),
+            })
+        }
+
+        pub fn raw_fd(&self) -> i32 {
+            self.fd.as_raw_fd()
+        }
+
+        pub fn len(&self) -> usize {
+            self.len
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.len == 0
+        }
+    }
+
+    /// Mapeo de solo lectura de un `memfd` AOT sellado heredado en `ABI_AOT_FD`.
+    /// Cierra `raw_fd` inmediatamente tras `mmap` para reducir FDs dentro del sandbox.
+    pub struct MappedAotArtifact {
+        ptr: *mut libc::c_void,
+        len: usize,
+    }
+
+    // SAFETY: el mapeo es `PROT_READ` sobre un `memfd` sellado con `F_SEAL_WRITE`.
+    unsafe impl Send for MappedAotArtifact {}
+
+    impl MappedAotArtifact {
+        pub fn map_inherited_ro(raw_fd: i32) -> io::Result<Self> {
+            // SAFETY: inspecciona sellos y metadatos del descriptor heredado.
+            let seals = unsafe { libc::fcntl(raw_fd, libc::F_GET_SEALS) };
+            if seals < 0 || (seals & REQUIRED_AOT_SEALS) != REQUIRED_AOT_SEALS {
+                let _ = unsafe { libc::close(raw_fd) };
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "descriptor AOT sin sellos inmutables requeridos",
+                ));
+            }
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstat(raw_fd, &mut st) } < 0 {
+                let err = io::Error::last_os_error();
+                let _ = unsafe { libc::close(raw_fd) };
+                return Err(err);
+            }
+            if (st.st_mode & libc::S_IFMT) != libc::S_IFREG
+                || st.st_size <= 0
+                || st.st_size as usize > wasos_protocol::ABI_MAX_AOT_ARTIFACT_BYTES
+            {
+                let _ = unsafe { libc::close(raw_fd) };
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "tamaño o tipo de artefacto AOT inválido",
+                ));
+            }
+            let len = st.st_size as usize;
+            let ptr = unsafe {
+                libc::mmap(
+                    ptr::null_mut(),
+                    len,
+                    libc::PROT_READ,
+                    libc::MAP_PRIVATE,
+                    raw_fd,
+                    0,
+                )
+            };
+            let map_err = if ptr == libc::MAP_FAILED {
+                Some(io::Error::last_os_error())
+            } else {
+                None
+            };
+            let _ = unsafe { libc::close(raw_fd) };
+            if let Some(err) = map_err {
+                return Err(err);
+            }
+            Ok(Self { ptr, len })
+        }
+
+        pub fn as_bytes(&self) -> &[u8] {
+            // SAFETY: `ptr..ptr+len` es un mapeo `PROT_READ` válido de un `memfd` con
+            // `F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`.
+            unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) }
+        }
+    }
+
+    impl Drop for MappedAotArtifact {
+        fn drop(&mut self) {
+            if !self.ptr.is_null() && self.len > 0 {
+                // SAFETY: `ptr` y `len` proceden de `mmap` en este struct.
+                unsafe {
+                    let _ = libc::munmap(self.ptr, self.len);
+                }
+                self.ptr = ptr::null_mut();
+                self.len = 0;
+            }
+        }
+    }
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use linux::{ChildSharedSlots, ParentSharedSlots};
+pub use linux::{ChildSharedSlots, MappedAotArtifact, ParentSharedSlots, SealedAotArtifact};
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub struct ParentSharedSlots;
@@ -454,6 +612,40 @@ impl ChildSharedSlots {
     }
 }
 
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub struct SealedAotArtifact;
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+impl SealedAotArtifact {
+    pub fn create_from_bytes(_bytes: &[u8]) -> io::Result<Self> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "memfd solo disponible en Linux x86_64",
+        ))
+    }
+
+    pub fn raw_fd(&self) -> i32 {
+        -1
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub struct MappedAotArtifact;
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+impl MappedAotArtifact {
+    pub fn map_inherited_ro(_raw_fd: i32) -> io::Result<Self> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "memfd solo disponible en Linux x86_64",
+        ))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &[]
+    }
+}
+
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod tests {
     use super::*;
@@ -490,5 +682,47 @@ mod tests {
         assert_eq!(rc, -1);
         let err = std::io::Error::last_os_error();
         assert_eq!(err.raw_os_error(), Some(libc::EPERM));
+    }
+
+    #[test]
+    fn sealed_aot_memfd_roundtrip_and_rejects_unsealed() {
+        let sample = b"WASMTIME-PRECOMPILED-TEST-BYTES";
+        let sealed = SealedAotArtifact::create_from_bytes(sample).unwrap();
+        let raw_fd = sealed.raw_fd();
+        // Intento de escritura tras sellado debe fallar con EPERM.
+        let rc = unsafe { libc::write(raw_fd, b"x".as_ptr().cast::<libc::c_void>(), 1) };
+        assert_eq!(rc, -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::EPERM)
+        );
+
+        // Duplicar y mapear como solo lectura (simula herencia en ABI_AOT_FD).
+        let dup_fd = unsafe { libc::dup(raw_fd) };
+        assert!(dup_fd >= 0);
+        let mapped = MappedAotArtifact::map_inherited_ro(dup_fd).unwrap();
+        assert_eq!(mapped.as_bytes(), sample);
+        // `map_inherited_ro` cierra el descriptor heredado tras `mmap`.
+        assert_eq!(unsafe { libc::fcntl(dup_fd, libc::F_GETFD) }, -1);
+
+        // Un `memfd` sin `F_SEAL_WRITE` debe ser rechazado (fail-closed).
+        let bad_fd = unsafe {
+            libc::memfd_create(
+                c"wasos-abi-aot-bad".as_ptr(),
+                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+            )
+        };
+        assert!(bad_fd >= 0);
+        assert_eq!(
+            unsafe { libc::write(bad_fd, sample.as_ptr().cast::<libc::c_void>(), sample.len()) },
+            sample.len() as isize
+        );
+        let partial_seals = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+        assert_eq!(
+            unsafe { libc::fcntl(bad_fd, libc::F_ADD_SEALS, partial_seals) },
+            0
+        );
+        assert!(MappedAotArtifact::map_inherited_ro(bad_fd).is_err());
+        assert_eq!(unsafe { libc::fcntl(bad_fd, libc::F_GETFD) }, -1);
     }
 }

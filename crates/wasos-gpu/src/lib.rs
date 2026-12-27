@@ -7,6 +7,7 @@ mod dmabuf;
 mod pipeline;
 mod present;
 mod process;
+mod sandbox;
 mod texture;
 
 pub(crate) use commands::encode_session_pass;
@@ -23,8 +24,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 use wasos_protocol::{
-    GpuBufferUsage, GpuCommand, GpuError, GpuExecutionBudget, GpuHandle, GpuLimits,
-    GpuPipelineDesc, GpuVertexLayout, NativeWindowHandle, Provider, SessionId,
+    GpuBindEntryKind, GpuBufferUsage, GpuCommand, GpuError, GpuExecutionBudget, GpuHandle,
+    GpuLimits, GpuPipelineDesc, GpuVertexLayout, NativeWindowHandle, Provider, SessionId,
 };
 
 pub const GPU_PROVIDER_ID: u64 = 17;
@@ -67,6 +68,22 @@ pub(crate) struct GpuPipelineResource {
     pub(crate) layout: GpuVertexLayout,
     pub(crate) pipeline: wgpu::RenderPipeline,
     pub(crate) textures: Option<texture::TextureBindings>,
+    pub(crate) bgl_signatures: Vec<Vec<(u32, GpuBindEntryKind)>>,
+}
+
+pub(crate) struct GpuBindGroupResource {
+    pub(crate) owner: SessionId,
+    pub(crate) bgl: wgpu::BindGroupLayout,
+    pub(crate) group: wgpu::BindGroup,
+    pub(crate) signature: Vec<(u32, GpuBindEntryKind)>,
+    pub(crate) buffers: Vec<GpuHandle>,
+    pub(crate) textures: Vec<GpuHandle>,
+}
+
+pub(crate) struct GpuComputePipelineResource {
+    pub(crate) owner: SessionId,
+    pub(crate) pipeline: wgpu::ComputePipeline,
+    pub(crate) bgl_signatures: Vec<Vec<(u32, GpuBindEntryKind)>>,
 }
 
 pub(crate) struct OffscreenTargets {
@@ -92,6 +109,9 @@ pub(crate) struct GpuDeviceState {
     buffers: BTreeMap<u32, GpuBufferResource>,
     shaders: BTreeMap<u32, GpuShaderResource>,
     pipelines: BTreeMap<u32, GpuPipelineResource>,
+    bind_groups: BTreeMap<u32, GpuBindGroupResource>,
+    compute_pipelines: BTreeMap<u32, GpuComputePipelineResource>,
+    offscreen_depth_cache: BTreeMap<(u32, u32), (wgpu::Texture, wgpu::TextureView)>,
     offscreen: Option<OffscreenTargets>,
     #[cfg(target_os = "linux")]
     dmabuf: Option<dmabuf::DmabufExportTarget>,
@@ -104,6 +124,7 @@ struct SessionCounts {
     buffers: usize,
     shaders: usize,
     pipelines: usize,
+    bind_groups: usize,
     shader_compiles: usize,
     command_submissions: usize,
     inflight_work: usize,
@@ -179,18 +200,7 @@ impl GpuService {
         limits: GpuLimits,
         budget: GpuExecutionBudget,
     ) -> Result<Self, GpuError> {
-        let validated = GpuLimits::new(
-            limits.max_buffer_bytes,
-            limits.max_session_vram_bytes,
-            limits.max_total_vram_bytes,
-            limits.max_buffers_per_session,
-            limits.max_shaders_per_session,
-            limits.max_pipelines_per_session,
-            limits.max_shader_bytes,
-            limits.max_cmd_bytes,
-            limits.max_draw_calls_per_frame,
-            limits.max_vertices_per_frame,
-        )?;
+        let validated = limits.validate()?;
         let validated_budget = GpuExecutionBudget::new(
             budget.max_shader_compiles_per_session,
             budget.max_shader_compiles_global,
@@ -238,6 +248,11 @@ impl GpuService {
             .get(&session.0)
             .copied()
             .unwrap_or(self.limits)
+    }
+
+    pub(crate) fn max_bind_groups_for(&self, session: SessionId) -> usize {
+        self.effective_session_limits(session)
+            .max_buffers_per_session
     }
 
     pub(crate) fn effective_total_vram_limit(&self) -> usize {
@@ -312,7 +327,9 @@ impl GpuService {
     }
 
     pub fn active_pipelines(&self) -> usize {
-        self.state.as_ref().map_or(0, |s| s.pipelines.len())
+        self.state
+            .as_ref()
+            .map_or(0, |s| s.pipelines.len() + s.compute_pipelines.len())
     }
 
     pub fn session_vram_bytes(&self, session: SessionId) -> usize {
@@ -346,6 +363,11 @@ impl GpuService {
         state.textures.retain(|_, tex| tex.owner != session);
         state.shaders.retain(|_, sh| sh.owner != session);
         state.pipelines.retain(|_, pl| pl.owner != session);
+        state.bind_groups.retain(|_, bg| bg.owner != session);
+        state.compute_pipelines.retain(|_, cp| cp.owner != session);
+        if self.session_counts.is_empty() {
+            state.offscreen_depth_cache.clear();
+        }
     }
 
     pub fn clear_all(&mut self) {
@@ -361,6 +383,9 @@ impl GpuService {
             state.textures.clear();
             state.shaders.clear();
             state.pipelines.clear();
+            state.bind_groups.clear();
+            state.compute_pipelines.clear();
+            state.offscreen_depth_cache.clear();
             state.offscreen = None;
         }
     }
@@ -406,7 +431,7 @@ impl GpuService {
         scene_dst: Option<(u32, u32, u32, u32)>,
         overlay: Option<(u32, u32, &[u8], (u32, u32, u32, u32))>,
     ) -> Result<(), GpuError> {
-        let Some(state) = self.state.as_ref() else {
+        let Some(state) = self.state.as_mut() else {
             return Err(GpuError::DeviceUnavailable);
         };
         let Some(presenter) = self.presenter.as_mut() else {
@@ -464,7 +489,7 @@ impl GpuService {
         if self.state.is_none() {
             self.ensure_device()?;
         }
-        let Some(state) = self.state.as_ref() else {
+        let Some(state) = self.state.as_mut() else {
             return Err(GpuError::DeviceUnavailable);
         };
         let Some(presenter) = self.presenter.as_mut() else {
@@ -588,9 +613,15 @@ impl GpuService {
             });
         }
 
-        let target = state.offscreen.as_ref().ok_or(GpuError::RenderFailed)?;
-        let padded_row = target.padded_row;
-        let readback_size = target.readback_size;
+        let (padded_row, readback_size, color_view, depth_view) = {
+            let target = state.offscreen.as_ref().ok_or(GpuError::RenderFailed)?;
+            (
+                target.padded_row,
+                target.readback_size,
+                target.color_view.clone(),
+                target.depth_view.clone(),
+            )
+        };
         let mut encoder = state
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -599,12 +630,13 @@ impl GpuService {
         encode_session_pass(
             state,
             &mut encoder,
-            &target.color_view,
-            &target.depth_view,
+            &color_view,
+            &depth_view,
             width,
             height,
             cmds,
         );
+        let target = state.offscreen.as_ref().ok_or(GpuError::RenderFailed)?;
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &target.color_tex,
@@ -626,7 +658,7 @@ impl GpuService {
                 depth_or_array_layers: 1,
             },
         );
-        state.queue.submit([encoder.finish()]);
+        let submission_index = state.queue.submit([encoder.finish()]);
 
         let status = Arc::new(std::sync::Mutex::new(None));
         let status_cb = Arc::clone(&status);
@@ -637,8 +669,16 @@ impl GpuService {
             });
         state
             .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|_| GpuError::RenderFailed)?;
+            .poll(wgpu::PollType::Wait {
+                submission_index,
+                timeout: Some(std::time::Duration::from_millis(
+                    self.budget.watchdog_timeout_ms,
+                )),
+            })
+            .map_err(|err| match err {
+                wgpu::PollError::Timeout => GpuError::TimedOut,
+                _ => GpuError::RenderFailed,
+            })?;
         if !status.lock().unwrap().unwrap_or(false) {
             target.readback_buf.unmap();
             return Err(GpuError::RenderFailed);
@@ -761,8 +801,10 @@ impl GpuService {
             new_fd = Some(fd);
         }
 
-        let target = state.offscreen.as_ref().ok_or(GpuError::RenderFailed)?;
-        let dmabuf = state.dmabuf.as_ref().ok_or(GpuError::RenderFailed)?;
+        let (color_view, depth_view) = {
+            let target = state.offscreen.as_ref().ok_or(GpuError::RenderFailed)?;
+            (target.color_view.clone(), target.depth_view.clone())
+        };
         let mut encoder = state
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -771,12 +813,14 @@ impl GpuService {
         encode_session_pass(
             state,
             &mut encoder,
-            &target.color_view,
-            &target.depth_view,
+            &color_view,
+            &depth_view,
             width,
             height,
             cmds,
         );
+        let target = state.offscreen.as_ref().ok_or(GpuError::RenderFailed)?;
+        let dmabuf = state.dmabuf.as_ref().ok_or(GpuError::RenderFailed)?;
         encoder.copy_texture_to_texture(
             target.color_tex.as_image_copy(),
             dmabuf.texture.as_image_copy(),
@@ -786,11 +830,19 @@ impl GpuService {
                 depth_or_array_layers: 1,
             },
         );
-        state.queue.submit([encoder.finish()]);
+        let submission_index = state.queue.submit([encoder.finish()]);
         state
             .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|_| GpuError::RenderFailed)?;
+            .poll(wgpu::PollType::Wait {
+                submission_index,
+                timeout: Some(std::time::Duration::from_millis(
+                    self.budget.watchdog_timeout_ms,
+                )),
+            })
+            .map_err(|err| match err {
+                wgpu::PollError::Timeout => GpuError::TimedOut,
+                _ => GpuError::RenderFailed,
+            })?;
         let generation = dmabuf.generation;
         let desc = dmabuf.desc;
         self.complete_session_inflight(session);
@@ -877,16 +929,27 @@ fn request_adapter_and_device(
         })) else {
             continue;
         };
-        let Ok((device, queue)) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("wasos-gpu-device"),
-            required_features: wgpu::Features::empty(),
-            required_limits:
-                wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
-            memory_hints: wgpu::MemoryHints::Performance,
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            trace: wgpu::Trace::Off,
-            default_queue: wgpu::QueueDescriptor::default(),
-        })) else {
+        let required_limits_candidates = [
+            wgpu::Limits::default().using_resolution(adapter.limits()),
+            wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+        ];
+        let mut device_pair = None;
+        for req_limits in required_limits_candidates {
+            if let Ok(pair) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("wasos-gpu-device"),
+                required_features: wgpu::Features::empty(),
+                required_limits: req_limits,
+                memory_hints: wgpu::MemoryHints::Performance,
+                experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                trace: wgpu::Trace::Off,
+                default_queue: wgpu::QueueDescriptor::default(),
+            })) {
+                device_pair = Some(pair);
+                break;
+            }
+        }
+        let Some((device, queue)) = device_pair else {
             continue;
         };
         device.on_uncaptured_error(Arc::new(|_| {}));
@@ -929,6 +992,9 @@ fn build_device_state(
         buffers: BTreeMap::new(),
         shaders: BTreeMap::new(),
         pipelines: BTreeMap::new(),
+        bind_groups: BTreeMap::new(),
+        compute_pipelines: BTreeMap::new(),
+        offscreen_depth_cache: BTreeMap::new(),
         offscreen: None,
         #[cfg(target_os = "linux")]
         dmabuf: None,

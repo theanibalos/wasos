@@ -246,8 +246,8 @@ fn measure_yuv(svc: &mut GpuService, s: SessionId, planes: &[GpuHandle], cmds: &
         svc.write_texture(s, planes[1], 640, &u).unwrap();
         svc.write_texture(s, planes[2], 640, &v).unwrap();
         svc.submit_commands(s, cmds).unwrap();
-        let state = svc.state.as_ref().unwrap();
-        let mut encoder = device.create_command_encoder(&Default::default());
+        let state = svc.state.as_mut().unwrap();
+        let mut encoder = state.device.create_command_encoder(&Default::default());
         encode_session_pass(
             state,
             &mut encoder,
@@ -258,7 +258,10 @@ fn measure_yuv(svc: &mut GpuService, s: SessionId, planes: &[GpuHandle], cmds: &
             &svc.pending_frames[&s.0],
         );
         assert!(state.queue.submit([encoder.finish()]).is_some());
-        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        state
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
     };
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     frame(76);

@@ -151,6 +151,14 @@ impl crate::CacheBackend for CacheAdapter {
         self.inner.aot_artifact_path(wasm, engine_fingerprint)
     }
 
+    fn aot_clear_all(&mut self) -> bool {
+        self.inner.aot_clear_all()
+    }
+
+    fn disable_aot_disk_cache(&mut self) {
+        self.inner.disable_aot_disk_cache();
+    }
+
     fn stats(&self) -> crate::CacheStats {
         crate::CacheStats {
             entries: self.inner.entry_count(),

@@ -1,6 +1,7 @@
 use crate::abi_shm::{
-    ABI_SHM_FORMAT_RGBA8, ABI_SHM_SLOT0_FD, ABI_SHM_SLOT1_FD, ChildSharedSlots,
-    DEFAULT_SHM_SLOT_BYTES, ParentSharedSlots, SHARED_FRAME_DESC_BYTES, SharedFrameDesc,
+    ABI_AOT_FD, ABI_SHM_FORMAT_RGBA8, ABI_SHM_SLOT0_FD, ABI_SHM_SLOT1_FD, ChildSharedSlots,
+    DEFAULT_SHM_SLOT_BYTES, MappedAotArtifact, ParentSharedSlots, SHARED_FRAME_DESC_BYTES,
+    SealedAotArtifact, SharedFrameDesc,
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use crate::sandbox::{NamespacedChild, spawn_isolated_process};
@@ -17,23 +18,25 @@ use crate::{
         OP_BRIDGE_FS_DIR_PICK_CANCEL, OP_BRIDGE_FS_DIR_PICK_POLL, OP_BRIDGE_FS_DIR_PICK_START,
         OP_BRIDGE_FS_DIR_REVOKE, OP_BRIDGE_FS_EXPORT, OP_BRIDGE_FS_PICK_CANCEL,
         OP_BRIDGE_FS_PICK_POLL, OP_BRIDGE_FS_PICK_START, OP_BRIDGE_FS_READ_RANGE,
-        OP_BRIDGE_FS_REVOKE, OP_BRIDGE_FS_WRITE, OP_BRIDGE_GPU_CREATE_BUFFER,
-        OP_BRIDGE_GPU_CREATE_PIPELINE, OP_BRIDGE_GPU_CREATE_SHADER, OP_BRIDGE_GPU_CREATE_TEXTURE,
-        OP_BRIDGE_GPU_CREATE_TEXTURE_PIPELINE, OP_BRIDGE_GPU_DESTROY, OP_BRIDGE_GPU_SUBMIT,
-        OP_BRIDGE_GPU_WRITE_BUFFER, OP_BRIDGE_GPU_WRITE_TEXTURE, OP_BRIDGE_LOCAL_ACCEPT,
-        OP_BRIDGE_LOCAL_CLOSE_CONN, OP_BRIDGE_LOCAL_CLOSE_LISTENER, OP_BRIDGE_LOCAL_LISTEN,
-        OP_BRIDGE_LOCAL_RECV, OP_BRIDGE_LOCAL_SEND, OP_BRIDGE_MEDIA_CLOSE, OP_BRIDGE_MEDIA_INFO,
-        OP_BRIDGE_MEDIA_OPEN, OP_BRIDGE_MEDIA_OPEN_FILE, OP_BRIDGE_MEDIA_POLL_FRAME,
-        OP_BRIDGE_MEDIA_RELEASE_FRAME, OP_BRIDGE_MEDIA_SEEK, OP_BRIDGE_MEDIA_SET_PAUSED,
-        OP_BRIDGE_MEDIA_SET_VOLUME, OP_BRIDGE_MEDIA_VIDEO_PLANES, OP_BRIDGE_RESOURCE_INFO,
-        OP_BRIDGE_RESOURCE_READ_CANCEL, OP_BRIDGE_RESOURCE_READ_POLL,
+        OP_BRIDGE_FS_REVOKE, OP_BRIDGE_FS_WRITE, OP_BRIDGE_GPU_CREATE_BIND_GROUP,
+        OP_BRIDGE_GPU_CREATE_BIND_GROUP_PIPELINE, OP_BRIDGE_GPU_CREATE_BUFFER,
+        OP_BRIDGE_GPU_CREATE_COMPUTE_PIPELINE, OP_BRIDGE_GPU_CREATE_PIPELINE,
+        OP_BRIDGE_GPU_CREATE_RENDER_TARGET, OP_BRIDGE_GPU_CREATE_SHADER,
+        OP_BRIDGE_GPU_CREATE_TEXTURE, OP_BRIDGE_GPU_CREATE_TEXTURE_PIPELINE, OP_BRIDGE_GPU_DESTROY,
+        OP_BRIDGE_GPU_SUBMIT, OP_BRIDGE_GPU_WRITE_BUFFER, OP_BRIDGE_GPU_WRITE_TEXTURE,
+        OP_BRIDGE_LOCAL_ACCEPT, OP_BRIDGE_LOCAL_CLOSE_CONN, OP_BRIDGE_LOCAL_CLOSE_LISTENER,
+        OP_BRIDGE_LOCAL_LISTEN, OP_BRIDGE_LOCAL_RECV, OP_BRIDGE_LOCAL_SEND, OP_BRIDGE_MEDIA_CLOSE,
+        OP_BRIDGE_MEDIA_INFO, OP_BRIDGE_MEDIA_OPEN, OP_BRIDGE_MEDIA_OPEN_FILE,
+        OP_BRIDGE_MEDIA_POLL_FRAME, OP_BRIDGE_MEDIA_RELEASE_FRAME, OP_BRIDGE_MEDIA_SEEK,
+        OP_BRIDGE_MEDIA_SET_PAUSED, OP_BRIDGE_MEDIA_SET_VOLUME, OP_BRIDGE_MEDIA_VIDEO_PLANES,
+        OP_BRIDGE_RESOURCE_INFO, OP_BRIDGE_RESOURCE_READ_CANCEL, OP_BRIDGE_RESOURCE_READ_POLL,
         OP_BRIDGE_RESOURCE_READ_START, OP_BRIDGE_STORAGE_DELETE, OP_BRIDGE_STORAGE_GET,
         OP_BRIDGE_STORAGE_SET, OP_BRIDGE_WS_CLOSE, OP_BRIDGE_WS_OPEN, OP_BRIDGE_WS_RECV,
-        OP_BRIDGE_WS_RESOLVE_URL, OP_BRIDGE_WS_SEND, OP_DESTROY, OP_REP_DESTROY_OK, OP_REP_ERR,
-        OP_REP_FRAME_OK, OP_REP_SPAWN_OK, OP_SPAWN, OP_STEP, decode_audio_error,
-        decode_block_error, decode_fetch_error, decode_file_error, decode_gpu_error,
-        decode_input_error, decode_local_server_error, decode_media_error, decode_storage_error,
-        decode_ws_error,
+        OP_BRIDGE_WS_RESOLVE_URL, OP_BRIDGE_WS_SEND, OP_DESTROY, OP_PRECOMPILE_AOT,
+        OP_REP_DESTROY_OK, OP_REP_ERR, OP_REP_FRAME_OK, OP_REP_PRECOMPILE_OK, OP_REP_SPAWN_OK,
+        OP_SPAWN, OP_STEP, decode_audio_error, decode_block_error, decode_fetch_error,
+        decode_file_error, decode_gpu_error, decode_input_error, decode_local_server_error,
+        decode_media_error, decode_storage_error, decode_ws_error,
     },
     apply_sandbox_with_config_and_hook,
 };
@@ -64,16 +67,18 @@ use wasos_protocol::{
     AbiFrameReport, AbiInstanceId, AbiLimits, AbiNavRequest, AbiResourceInfo, AudioBridge,
     AudioError, AudioFormat, AudioStreamId, BlockError, ByteRange, ClipboardBridge, FetchBridge,
     FetchError, FetchMethod, FetchPoll, FetchRequest, FetchRequestId, FileError, FileHandle,
-    FilePickPoll, FileRights, FsBridge, GpuBridge, GpuBufferUsage, GpuError, GpuHandle,
-    GpuPipelineDesc, GpuTextureDesc, InputError, MEDIA_ABI_FRAME_META_BYTES, MEDIA_ABI_INFO_BYTES,
-    MEDIA_ABI_VIDEO_PLANES_BYTES, MediaAbiBridge, MediaAbiFrameMeta, MediaAbiInfo,
-    MediaAbiVideoPlanes, MediaError, MediaFrameLeaseId, MediaGeneration, NavMode, NetUrl, Provider,
-    ReadPoll, ReadRequestId, ResourceBridge, ResourceId, SessionId, StorageAbiBridge, StorageError,
-    WsBridge, WsChannelId, WsError, WsMessage, WsMessageKind, WsPoll, WsUrl,
+    FilePickPoll, FileRights, FsBridge, GpuBindGroupEntry, GpuBridge, GpuBufferUsage, GpuError,
+    GpuHandle, GpuPipelineDesc, GpuTextureDesc, InputError, MEDIA_ABI_FRAME_META_BYTES,
+    MEDIA_ABI_INFO_BYTES, MEDIA_ABI_VIDEO_PLANES_BYTES, MediaAbiBridge, MediaAbiFrameMeta,
+    MediaAbiInfo, MediaAbiVideoPlanes, MediaError, MediaFrameLeaseId, MediaGeneration, NavMode,
+    NetUrl, Provider, ReadPoll, ReadRequestId, ResourceBridge, ResourceId, SessionId,
+    StorageAbiBridge, StorageError, WsBridge, WsChannelId, WsError, WsMessage, WsMessageKind,
+    WsPoll, WsUrl,
 };
 
 pub const ABI_PROCESS_PROVIDER_ID: u64 = 20;
 const DEFAULT_SPAWN_TIMEOUT: Duration = Duration::from_secs(5);
+const HEAVY_SPAWN_TIMEOUT: Duration = Duration::from_secs(180);
 const DEFAULT_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_MAX_AGGREGATE_SURFACE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_EVENTS_PER_STEP: usize = 4096;
@@ -110,7 +115,26 @@ fn encode_error(err: AbiError) -> u8 {
         AbiError::InstanceNotFound => 13,
         AbiError::WrongOwner => 14,
         AbiError::ExecutionFailed => 15,
+        AbiError::Exited(_) => 18,
         AbiError::Unavailable => 16,
+    }
+}
+
+fn encode_error_payload(err: AbiError) -> Vec<u8> {
+    match err {
+        AbiError::Exited(code) => {
+            let b = code.to_le_bytes();
+            vec![18, b[0], b[1], b[2], b[3]]
+        }
+        other => vec![encode_error(other)],
+    }
+}
+
+fn decode_error_payload(payload: &[u8]) -> Result<AbiError, io::Error> {
+    match payload {
+        [18, b0, b1, b2, b3] => Ok(AbiError::Exited(i32::from_le_bytes([*b0, *b1, *b2, *b3]))),
+        [code] => decode_error(*code),
+        _ => Err(invalid_data("payload de error ABI inválido")),
     }
 }
 
@@ -132,6 +156,7 @@ fn decode_error(code: u8) -> Result<AbiError, io::Error> {
         13 => Ok(AbiError::InstanceNotFound),
         14 => Ok(AbiError::WrongOwner),
         15 => Ok(AbiError::ExecutionFailed),
+        18 => Ok(AbiError::Exited(0)),
         16 => Ok(AbiError::Unavailable),
         _ => Err(invalid_data("código de error ABI desconocido")),
     }
@@ -405,6 +430,7 @@ fn push_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
 
 const SPAWN_AOT_FLAG_CAPTURE: u8 = 0x01;
 const SPAWN_AOT_FLAG_PRECOMPILED: u8 = 0x02;
+const SPAWN_FLAG_WASI_LITE: u8 = 0x04;
 
 fn encode_spawn(
     owner: SessionId,
@@ -428,6 +454,9 @@ fn encode_spawn(
     }
     if precompiled.is_some() {
         flags |= SPAWN_AOT_FLAG_PRECOMPILED;
+    }
+    if limits.wasi_lite_enabled() {
+        flags |= SPAWN_FLAG_WASI_LITE;
     }
     let mut out = Vec::with_capacity(
         77 + wasm.len()
@@ -494,10 +523,13 @@ fn decode_spawn(
         .read_bytes(max_module_bytes.min(wasos_protocol::ABI_MAX_MODULE_BYTES))?
         .to_vec();
     let aot_flags = c.read_u8()?;
-    if aot_flags & !(SPAWN_AOT_FLAG_CAPTURE | SPAWN_AOT_FLAG_PRECOMPILED) != 0 {
+    if aot_flags & !(SPAWN_AOT_FLAG_CAPTURE | SPAWN_AOT_FLAG_PRECOMPILED | SPAWN_FLAG_WASI_LITE)
+        != 0
+    {
         return Err(invalid_data("flags AOT inválidos"));
     }
     let capture_aot = aot_flags & SPAWN_AOT_FLAG_CAPTURE != 0;
+    let wasi_lite = aot_flags & SPAWN_FLAG_WASI_LITE != 0;
     let precompiled = if aot_flags & SPAWN_AOT_FLAG_PRECOMPILED != 0 {
         Some(
             c.read_bytes(wasos_protocol::ABI_MAX_AOT_ARTIFACT_BYTES)?
@@ -520,6 +552,7 @@ fn decode_spawn(
     .and_then(|l| l.with_max_module_bytes(max_module_bytes))
     .and_then(|l| l.with_timeouts(max_init_ms, max_frame_ms))
     .and_then(|l| l.with_max_guest_threads(max_guest_threads))
+    .map(|l| l.with_wasi_lite(wasi_lite))
     .map_err(|_| invalid_data("límites ABI inválidos"))?;
     Ok((owner, width, height, limits, wasm, precompiled, capture_aot))
 }
@@ -893,10 +926,11 @@ fn decode_frame_report_with_shm(
 }
 
 /// Parser estricto de argumentos extra tras `--abi-child`.
-/// Acepta opcionalmente `--shm-slots` (máx. 1 vez) y `--threads=<N>` (máx. 1 vez,
-/// con `1 <= N <= ABI_MAX_GUEST_THREADS`).
-pub fn parse_abi_child_args(args: &[OsString]) -> Result<(bool, u32), ()> {
+/// Acepta opcionalmente `--shm-slots` (máx. 1 vez), `--aot-fd` (máx. 1 vez)
+/// y `--threads=<N>` (máx. 1 vez, con `1 <= N <= ABI_MAX_GUEST_THREADS`).
+pub fn parse_abi_child_args_ext(args: &[OsString]) -> Result<(bool, bool, u32), ()> {
     let mut shm = false;
+    let mut aot_fd = false;
     let mut threads: Option<u32> = None;
     for arg in args {
         let Some(text) = arg.to_str() else {
@@ -907,6 +941,11 @@ pub fn parse_abi_child_args(args: &[OsString]) -> Result<(bool, u32), ()> {
                 return Err(());
             }
             shm = true;
+        } else if text == "--aot-fd" {
+            if aot_fd {
+                return Err(());
+            }
+            aot_fd = true;
         } else if let Some(val) = text.strip_prefix("--threads=") {
             if threads.is_some() || val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(());
@@ -920,64 +959,69 @@ pub fn parse_abi_child_args(args: &[OsString]) -> Result<(bool, u32), ()> {
             return Err(());
         }
     }
-    Ok((shm, threads.unwrap_or(0)))
+    Ok((shm, aot_fd, threads.unwrap_or(0)))
 }
 
-/// Punto de entrada unificado para `--abi-child [--shm-slots] [--threads=N]`.
+/// Parser de compatibilidad que devuelve `(shm_slots, max_threads)`.
+pub fn parse_abi_child_args(args: &[OsString]) -> Result<(bool, u32), ()> {
+    let (shm, aot_fd, max_threads) = parse_abi_child_args_ext(args)?;
+    if aot_fd {
+        return Err(());
+    }
+    Ok((shm, max_threads))
+}
+
+/// Punto de entrada unificado para `--abi-child [--shm-slots] [--aot-fd] [--threads=N]`.
 pub fn run_abi_child_from_args(args: &[OsString]) -> ExitCode {
-    let Ok((shm, max_threads)) = parse_abi_child_args(args) else {
+    let Ok((shm, has_aot_fd, max_threads)) = parse_abi_child_args_ext(args) else {
         return ExitCode::FAILURE;
     };
-    if shm {
-        run_abi_child_shm_stdio_with_threads(max_threads)
-    } else {
-        run_abi_child_stdio_with_threads(max_threads)
-    }
+    run_abi_child_inner(shm, has_aot_fd, max_threads)
 }
 
 /// Bucle principal del subproceso aislado de una instancia `wasos_v0` (`--abi-child`).
 pub fn run_abi_child_stdio() -> ExitCode {
-    run_abi_child_stdio_with_threads(0)
+    run_abi_child_inner(false, false, 0)
 }
 
 /// Bucle principal del subproceso aislado con pool opcional de hilos guest pre-creados.
 pub fn run_abi_child_stdio_with_threads(max_threads: u32) -> ExitCode {
-    let cfg = SandboxConfig {
-        cpu_limit_secs: Some(ABI_CPU_LIMIT_SECS),
-        allowed_extra_fds: &[],
-        setup_mount_isolation: true,
-    };
-    let Ok((ticker, pool)) = apply_sandbox_with_config_and_hook(cfg, || {
-        let ticker = EpochTicker::new()?;
-        let pool = GuestThreadPool::new(max_threads)?;
-        Ok((ticker, pool))
-    }) else {
-        return ExitCode::FAILURE;
-    };
-    let mut stdin = io::stdin().lock();
-    let mut stdout = io::stdout().lock();
-    if serve_abi_stdio_with_shm_and_threads(&mut stdin, &mut stdout, None, &ticker, pool).is_ok() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    run_abi_child_inner(false, false, max_threads)
 }
 
 /// Bucle principal del subproceso aislado con dos slots `memfd` (`--abi-child --shm-slots`).
 pub fn run_abi_child_shm_stdio() -> ExitCode {
-    run_abi_child_shm_stdio_with_threads(0)
+    run_abi_child_inner(true, false, 0)
 }
 
 /// Bucle principal del subproceso aislado con `memfd` y pool opcional de hilos guest.
 pub fn run_abi_child_shm_stdio_with_threads(max_threads: u32) -> ExitCode {
+    run_abi_child_inner(true, false, max_threads)
+}
+
+fn run_abi_child_inner(shm: bool, has_aot_fd: bool, max_threads: u32) -> ExitCode {
     const SHM_FDS: &[i32] = &[ABI_SHM_SLOT0_FD, ABI_SHM_SLOT1_FD];
-    // Mapear y validar sellos de los memfd antes de activar seccomp (que bloquea `fcntl`).
-    let Ok(mut slots) = ChildSharedSlots::from_inherited_fds() else {
-        return ExitCode::FAILURE;
+    // Mapear y validar sellos del memfd AOT antes de seccomp; `map_inherited_ro` cierra el FD.
+    let inherited_aot = if has_aot_fd {
+        let Ok(mapped) = MappedAotArtifact::map_inherited_ro(ABI_AOT_FD) else {
+            return ExitCode::FAILURE;
+        };
+        Some(mapped)
+    } else {
+        None
+    };
+    // Mapear y validar sellos de los memfd de frames antes de activar seccomp (que bloquea `fcntl`).
+    let mut slots = if shm {
+        let Ok(s) = ChildSharedSlots::from_inherited_fds() else {
+            return ExitCode::FAILURE;
+        };
+        Some(s)
+    } else {
+        None
     };
     let cfg = SandboxConfig {
         cpu_limit_secs: Some(ABI_CPU_LIMIT_SECS),
-        allowed_extra_fds: SHM_FDS,
+        allowed_extra_fds: if shm { SHM_FDS } else { &[] },
         setup_mount_isolation: true,
     };
     let Ok((ticker, pool)) = apply_sandbox_with_config_and_hook(cfg, || {
@@ -992,7 +1036,8 @@ pub fn run_abi_child_shm_stdio_with_threads(max_threads: u32) -> ExitCode {
     if serve_abi_stdio_with_shm_and_threads(
         &mut stdin,
         &mut stdout,
-        Some(&mut slots),
+        slots.as_mut(),
+        inherited_aot,
         &ticker,
         pool,
     )
@@ -2361,6 +2406,141 @@ impl<R: Read, W: Write> GpuBridge for ChildGpuBridge<'_, R, W> {
         }
     }
 
+    fn create_render_target(
+        &mut self,
+        _session: SessionId,
+        desc: GpuTextureDesc,
+    ) -> Result<GpuHandle, GpuError> {
+        let mut payload = Vec::with_capacity(12);
+        payload.extend_from_slice(&desc.width.to_le_bytes());
+        payload.extend_from_slice(&desc.height.to_le_bytes());
+        payload.extend_from_slice(&(desc.format as u32).to_le_bytes());
+        match self
+            .0
+            .rpc_call(OP_BRIDGE_GPU_CREATE_RENDER_TARGET, payload)
+            .map_err(|_| GpuError::DeviceUnavailable)?
+        {
+            AbiBridgeOutcome::Ok(data) if data.len() == 5 && data[0] == 1 => {
+                Ok(GpuHandle(u32::from_le_bytes([
+                    data[1], data[2], data[3], data[4],
+                ])))
+            }
+            AbiBridgeOutcome::Ok(data) if data.len() == 2 && data[0] == 2 => {
+                Err(decode_gpu_error(data[1]).unwrap_or(GpuError::RenderFailed))
+            }
+            AbiBridgeOutcome::Unavailable => Err(GpuError::Unavailable),
+            AbiBridgeOutcome::Denied => Err(GpuError::PermissionDenied),
+            AbiBridgeOutcome::InvalidInput => Err(GpuError::InvalidArgument),
+            _ => Err(GpuError::RenderFailed),
+        }
+    }
+
+    fn create_bind_group(
+        &mut self,
+        _session: SessionId,
+        entries: &[GpuBindGroupEntry],
+    ) -> Result<GpuHandle, GpuError> {
+        let mut payload = Vec::with_capacity(1 + entries.len() * 12);
+        payload.push(entries.len() as u8);
+        for e in entries {
+            payload.extend_from_slice(&e.binding.to_le_bytes());
+            payload.extend_from_slice(&(e.kind as u32).to_le_bytes());
+            payload.extend_from_slice(&e.handle.0.to_le_bytes());
+        }
+        match self
+            .0
+            .rpc_call(OP_BRIDGE_GPU_CREATE_BIND_GROUP, payload)
+            .map_err(|_| GpuError::DeviceUnavailable)?
+        {
+            AbiBridgeOutcome::Ok(data) if data.len() == 5 && data[0] == 1 => {
+                Ok(GpuHandle(u32::from_le_bytes([
+                    data[1], data[2], data[3], data[4],
+                ])))
+            }
+            AbiBridgeOutcome::Ok(data) if data.len() == 2 && data[0] == 2 => {
+                Err(decode_gpu_error(data[1]).unwrap_or(GpuError::RenderFailed))
+            }
+            AbiBridgeOutcome::Unavailable => Err(GpuError::Unavailable),
+            AbiBridgeOutcome::Denied => Err(GpuError::PermissionDenied),
+            AbiBridgeOutcome::InvalidInput => Err(GpuError::InvalidArgument),
+            _ => Err(GpuError::RenderFailed),
+        }
+    }
+
+    fn create_bind_group_pipeline(
+        &mut self,
+        _session: SessionId,
+        desc: GpuPipelineDesc,
+        bind_groups: &[GpuHandle],
+    ) -> Result<GpuHandle, GpuError> {
+        let flags = u8::from(desc.depth_test)
+            | (u8::from(desc.cull_back) << 1)
+            | (u8::from(desc.alpha_blend) << 2)
+            | (u8::from(desc.line_list) << 3);
+        let mut payload = Vec::with_capacity(10 + bind_groups.len() * 4);
+        payload.extend_from_slice(&desc.shader.0.to_le_bytes());
+        payload.extend_from_slice(&(desc.vertex_layout as u32).to_le_bytes());
+        payload.push(flags);
+        payload.push(bind_groups.len() as u8);
+        for bg in bind_groups {
+            payload.extend_from_slice(&bg.0.to_le_bytes());
+        }
+        match self
+            .0
+            .rpc_call(OP_BRIDGE_GPU_CREATE_BIND_GROUP_PIPELINE, payload)
+            .map_err(|_| GpuError::DeviceUnavailable)?
+        {
+            AbiBridgeOutcome::Ok(data) if data.len() == 5 && data[0] == 1 => {
+                Ok(GpuHandle(u32::from_le_bytes([
+                    data[1], data[2], data[3], data[4],
+                ])))
+            }
+            AbiBridgeOutcome::Ok(data) if data.len() == 2 && data[0] == 2 => {
+                Err(decode_gpu_error(data[1]).unwrap_or(GpuError::RenderFailed))
+            }
+            AbiBridgeOutcome::Unavailable => Err(GpuError::Unavailable),
+            AbiBridgeOutcome::Denied => Err(GpuError::PermissionDenied),
+            AbiBridgeOutcome::InvalidInput => Err(GpuError::InvalidArgument),
+            _ => Err(GpuError::RenderFailed),
+        }
+    }
+
+    fn create_compute_pipeline(
+        &mut self,
+        _session: SessionId,
+        shader: GpuHandle,
+        entry_point: &str,
+        bind_groups: &[GpuHandle],
+    ) -> Result<GpuHandle, GpuError> {
+        let entry_bytes = entry_point.as_bytes();
+        let mut payload = Vec::with_capacity(6 + entry_bytes.len() + bind_groups.len() * 4);
+        payload.extend_from_slice(&shader.0.to_le_bytes());
+        payload.push(entry_bytes.len() as u8);
+        payload.extend_from_slice(entry_bytes);
+        payload.push(bind_groups.len() as u8);
+        for bg in bind_groups {
+            payload.extend_from_slice(&bg.0.to_le_bytes());
+        }
+        match self
+            .0
+            .rpc_call(OP_BRIDGE_GPU_CREATE_COMPUTE_PIPELINE, payload)
+            .map_err(|_| GpuError::DeviceUnavailable)?
+        {
+            AbiBridgeOutcome::Ok(data) if data.len() == 5 && data[0] == 1 => {
+                Ok(GpuHandle(u32::from_le_bytes([
+                    data[1], data[2], data[3], data[4],
+                ])))
+            }
+            AbiBridgeOutcome::Ok(data) if data.len() == 2 && data[0] == 2 => {
+                Err(decode_gpu_error(data[1]).unwrap_or(GpuError::RenderFailed))
+            }
+            AbiBridgeOutcome::Unavailable => Err(GpuError::Unavailable),
+            AbiBridgeOutcome::Denied => Err(GpuError::PermissionDenied),
+            AbiBridgeOutcome::InvalidInput => Err(GpuError::InvalidArgument),
+            _ => Err(GpuError::RenderFailed),
+        }
+    }
+
     fn create_shader(&mut self, _session: SessionId, wgsl: &str) -> Result<GpuHandle, GpuError> {
         match self
             .0
@@ -2700,13 +2880,14 @@ fn serve_abi_stdio_with_shm(
     ticker: &EpochTicker,
 ) -> io::Result<()> {
     let pool = GuestThreadPool::new(0)?;
-    serve_abi_stdio_with_shm_and_threads(input, output, shm_slots, ticker, pool)
+    serve_abi_stdio_with_shm_and_threads(input, output, shm_slots, None, ticker, pool)
 }
 
 fn serve_abi_stdio_with_shm_and_threads(
     input: &mut impl Read,
     output: &mut impl Write,
     mut shm_slots: Option<&mut ChildSharedSlots>,
+    mut inherited_aot: Option<MappedAotArtifact>,
     ticker: &EpochTicker,
     thread_pool: Arc<GuestThreadPool>,
 ) -> io::Result<()> {
@@ -2744,6 +2925,7 @@ fn serve_abi_stdio_with_shm_and_threads(
                     )?;
                     continue;
                 }
+                let inherited_bytes = inherited_aot.take();
                 let spawn_res = {
                     let bus = ChildIpcBus::new(input, output, &mut next_bridge_corr);
                     let mut child_gpu = ChildGpuBridge(&bus);
@@ -2755,13 +2937,16 @@ fn serve_abi_stdio_with_shm_and_threads(
                     let mut child_clipboard = ChildClipboardBridge(&bus);
                     let mut child_media = ChildMediaBridge(&bus);
                     let mut child_storage = ChildStorageBridge(&bus);
+                    let effective_precompiled = precompiled
+                        .as_deref()
+                        .or_else(|| inherited_bytes.as_ref().map(MappedAotArtifact::as_bytes));
                     ValidatedAbiModule::parse_with_limits(&wasm, &limits).and_then(|validated| {
                         let engine = AbiInstance::build_engine(&limits)?;
                         let (module, captured_aot, aot_used) =
                             AbiInstance::compile_or_deserialize_module(
                                 &engine,
                                 &validated,
-                                precompiled.as_deref(),
+                                effective_precompiled,
                                 capture_aot,
                             )?;
                         let inst = AbiInstance::instantiate_module_with_threads(
@@ -2800,7 +2985,7 @@ fn serve_abi_stdio_with_shm_and_threads(
                             AbiRpcKind::HostReply,
                             OP_REP_ERR,
                             corr,
-                            vec![encode_error(err)],
+                            encode_error_payload(err),
                         )?;
                         if stuck {
                             let _ = output.flush();
@@ -2874,7 +3059,7 @@ fn serve_abi_stdio_with_shm_and_threads(
                             AbiRpcKind::HostReply,
                             OP_REP_ERR,
                             corr,
-                            vec![encode_error(err)],
+                            encode_error_payload(err),
                         )?;
                         if stuck {
                             let _ = output.flush();
@@ -2882,6 +3067,40 @@ fn serve_abi_stdio_with_shm_and_threads(
                         }
                     }
                 }
+            }
+            OP_PRECOMPILE_AOT => {
+                let (_owner, _width, _height, limits, wasm, _precompiled, _capture_aot) =
+                    decode_spawn(&payload)?;
+                let compile_res =
+                    ValidatedAbiModule::parse_with_limits(&wasm, &limits).and_then(|validated| {
+                        let engine = AbiInstance::build_engine(&limits)?;
+                        let (_module, captured_aot, _aot_used) =
+                            AbiInstance::compile_or_deserialize_module(
+                                &engine, &validated, None, true,
+                            )?;
+                        Ok(captured_aot.unwrap_or_default())
+                    });
+                match compile_res {
+                    Ok(cwasm) => {
+                        write_frame(
+                            output,
+                            AbiRpcKind::HostReply,
+                            OP_REP_PRECOMPILE_OK,
+                            corr,
+                            cwasm,
+                        )?;
+                    }
+                    Err(err) => {
+                        write_frame(
+                            output,
+                            AbiRpcKind::HostReply,
+                            OP_REP_ERR,
+                            corr,
+                            vec![encode_error(err)],
+                        )?;
+                    }
+                }
+                return Ok(());
             }
             OP_DESTROY => {
                 drop(instance);
@@ -2935,6 +3154,7 @@ impl ChildProcess {
         args: &[OsString],
         transport_mode: FrameTransportMode,
         force_deny_ns: bool,
+        aot_fd: Option<&SealedAotArtifact>,
     ) -> Result<Self, AbiError> {
         let mut launch_args = args.to_vec();
         let shm = match transport_mode {
@@ -2949,12 +3169,17 @@ impl ChildProcess {
             }
             FrameTransportMode::InlinePipe => None,
         };
-        let extra_fds_owned = shm.as_ref().map(ParentSharedSlots::extra_fds);
-        let extra_fds: &[(i32, i32)] = match extra_fds_owned.as_ref() {
-            Some(pair) => pair,
-            None => &[],
-        };
-        let mut child = spawn_isolated_process(program, &launch_args, extra_fds, force_deny_ns)
+        let mut extra_fds: Vec<(i32, i32)> = Vec::with_capacity(3);
+        if let Some(s) = shm.as_ref() {
+            extra_fds.extend_from_slice(&s.extra_fds());
+        }
+        if let Some(aot) = aot_fd {
+            if !launch_args.iter().any(|a| a == "--aot-fd") {
+                launch_args.push(OsString::from("--aot-fd"));
+            }
+            extra_fds.push((aot.raw_fd(), ABI_AOT_FD));
+        }
+        let mut child = spawn_isolated_process(program, &launch_args, &extra_fds, force_deny_ns)
             .map_err(|_| AbiError::Unavailable)?;
         let pid = child.id();
         let stdin = child.stdin.take().ok_or_else(|| {
@@ -2989,6 +3214,7 @@ impl ChildProcess {
         args: &[OsString],
         transport_mode: FrameTransportMode,
         force_deny_ns: bool,
+        _aot_fd: Option<&SealedAotArtifact>,
     ) -> Result<Self, AbiError> {
         if force_deny_ns || transport_mode == FrameTransportMode::SharedMemfd {
             return Err(AbiError::Unavailable);
@@ -3163,6 +3389,83 @@ impl Drop for ChildProcess {
     fn drop(&mut self) {
         self.kill_and_wait();
     }
+}
+
+/// Compila un módulo `.wasm` a artefacto AOT (`.cwasm`) dentro de un subproceso
+/// aislado `wasos-abi-child` (`seccomp-bpf` + namespaces), permitiendo cancelar
+/// en cualquier instante mediante `cancel` (matando inmediatamente el PID hijo).
+pub fn precompile_aot_in_child_cancellable(
+    program: &std::path::Path,
+    limits: AbiLimits,
+    wasm: &[u8],
+    timeout: Duration,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<u8>, AbiError> {
+    use std::sync::atomic::Ordering;
+    let effective_limits = limits.validate()?;
+    let payload = encode_spawn(SessionId(0), 1, 1, effective_limits, wasm, None, true)
+        .map_err(|_| AbiError::InvalidModule)?;
+    let args = vec![OsString::from("--abi-child")];
+    let mut process = ChildProcess::spawn(
+        &program.to_path_buf(),
+        &args,
+        FrameTransportMode::InlinePipe,
+        false,
+        None,
+    )?;
+    let deadline = Instant::now() + timeout;
+    let frame =
+        make_frame(AbiRpcKind::HostCommand, OP_PRECOMPILE_AOT, 1, payload).map_err(|_| {
+            process.kill_and_wait();
+            AbiError::InvalidModule
+        })?;
+    let res = (|| {
+        let stdin = process.stdin.as_mut().ok_or(AbiError::ExecutionFailed)?;
+        write_frame_deadline(stdin, &frame, deadline).map_err(|_| AbiError::Timeout)?;
+        let stdout = process.stdout.as_mut().ok_or(AbiError::ExecutionFailed)?;
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(AbiError::Timeout);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(AbiError::Timeout);
+            }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            {
+                use std::os::unix::io::AsRawFd;
+                let mut pfd = libc::pollfd {
+                    fd: stdout.as_raw_fd(),
+                    events: libc::POLLIN | libc::POLLHUP | libc::POLLERR,
+                    revents: 0,
+                };
+                let slice_ms = (deadline - now).as_millis().min(80) as libc::c_int;
+                // SAFETY: `pfd` apunta a un descriptor de tubería abierto.
+                let rc = unsafe { libc::poll(&mut pfd, 1, slice_ms) };
+                if rc < 0 {
+                    let err = io::Error::last_os_error();
+                    if err.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(AbiError::ExecutionFailed);
+                }
+                if rc == 0 {
+                    continue;
+                }
+            }
+            let reply = read_frame_deadline(stdout, deadline).map_err(|_| AbiError::Timeout)?;
+            return match reply.header.op {
+                OP_REP_PRECOMPILE_OK => Ok(reply.payload),
+                OP_REP_ERR => {
+                    let code = reply.payload.first().copied().unwrap_or(15);
+                    Err(decode_error(code).unwrap_or(AbiError::ExecutionFailed))
+                }
+                _ => Err(AbiError::ExecutionFailed),
+            };
+        }
+    })();
+    process.kill_and_wait();
+    res
 }
 
 struct ManagedProcessInstance {
@@ -3398,13 +3701,33 @@ impl ProcessAbiManager {
             .checked_add(1)
             .ok_or(AbiError::InstanceLimitExceeded)?;
 
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let sealed_aot = match precompiled {
+            Some(cwasm)
+                if !cwasm.is_empty()
+                    && cwasm.len() <= wasos_protocol::ABI_MAX_AOT_ARTIFACT_BYTES =>
+            {
+                SealedAotArtifact::create_from_bytes(cwasm).ok()
+            }
+            _ => None,
+        };
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        let sealed_aot: Option<SealedAotArtifact> = None;
+
+        // En Linux x86_64 el artefacto `.cwasm` se entrega por `memfd` sellado (`ABI_AOT_FD`),
+        // evitando copiar `100+ MiB` dentro de la trama `OP_SPAWN` de la tubería IPC (AOT02).
+        let pipe_precompiled = if sealed_aot.is_some() {
+            None
+        } else {
+            precompiled
+        };
         let payload = encode_spawn(
             owner,
             width,
             height,
             effective_limits,
             bytes,
-            precompiled,
+            pipe_precompiled,
             capture_aot,
         )
         .map_err(|_| AbiError::InvalidModule)?;
@@ -3420,12 +3743,20 @@ impl ProcessAbiManager {
             &spawn_args,
             self.transport_mode,
             self.force_deny_ns,
+            sealed_aot.as_ref(),
         )?;
+        drop(sealed_aot);
+        let spawn_timeout =
+            if effective_limits.max_module_bytes > wasos_protocol::ABI_DEFAULT_MODULE_BYTES {
+                self.spawn_timeout.max(HEAVY_SPAWN_TIMEOUT)
+            } else {
+                self.spawn_timeout
+            };
         let (rep_tag, rep_payload) = match process.exchange_with_dispatcher(
             owner,
             OP_SPAWN,
             payload,
-            self.spawn_timeout,
+            spawn_timeout,
             self.rpc_limits,
             dispatcher,
         ) {
@@ -3459,9 +3790,9 @@ impl ProcessAbiManager {
                 );
                 Ok((id, captured_aot, aot_used))
             }
-            OP_REP_ERR if rep_payload.len() == 1 => {
+            OP_REP_ERR => {
                 process.kill_and_wait();
-                Err(decode_error(rep_payload[0]).unwrap_or(AbiError::ExecutionFailed))
+                Err(decode_error_payload(&rep_payload).unwrap_or(AbiError::ExecutionFailed))
             }
             _ => {
                 process.kill_and_wait();
@@ -3578,7 +3909,7 @@ impl ProcessAbiManager {
                     }
                 }
             }
-            OP_REP_ERR if rep_payload.len() == 1 => decode_error(rep_payload[0])
+            OP_REP_ERR => decode_error_payload(&rep_payload)
                 .map_err(|_| {
                     if let Some(mut dead) = self.instances.remove(&id.0) {
                         self.used_aggregate_surface_bytes = self

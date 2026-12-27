@@ -6,6 +6,20 @@ use crate::net::NetUrl;
 use crate::shell::{TabId, VerifiedOrigin, is_disallowed_format_or_control};
 
 pub const ABI_MODULE: &str = "wasos_v0";
+pub const WASI_LITE_MODULE: &str = "wasi_snapshot_preview1";
+pub const ABI_DEFAULT_WASI_LITE: bool = false;
+pub const WASI_LITE_MAX_RANDOM_BYTES: usize = 64 * 1024;
+pub const WASI_LITE_MAX_IOVS: usize = 16;
+pub const WASI_ERRNO_SUCCESS: u16 = 0;
+pub const WASI_ERRNO_BADF: u16 = 8;
+pub const WASI_ERRNO_FAULT: u16 = 21;
+pub const WASI_ERRNO_INVAL: u16 = 28;
+pub const WASI_ERRNO_IO: u16 = 29;
+pub const WASI_ERRNO_NOSYS: u16 = 52;
+pub const WASI_CLOCK_REALTIME: u32 = 0;
+pub const WASI_CLOCK_MONOTONIC: u32 = 1;
+pub const WASI_STDOUT_FD: u32 = 1;
+pub const WASI_STDERR_FD: u32 = 2;
 /// Export opcional () -> () que solo se inspecciona, nunca se ejecuta.
 pub const ABI_ON_DEMAND: &str = "wasos_on_demand";
 pub const ABI_EVENT_BYTES: usize = 16;
@@ -22,10 +36,10 @@ pub const ABI_DEFAULT_MODULE_BYTES: usize = 8 * 1024 * 1024;
 pub const ABI_MAX_MODULE_BYTES: usize = 32 * 1024 * 1024;
 pub const ABI_DEFAULT_GLOBAL_RAM_BUDGET_BYTES: usize = 512 * 1024 * 1024;
 pub const ABI_DEFAULT_GLOBAL_VRAM_BUDGET_BYTES: usize = 256 * 1024 * 1024;
-pub const ABI_MAX_AOT_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
+pub const ABI_MAX_AOT_ARTIFACT_BYTES: usize = 128 * 1024 * 1024;
 pub const ABI_DEFAULT_AOT_CACHE_MAX_ENTRIES: usize = 64;
 pub const ABI_DEFAULT_AOT_CACHE_MAX_ENTRY_BYTES: usize = ABI_MAX_AOT_ARTIFACT_BYTES;
-pub const ABI_DEFAULT_AOT_CACHE_MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+pub const ABI_DEFAULT_AOT_CACHE_MAX_TOTAL_BYTES: usize = 512 * 1024 * 1024;
 pub const ABI_MAX_FUEL_PER_INIT: u64 = 1_000_000_000;
 pub const ABI_MAX_FUEL_PER_FRAME: u64 = 1_000_000_000;
 pub const ABI_DEFAULT_INIT_MS: u32 = 1_000;
@@ -231,6 +245,7 @@ pub enum AbiError {
     InstanceNotFound,
     WrongOwner,
     ExecutionFailed,
+    Exited(i32),
     Unavailable,
 }
 
@@ -262,6 +277,7 @@ impl AbiError {
             AbiError::ExecutionFailed => {
                 format!("fallo de ejecucion o cuota RAM ({mem_mib} MiB)")
             }
+            AbiError::Exited(code) => format!("la aplicacion solicito salir (codigo {code})"),
             AbiError::InvalidSurfaceDimensions => format!(
                 "superficie invalida (max {}x{})",
                 limits.max_surface_width, limits.max_surface_height
@@ -328,6 +344,7 @@ pub struct AbiLimits {
     pub max_log_bytes: usize,
     pub max_logs_per_frame: usize,
     pub max_guest_threads: u32,
+    pub wasi_lite: bool,
 }
 
 impl AbiLimits {
@@ -355,6 +372,7 @@ impl AbiLimits {
             max_log_bytes,
             max_logs_per_frame,
             max_guest_threads: ABI_DEFAULT_GUEST_THREADS,
+            wasi_lite: ABI_DEFAULT_WASI_LITE,
         }
         .validate()
     }
@@ -395,6 +413,15 @@ impl AbiLimits {
 
     pub const fn wasm_threads_enabled(&self) -> bool {
         self.max_guest_threads > 0
+    }
+
+    pub const fn with_wasi_lite(mut self, enabled: bool) -> Self {
+        self.wasi_lite = enabled;
+        self
+    }
+
+    pub const fn wasi_lite_enabled(&self) -> bool {
+        self.wasi_lite
     }
 
     pub const fn validate(&self) -> Result<Self, AbiError> {
@@ -449,6 +476,7 @@ impl AbiLimits {
             max_log_bytes: 256,
             max_logs_per_frame: 16,
             max_guest_threads: ABI_HEAVY_GUEST_THREADS,
+            wasi_lite: ABI_DEFAULT_WASI_LITE,
         }
     }
 
@@ -488,6 +516,7 @@ impl Default for AbiLimits {
             max_log_bytes: 256,
             max_logs_per_frame: 16,
             max_guest_threads: ABI_DEFAULT_GUEST_THREADS,
+            wasi_lite: ABI_DEFAULT_WASI_LITE,
         }
     }
 }

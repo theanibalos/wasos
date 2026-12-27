@@ -17,7 +17,7 @@ Workspace independiente del navegador para crear y publicar aplicaciones `.wasm`
   - Red: `net::{fetch_start, fetch_poll, fetch_cancel, ws_open, ws_send, ws_recv, ws_close}`
   - Recursos `.wasman`: `resources::{info, read_start, read_poll, read_cancel}`
   - Media: `media::{open, info, set_paused, set_volume, video_planes, seek, poll_frame, release_frame, close}`
-  - GPU (WGSL/wgpu): `gpu::{CommandBuffer, VertexLayout, TextureFormat, PIPELINE_*, create_buffer, write_buffer, create_texture, write_texture, create_shader, create_pipeline, create_texture_pipeline, submit, destroy}`
+  - GPU (WGSL/wgpu, `GP07`): `gpu::{CommandBuffer, VertexLayout, BufferUsage, TextureFormat, BindEntryKind, BindGroupEntry, PIPELINE_*, create_buffer, write_buffer, create_texture, write_texture, create_render_target, create_bind_group, create_bind_group_pipeline, create_compute_pipeline, create_shader, create_pipeline, create_texture_pipeline, submit, destroy}`
   - Servidor local loopback (`127.0.0.1`): `local::{listen, accept, recv, send, close_conn, close_listener}`
 - **`template/`** — Plantilla mínima interactiva en Rust `#![no_std]` sin heap, lista para clonar y editar.
 - **`template-alloc/`** — Plantilla opcional `no_std + alloc` (`Vec`, `String`) con `use_default_allocator!()` y `Canvas::scroll_y` (`copy_within`), ideal para portar crates Rust/C existentes sin WASI.

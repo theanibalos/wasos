@@ -12,6 +12,7 @@ mod storage;
 mod surface;
 mod threads;
 mod validate;
+mod wasi_lite;
 
 pub(crate) use epoch::EpochTicker;
 pub use manager::AbiManager;
@@ -110,6 +111,7 @@ pub(super) struct AbiHostState {
     pub(super) thread_module: Option<Module>,
     pub(super) frame_deadline: Option<Instant>,
     pub(super) has_stuck_thread: bool,
+    pub(super) wasi_exit_code: Option<i32>,
 }
 
 struct HostBridgeScope<'a> {
@@ -147,6 +149,14 @@ pub(crate) struct AbiInstance {
     limits: AbiLimits,
     frame_fn: TypedFunc<i32, ()>,
     on_demand: bool,
+}
+
+pub(super) const fn max_table_elements(limits: &AbiLimits) -> usize {
+    if limits.max_module_bytes > wasos_protocol::ABI_DEFAULT_MODULE_BYTES {
+        65_536
+    } else {
+        16_384
+    }
 }
 
 impl AbiInstance {
@@ -248,6 +258,7 @@ impl AbiInstance {
         fs::register_fs_and_clipboard_hostcalls(&mut linker)?;
         media::register_media_hostcalls(&mut linker)?;
         storage::register_storage_hostcalls(&mut linker)?;
+        wasi_lite::register_wasi_lite_hostcalls(&mut linker, limits.wasi_lite_enabled())?;
 
         let (shared_memory, thread_pool, thread_module) =
             prepare_shared_memory_and_pool(engine, &module, &limits, None)?;
@@ -257,7 +268,7 @@ impl AbiInstance {
             .memories(1)
             .memory_size(limits.max_memory_bytes)
             .tables(1)
-            .table_elements(256)
+            .table_elements(max_table_elements(&limits))
             .trap_on_grow_failure(true)
             .build();
         let state = AbiHostState {
@@ -306,6 +317,7 @@ impl AbiInstance {
             thread_module,
             frame_deadline: None,
             has_stuck_thread: false,
+            wasi_exit_code: None,
         };
         let mut store = Store::new(engine, state);
         if let Some(shared_mem) = shared_memory {
@@ -441,6 +453,7 @@ impl AbiInstance {
         fs::register_fs_and_clipboard_hostcalls(&mut linker)?;
         media::register_media_hostcalls(&mut linker)?;
         storage::register_storage_hostcalls(&mut linker)?;
+        wasi_lite::register_wasi_lite_hostcalls(&mut linker, limits.wasi_lite_enabled())?;
 
         let (shared_memory, thread_pool, thread_module) =
             prepare_shared_memory_and_pool(engine, module, &limits, external_pool)?;
@@ -450,7 +463,7 @@ impl AbiInstance {
             .memories(1)
             .memory_size(limits.max_memory_bytes)
             .tables(1)
-            .table_elements(256)
+            .table_elements(max_table_elements(&limits))
             .trap_on_grow_failure(true)
             .build();
         let state = AbiHostState {
@@ -499,6 +512,7 @@ impl AbiInstance {
             thread_module,
             frame_deadline: None,
             has_stuck_thread: false,
+            wasi_exit_code: None,
         };
         let mut store = Store::new(engine, state);
         if let Some(shared_mem) = shared_memory {
@@ -1214,6 +1228,9 @@ fn prepare_shared_memory_and_pool(
 }
 
 fn map_wasm_err(err: wasmtime::Error) -> AbiError {
+    if let Some(exit) = err.downcast_ref::<wasi_lite::WasiProcExit>() {
+        return AbiError::Exited(exit.0);
+    }
     match err.downcast_ref::<Trap>() {
         Some(Trap::Interrupt) => AbiError::Timeout,
         Some(Trap::OutOfFuel) => AbiError::OutOfFuel,

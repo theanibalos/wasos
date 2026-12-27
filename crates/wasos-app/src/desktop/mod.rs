@@ -3,9 +3,9 @@ mod loader;
 mod tests;
 
 use loader::{
-    DEFAULT_DOCKER_INDEX, EMBEDDED_WELCOME_WASM, clamp_content_size, format_entry_url, is_web_url,
-    load_local_into_tab, load_url_into_tab, open_desktop_tab, open_dropped_wasm_tab,
-    poll_active_native_pick,
+    DEFAULT_DOCKER_INDEX, DroppedWasmOutcome, EMBEDDED_WELCOME_WASM, clamp_content_size,
+    format_entry_url, is_web_url, load_local_into_tab, load_url_into_tab, open_desktop_tab,
+    open_dropped_wasm_heavy_tab, open_dropped_wasm_tab, poll_active_native_pick,
 };
 
 use crate::Host;
@@ -16,11 +16,137 @@ use wasos_protocol::{AbiError, AbiEvent, AbiEventKind, AbiFrameReport, VerifiedO
 enum PendingHostConfirm {
     ExternalNav(String),
     LocalPort(u16),
+    PurgeAotCache,
     HeavyProfile {
         target: String,
         is_url: bool,
+        open_new_tab: bool,
         reason: String,
     },
+}
+
+struct ActiveLoadingJob {
+    target_path: String,
+    file_name: String,
+    size_bytes: u64,
+    wasm_bytes: Vec<u8>,
+    started_at: std::time::Instant,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: Receiver<Result<Vec<u8>, AbiError>>,
+}
+
+fn default_aot_cache_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|h| h.join(".cache"))
+        })
+        .map(|root| root.join("wasos").join("aot"))
+}
+
+pub(super) fn enable_default_aot_cache_at(
+    host: &Host,
+    aot_dir: &std::path::Path,
+    purge: bool,
+    disable: bool,
+) -> bool {
+    if purge {
+        if aot_dir.exists()
+            && host
+                .enable_aot_cache(aot_dir, wasos_protocol::AotCacheLimits::default())
+                .is_ok()
+        {
+            let _ = host.clear_aot_cache();
+        }
+        if disable {
+            let _ = host.disable_aot_cache();
+            return false;
+        }
+    }
+    if disable {
+        return false;
+    }
+    host.enable_aot_cache(aot_dir, wasos_protocol::AotCacheLimits::default())
+        .is_ok()
+}
+
+fn enable_default_aot_cache(host: &Host) {
+    let purge = std::env::var_os("WASOS_PURGE_AOT_CACHE").is_some_and(|v| v == "1");
+    let disable = std::env::var_os("WASOS_NO_AOT_CACHE").is_some_and(|v| v == "1");
+    if let Some(aot_dir) = default_aot_cache_dir() {
+        let _ = enable_default_aot_cache_at(host, &aot_dir, purge, disable);
+    }
+}
+
+fn start_heavy_loading_job(
+    host: &Host,
+    target_path: &str,
+    cfg: wasos_protocol::DisplayConfig,
+    csize: (u32, u32),
+    tabs: &mut Vec<DesktopTab>,
+    active_idx: &mut usize,
+    mem_budget: &mut wasos_protocol::MultiTabMemoryBudget,
+    bg_scheduler: &wasos_protocol::BackgroundTabScheduler,
+) -> Option<ActiveLoadingJob> {
+    let path = std::path::Path::new(target_path);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("app.wasm")
+        .to_owned();
+    let wasm_bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(_) => {
+            tabs[*active_idx].alert = Some(format!("ERROR LEYENDO {}", path.display()));
+            return None;
+        }
+    };
+    let heavy_limits = wasos_protocol::AbiLimits::heavy_app_profile();
+    // Si ya está en caché AOT, abrir de inmediato sin mostrar barra de compilación.
+    if host.has_aot_artifact(&wasm_bytes, Some(heavy_limits)) {
+        if let Err(msg) = open_dropped_wasm_heavy_tab(
+            host,
+            cfg,
+            csize,
+            tabs,
+            active_idx,
+            mem_budget,
+            bg_scheduler,
+            target_path,
+        ) {
+            tabs[*active_idx].alert = Some(msg);
+        }
+        return None;
+    }
+    let size_bytes = wasm_bytes.len() as u64;
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel_thread = std::sync::Arc::clone(&cancel);
+    let program = super::abi::abi_child_binary();
+    let bytes_for_thread = wasm_bytes.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let res = wasos_worker::precompile_aot_in_child_cancellable(
+            &program,
+            heavy_limits,
+            &bytes_for_thread,
+            std::time::Duration::from_secs(180),
+            &cancel_thread,
+        );
+        let _ = tx.send(res);
+    });
+    Some(ActiveLoadingJob {
+        target_path: target_path.to_owned(),
+        file_name,
+        size_bytes,
+        wasm_bytes,
+        started_at: std::time::Instant::now(),
+        cancel,
+        rx,
+    })
 }
 
 fn build_confirm_modal_spec(
@@ -46,17 +172,44 @@ fn build_confirm_modal_spec(
             deny_label: "Rechazar".to_owned(),
             accent: wasos_display::ModalAccent::Amber,
         },
-        PendingHostConfirm::HeavyProfile { reason, .. } => wasos_display::ConfirmModalSpec {
-            badge: "PERFIL PESADO".to_owned(),
-            title: "¿Activar perfil de alto consumo?".to_owned(),
-            subtitle: origin_url.to_owned(),
-            body: format!(
-                "{reason}. Se ampliará la cuota de esta pestaña a 256 MiB de RAM y 32 MiB de módulo Wasm."
-            ),
-            accept_label: "Activar".to_owned(),
-            deny_label: "Mantener estándar".to_owned(),
-            accent: wasos_display::ModalAccent::Amber,
+        PendingHostConfirm::PurgeAotCache => wasos_display::ConfirmModalSpec {
+            badge: "CACHE AOT".to_owned(),
+            title: "¿Purgar caché AOT en disco?".to_owned(),
+            subtitle: default_aot_cache_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "~/.cache/wasos/aot".to_owned()),
+            body: "Se eliminarán todos los artefactos .cwasm compilados para liberar espacio y borrar el historial local de módulos pesados. No borra archivos ni datos guardados.".to_owned(),
+            accept_label: "Purgar".to_owned(),
+            deny_label: "Cancelar".to_owned(),
+            accent: wasos_display::ModalAccent::Red,
         },
+        PendingHostConfirm::HeavyProfile {
+            target,
+            open_new_tab,
+            reason,
+            ..
+        } => {
+            let subtitle = if *open_new_tab {
+                std::path::Path::new(target)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(target.as_str())
+                    .to_owned()
+            } else {
+                origin_url.to_owned()
+            };
+            wasos_display::ConfirmModalSpec {
+                badge: "PERFIL PESADO".to_owned(),
+                title: "¿Activar perfil de alto consumo?".to_owned(),
+                subtitle,
+                body: format!(
+                    "{reason}. Se ampliará la cuota de esta pestaña a 256 MiB de RAM y 32 MiB de módulo Wasm."
+                ),
+                accept_label: "Activar".to_owned(),
+                deny_label: "Mantener estándar".to_owned(),
+                accent: wasos_display::ModalAccent::Amber,
+            }
+        }
     }
 }
 
@@ -379,6 +532,7 @@ fn step_active_tab_frame(
                 *pending_confirm = Some(PendingHostConfirm::HeavyProfile {
                     target: tab.url.clone(),
                     is_url: is_web_url(&tab.url),
+                    open_new_tab: false,
                     reason: detail,
                 });
             }
@@ -694,7 +848,9 @@ pub(super) fn run_desktop_window(
     let mut address_editing = false;
     let mut address_editor = wasos_display::AddressEditor::new();
     let mut pending_confirm: Option<PendingHostConfirm> = None;
+    let mut loading_job: Option<ActiveLoadingJob> = None;
     let mut active_pick: Option<ActiveNativePick> = None;
+    enable_default_aot_cache(&host);
     let mut last_opened_pick_id: Option<wasos_protocol::FilePickRequestId> = None;
     let mut active_ime_composing = false;
     let mut aot_flash_until_ms: Option<u64> = None;
@@ -796,7 +952,12 @@ pub(super) fn run_desktop_window(
         wait_for_input = false;
         for ev in events {
             match ev {
-                DisplayEvent::Quit => break 'desktop,
+                DisplayEvent::Quit => {
+                    if let Some(job) = loading_job.take() {
+                        job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    break 'desktop;
+                }
                 DisplayEvent::WindowResized { width, height } => {
                     let target = clamp_content_size(width, height);
                     for tab in &mut tabs {
@@ -1001,6 +1162,40 @@ pub(super) fn run_desktop_window(
                             "SEGUNDO PLANO PAUSADO: se congelara al cambiar de pestana (Ctrl+B)"
                                 .to_owned(),
                         );
+                    }
+                }
+                DisplayEvent::ToggleWasiLite => {
+                    let active_tab = &mut tabs[active_idx];
+                    let current = host
+                        .session_abi_limits(active_tab.session)
+                        .map(|l| l.wasi_lite_enabled())
+                        .unwrap_or(false);
+                    match host.set_session_wasi_lite(active_tab.session, !current) {
+                        Ok(updated) => {
+                            let state = if updated.wasi_lite_enabled() {
+                                "ACTIVO (solo 8 funciones sin disco ni red; pulsa R para recargar)"
+                            } else {
+                                "DESACTIVADO (pulsa R para recargar)"
+                            };
+                            active_tab.alert = Some(format!("WASI-LITE {state} (Ctrl+Shift+U)"));
+                        }
+                        Err(_) => {
+                            active_tab.alert = Some(
+                                "ERROR: no se pudo cambiar WASI-LITE en esta pestana".to_owned(),
+                            );
+                        }
+                    }
+                }
+                DisplayEvent::PurgeAotCache => {
+                    if loading_job.is_none() && pending_confirm.is_none() {
+                        let confirm = PendingHostConfirm::PurgeAotCache;
+                        window.set_confirm_modal(Some(build_confirm_modal_spec(
+                            &confirm,
+                            tabs[active_idx].origin.as_str(),
+                        )));
+                        pending_confirm = Some(confirm);
+                        window.set_mouse_captured(false);
+                        let _ = host.enter_host_dialog();
                     }
                 }
                 DisplayEvent::SwitchTabNext => {
@@ -1375,36 +1570,84 @@ pub(super) fn run_desktop_window(
                                     }
                                 }
                             }
-                            PendingHostConfirm::HeavyProfile { target, is_url, .. } => {
+                            PendingHostConfirm::PurgeAotCache => match host.clear_aot_cache() {
+                                Ok(true) => {
+                                    tabs[active_idx].alert = Some(
+                                        "CACHE AOT PURGADA: artefactos .cwasm eliminados"
+                                            .to_owned(),
+                                    );
+                                }
+                                Ok(false) => {
+                                    tabs[active_idx].alert =
+                                        Some("CACHE AOT: desactivada o sin artefactos".to_owned());
+                                }
+                                Err(_) => {
+                                    tabs[active_idx].alert =
+                                        Some("ERROR: no se pudo purgar la cache AOT".to_owned());
+                                }
+                            },
+                            PendingHostConfirm::HeavyProfile {
+                                target,
+                                is_url,
+                                open_new_tab,
+                                ..
+                            } => {
                                 let csize = window.content_size();
-                                let _ = try_confirm_heavy_profile_with_budget(
-                                    &host,
-                                    &mut tabs,
-                                    active_idx,
-                                    &mut mem_budget,
-                                    &bg_scheduler,
-                                    |tab| {
-                                        if is_url {
-                                            let known = url_hashes.get(&target).copied();
-                                            load_url_into_tab(
-                                                &host,
-                                                csize,
-                                                tab,
-                                                &mut url_hashes,
-                                                &target,
-                                                false,
-                                                known,
-                                            );
-                                        } else {
-                                            load_local_into_tab(&host, csize, tab, &target);
-                                        }
-                                    },
-                                );
+                                if open_new_tab {
+                                    loading_job = start_heavy_loading_job(
+                                        &host,
+                                        &target,
+                                        cfg,
+                                        csize,
+                                        &mut tabs,
+                                        &mut active_idx,
+                                        &mut mem_budget,
+                                        &bg_scheduler,
+                                    );
+                                    if loading_job.is_some() {
+                                        window.set_mouse_captured(false);
+                                        let _ = host.enter_host_dialog();
+                                    }
+                                } else {
+                                    let _ = try_confirm_heavy_profile_with_budget(
+                                        &host,
+                                        &mut tabs,
+                                        active_idx,
+                                        &mut mem_budget,
+                                        &bg_scheduler,
+                                        |tab| {
+                                            if is_url {
+                                                let known = url_hashes.get(&target).copied();
+                                                load_url_into_tab(
+                                                    &host,
+                                                    csize,
+                                                    tab,
+                                                    &mut url_hashes,
+                                                    &target,
+                                                    false,
+                                                    known,
+                                                );
+                                            } else {
+                                                load_local_into_tab(&host, csize, tab, &target);
+                                            }
+                                        },
+                                    );
+                                }
                             }
                         }
                     }
                 }
                 DisplayEvent::HostDeny => {
+                    if let Some(job) = loading_job.take() {
+                        job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                        window.set_loading_modal(None);
+                        if !host_dialog && active_pick.is_none() && pending_confirm.is_none() {
+                            let _ = host.leave_host_dialog();
+                        }
+                        tabs[active_idx].alert =
+                            Some("CANCELADO: compilacion del modulo cancelada".to_owned());
+                        continue;
+                    }
                     if let Some(confirm) = pending_confirm.take() {
                         window.set_confirm_modal(None);
                         if !host_dialog && active_pick.is_none() {
@@ -1417,6 +1660,9 @@ pub(super) fn run_desktop_window(
                             PendingHostConfirm::LocalPort(port) => format!(
                                 "CANCELADO: servicio local 127.0.0.1:{port} rechazado por usuario"
                             ),
+                            PendingHostConfirm::PurgeAotCache => {
+                                "CANCELADO: cache AOT conservada".to_owned()
+                            }
                             PendingHostConfirm::HeavyProfile { .. } => {
                                 "CANCELADO: se mantiene cuota estandar (64 MiB RAM / 8 MiB .wasm)"
                                     .to_owned()
@@ -1494,9 +1740,19 @@ pub(super) fn run_desktop_window(
                         &mut active_idx,
                         &raw_path,
                     ) {
-                        Ok(idx) => {
+                        Ok(DroppedWasmOutcome::Opened(idx)) => {
                             let ram = tab_budget_ram_bytes(&host, &tabs[idx]);
                             mem_budget.record(tabs[idx].tab, ram, 0);
+                        }
+                        Ok(DroppedWasmOutcome::NeedsHeavyProfile { path, reason }) => {
+                            pending_confirm = Some(PendingHostConfirm::HeavyProfile {
+                                target: path,
+                                is_url: false,
+                                open_new_tab: true,
+                                reason,
+                            });
+                            window.set_mouse_captured(false);
+                            let _ = host.enter_host_dialog();
                         }
                         Err(msg) => {
                             tabs[active_idx].alert = Some(msg);
@@ -1647,6 +1903,78 @@ pub(super) fn run_desktop_window(
                     TabFrameOutcome::Idle | TabFrameOutcome::GlobalUnavailable(_) => {}
                 }
             }
+        }
+
+        // Completar compilación AOT asíncrona en segundo plano sin congelar la UI.
+        if let Some(job) = loading_job.as_ref()
+            && let Ok(res) = job.rx.try_recv()
+        {
+            let job = loading_job.take().unwrap();
+            window.set_loading_modal(None);
+            if !host_dialog && active_pick.is_none() && pending_confirm.is_none() {
+                let _ = host.leave_host_dialog();
+            }
+            match res {
+                Ok(cwasm) => {
+                    let heavy_limits = wasos_protocol::AbiLimits::heavy_app_profile();
+                    let cached = if !cwasm.is_empty() {
+                        host.store_aot_artifact(&job.wasm_bytes, Some(heavy_limits), &cwasm)
+                            .is_ok()
+                    } else {
+                        false
+                    };
+                    if !cached {
+                        tabs[active_idx].alert = Some(format!(
+                            "ERROR CACHE AOT: {} no cupo en cache ({:.2} MiB / {} MiB)",
+                            job.file_name,
+                            cwasm.len() as f64 / (1024.0 * 1024.0),
+                            wasos_protocol::ABI_MAX_AOT_ARTIFACT_BYTES / (1024 * 1024)
+                        ));
+                    } else {
+                        eprintln!(
+                            "wasos-aot: {} compilado y cacheado ({:.2} MiB) en {:.1} s",
+                            job.file_name,
+                            cwasm.len() as f64 / (1024.0 * 1024.0),
+                            job.started_at.elapsed().as_secs_f32()
+                        );
+                        let csize = window.content_size();
+                        if let Err(msg) = open_dropped_wasm_heavy_tab(
+                            &host,
+                            cfg,
+                            csize,
+                            &mut tabs,
+                            &mut active_idx,
+                            &mut mem_budget,
+                            &bg_scheduler,
+                            &job.target_path,
+                        ) {
+                            tabs[active_idx].alert = Some(msg);
+                        }
+                    }
+                }
+                Err(err) => {
+                    let heavy_limits = wasos_protocol::AbiLimits::heavy_app_profile();
+                    tabs[active_idx].alert = Some(format!(
+                        "ERROR COMPILANDO {}: {}",
+                        job.file_name,
+                        err.diagnostic_es(&heavy_limits)
+                    ));
+                }
+            }
+        }
+
+        if let Some(job) = loading_job.as_ref() {
+            let elapsed_ms = job.started_at.elapsed().as_millis() as u64;
+            let mib = job.size_bytes as f64 / (1024.0 * 1024.0);
+            window.set_loading_modal(Some(wasos_display::LoadingModalSpec {
+                badge: "CARGANDO".to_owned(),
+                title: "Compilando modulo pesado...".to_owned(),
+                subtitle: format!("{} ({mib:.2} MiB)", job.file_name),
+                status: "Cranelift en sandbox aislado (la proxima apertura usara cache AOT)"
+                    .to_owned(),
+                elapsed_ms,
+                progress: None,
+            }));
         }
 
         let mut input_us = 0;
@@ -1904,7 +2232,10 @@ pub(super) fn run_desktop_window(
             pressed: None,
             can_go_back: true,
             can_go_forward: true,
-            loading_progress: None,
+            loading_progress: loading_job.as_ref().map(|j| {
+                let cycle = ((j.started_at.elapsed().as_millis() % 1800) as f32) / 1800.0;
+                0.15 + 0.70 * (0.5 - 0.5 * (cycle * 2.0 * std::f32::consts::PI).cos())
+            }),
             aot_flash,
             ui_scale: 1.0,
         };
@@ -1939,6 +2270,9 @@ pub(super) fn run_desktop_window(
                         "CONFIRMAR SERVICIO LOCAL 127.0.0.1:{port} (pasara a MODO LOCAL)? [Enter] Si / [Esc] No"
                     )
                 }
+                PendingHostConfirm::PurgeAotCache => {
+                    "PURGAR CACHE AOT EN DISCO? [Enter] Si / [Esc] No".to_owned()
+                }
                 PendingHostConfirm::HeavyProfile { reason, .. } => {
                     format!(
                         "PERFIL PESADO (256 MiB RAM / 32 MiB .wasm): {reason} [Enter] Si / [Esc] No"
@@ -1956,7 +2290,7 @@ pub(super) fn run_desktop_window(
         }
         let media_gpu = host.media_has_active_gpu_playback(active.session);
         let gpu_dirty = active.gpu_scene_dirty;
-        let animating = window.is_animating(now_ms) || aot_flash > 0.01;
+        let animating = window.is_animating(now_ms) || aot_flash > 0.01 || loading_job.is_some();
         let gpu_frame_key = (
             active.session,
             active.instance,
@@ -1969,7 +2303,7 @@ pub(super) fn run_desktop_window(
             (
                 bar.egress_mode,
                 bar.background_pinned,
-                pending_confirm.is_some(),
+                pending_confirm.is_some() || loading_job.is_some(),
             ),
             (
                 bar.address_text.clone(),
@@ -1993,8 +2327,12 @@ pub(super) fn run_desktop_window(
             0
         };
         let media_advanced = media_gpu && last_media_frames != Some((active.session, media_frames));
-        let need_gpu_render =
-            submitted || presented_2d || gpu_dirty || chrome_changed || media_advanced;
+        let need_gpu_render = submitted
+            || presented_2d
+            || gpu_dirty
+            || chrome_changed
+            || media_advanced
+            || loading_job.is_some();
         let chrome = (gpu_local && need_gpu_render).then(|| {
             wasos_display::render_chrome_rgba_with_ui(
                 w,
@@ -2004,10 +2342,40 @@ pub(super) fn run_desktop_window(
                 &active_chrome_ui,
             )
         });
-        let modal_rgba = (gpu_local && modal_spec.is_some()).then(|| {
-            let spec = modal_spec.as_ref().unwrap();
-            wasos_display::render_confirm_modal_rgba(w, h - chrome_h, spec, &modal_ui)
-        });
+        let modal_rgba = if gpu_local {
+            if let Some(spec) = modal_spec.as_ref() {
+                Some(wasos_display::render_confirm_modal_rgba(
+                    w,
+                    h - chrome_h,
+                    spec,
+                    &modal_ui,
+                ))
+            } else {
+                loading_job.as_ref().map(|job| {
+                    let elapsed_ms = job.started_at.elapsed().as_millis() as u64;
+                    let mib = job.size_bytes as f64 / (1024.0 * 1024.0);
+                    let spec = wasos_display::LoadingModalSpec {
+                        badge: "CARGANDO".to_owned(),
+                        title: "Compilando modulo pesado...".to_owned(),
+                        subtitle: format!("{} ({mib:.2} MiB)", job.file_name),
+                        status:
+                            "Cranelift en sandbox aislado (la proxima apertura usara cache AOT)"
+                                .to_owned(),
+                        elapsed_ms,
+                        progress: None,
+                    };
+                    wasos_display::render_loading_modal_rgba(
+                        w,
+                        h - chrome_h,
+                        &spec,
+                        modal_ui.hover == Some(wasos_display::ModalHit::Deny),
+                        modal_ui.pressed == Some(wasos_display::ModalHit::Deny),
+                    )
+                })
+            }
+        } else {
+            None
+        };
         let render_start = measure.then(std::time::Instant::now);
         let mut composited_process = false;
         let mut rendered = !gpu_local;

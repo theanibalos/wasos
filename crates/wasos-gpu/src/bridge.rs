@@ -2,8 +2,8 @@
 
 use crate::{GpuBufferResource, GpuService, GpuShaderResource, block_on};
 use wasos_protocol::{
-    GpuBridge, GpuBufferUsage, GpuCommand, GpuError, GpuHandle, GpuPipelineDesc, GpuVertexLayout,
-    SessionId, decode_gpu_commands,
+    GpuBindGroupEntry, GpuBridge, GpuBufferUsage, GpuCommand, GpuError, GpuHandle, GpuPipelineDesc,
+    GpuVertexLayout, SessionId, decode_gpu_commands,
 };
 
 impl GpuBridge for GpuService {
@@ -54,6 +54,12 @@ impl GpuBridge for GpuService {
             GpuBufferUsage::Vertex => wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             GpuBufferUsage::Uniform => wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             GpuBufferUsage::Index => wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            GpuBufferUsage::Storage => {
+                wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::INDEX
+            }
         };
         let buffer = state.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -148,6 +154,41 @@ impl GpuBridge for GpuService {
         GpuService::create_texture_pipeline(self, session, desc, planes)
     }
 
+    fn create_render_target(
+        &mut self,
+        session: SessionId,
+        desc: wasos_protocol::GpuTextureDesc,
+    ) -> Result<GpuHandle, GpuError> {
+        GpuService::create_render_target(self, session, desc)
+    }
+
+    fn create_bind_group(
+        &mut self,
+        session: SessionId,
+        entries: &[GpuBindGroupEntry],
+    ) -> Result<GpuHandle, GpuError> {
+        self.build_bind_group(session, entries)
+    }
+
+    fn create_bind_group_pipeline(
+        &mut self,
+        session: SessionId,
+        desc: GpuPipelineDesc,
+        bind_groups: &[GpuHandle],
+    ) -> Result<GpuHandle, GpuError> {
+        self.build_bind_group_pipeline(session, desc, bind_groups)
+    }
+
+    fn create_compute_pipeline(
+        &mut self,
+        session: SessionId,
+        shader: GpuHandle,
+        entry_point: &str,
+        bind_groups: &[GpuHandle],
+    ) -> Result<GpuHandle, GpuError> {
+        self.build_compute_pipeline(session, shader, entry_point, bind_groups)
+    }
+
     fn create_shader(&mut self, session: SessionId, wgsl: &str) -> Result<GpuHandle, GpuError> {
         if wgsl.is_empty() {
             return Err(GpuError::ShaderInvalid);
@@ -223,11 +264,124 @@ impl GpuBridge for GpuService {
         let mut cur_layout: Option<GpuVertexLayout> = None;
         let mut cur_vbuf_size: Option<usize> = None;
         let mut cur_ibuf_size: Option<usize> = None;
+        let mut in_compute_pass = false;
+        let mut in_offscreen_pass = false;
+        let mut cur_render_sigs: Option<&[Vec<(u32, wasos_protocol::GpuBindEntryKind)>]> = None;
+        let mut cur_compute_sigs: Option<&[Vec<(u32, wasos_protocol::GpuBindEntryKind)>]> = None;
 
         for cmd in &cmds {
             match *cmd {
-                GpuCommand::Clear { .. } | GpuCommand::SetScissorRect { .. } => {}
+                GpuCommand::BeginComputePass => {
+                    if in_compute_pass || in_offscreen_pass {
+                        return Err(GpuError::MalformedCommandStream);
+                    }
+                    in_compute_pass = true;
+                    cur_compute_sigs = None;
+                }
+                GpuCommand::EndComputePass => {
+                    if !in_compute_pass {
+                        return Err(GpuError::MalformedCommandStream);
+                    }
+                    in_compute_pass = false;
+                    cur_compute_sigs = None;
+                }
+                GpuCommand::SetComputePipeline(h) => {
+                    if !in_compute_pass {
+                        return Err(GpuError::MalformedCommandStream);
+                    }
+                    let cp = state
+                        .compute_pipelines
+                        .get(&h.0)
+                        .ok_or(GpuError::InvalidHandle)?;
+                    if cp.owner != session {
+                        return Err(GpuError::PermissionDenied);
+                    }
+                    cur_compute_sigs = Some(&cp.bgl_signatures);
+                }
+                GpuCommand::DispatchWorkgroups { x, y, z } => {
+                    if !in_compute_pass || cur_compute_sigs.is_none() || x == 0 || y == 0 || z == 0
+                    {
+                        return Err(GpuError::MalformedCommandStream);
+                    }
+                }
+                GpuCommand::BeginRenderPassOffscreen { color, depth, .. } => {
+                    if in_compute_pass || in_offscreen_pass {
+                        return Err(GpuError::MalformedCommandStream);
+                    }
+                    let ct = state
+                        .textures
+                        .get(&color.0)
+                        .ok_or(GpuError::InvalidHandle)?;
+                    if ct.owner != session {
+                        return Err(GpuError::PermissionDenied);
+                    }
+                    if !ct.render_attachment || !ct.desc.format.is_color() {
+                        return Err(GpuError::InvalidArgument);
+                    }
+                    if depth.0 != 0 {
+                        let dt = state
+                            .textures
+                            .get(&depth.0)
+                            .ok_or(GpuError::InvalidHandle)?;
+                        if dt.owner != session {
+                            return Err(GpuError::PermissionDenied);
+                        }
+                        if !dt.render_attachment
+                            || !dt.desc.format.is_depth()
+                            || dt.desc.width != ct.desc.width
+                            || dt.desc.height != ct.desc.height
+                        {
+                            return Err(GpuError::InvalidArgument);
+                        }
+                    }
+                    in_offscreen_pass = true;
+                    cur_layout = None;
+                    cur_vbuf_size = None;
+                    cur_ibuf_size = None;
+                    cur_render_sigs = None;
+                }
+                GpuCommand::EndRenderPass => {
+                    if !in_offscreen_pass {
+                        return Err(GpuError::MalformedCommandStream);
+                    }
+                    in_offscreen_pass = false;
+                    cur_layout = None;
+                    cur_vbuf_size = None;
+                    cur_ibuf_size = None;
+                    cur_render_sigs = None;
+                }
+                GpuCommand::Clear { .. } => {
+                    if in_compute_pass || in_offscreen_pass {
+                        return Err(GpuError::MalformedCommandStream);
+                    }
+                }
+                GpuCommand::SetScissorRect { .. } | GpuCommand::SetViewport { .. } => {
+                    if in_compute_pass {
+                        return Err(GpuError::MalformedCommandStream);
+                    }
+                }
+                GpuCommand::SetBindGroup { group, bind_group } => {
+                    let bg = state
+                        .bind_groups
+                        .get(&bind_group.0)
+                        .ok_or(GpuError::InvalidHandle)?;
+                    if bg.owner != session {
+                        return Err(GpuError::PermissionDenied);
+                    }
+                    let sigs = if in_compute_pass {
+                        cur_compute_sigs.ok_or(GpuError::MalformedCommandStream)?
+                    } else {
+                        cur_render_sigs.ok_or(GpuError::MalformedCommandStream)?
+                    };
+                    let expected = sigs.get(group as usize).ok_or(GpuError::InvalidArgument)?;
+                    if expected != &bg.signature {
+                        return Err(GpuError::InvalidArgument);
+                    }
+                }
                 GpuCommand::SetPipeline(h) => {
+                    if in_compute_pass {
+                        return Err(GpuError::MalformedCommandStream);
+                    }
                     let pl = state.pipelines.get(&h.0).ok_or(GpuError::InvalidHandle)?;
                     if pl.owner != session {
                         return Err(GpuError::PermissionDenied);
@@ -235,8 +389,12 @@ impl GpuBridge for GpuService {
                     textured_without_uniform =
                         pl.textures.as_ref().is_some_and(|t| !t.with_uniform);
                     cur_layout = Some(pl.layout);
+                    cur_render_sigs = Some(&pl.bgl_signatures);
                 }
                 GpuCommand::SetVertexBuffer { buffer, .. } => {
+                    if in_compute_pass {
+                        return Err(GpuError::MalformedCommandStream);
+                    }
                     let buf = state
                         .buffers
                         .get(&buffer.0)
@@ -244,13 +402,13 @@ impl GpuBridge for GpuService {
                     if buf.owner != session {
                         return Err(GpuError::PermissionDenied);
                     }
-                    if buf.usage != GpuBufferUsage::Vertex {
+                    if !matches!(buf.usage, GpuBufferUsage::Vertex | GpuBufferUsage::Storage) {
                         return Err(GpuError::InvalidArgument);
                     }
                     cur_vbuf_size = Some(buf.size);
                 }
                 GpuCommand::SetUniformBuffer { buffer, .. } => {
-                    if textured_without_uniform {
+                    if in_compute_pass || textured_without_uniform {
                         return Err(GpuError::InvalidArgument);
                     }
                     let buf = state
@@ -265,6 +423,9 @@ impl GpuBridge for GpuService {
                     }
                 }
                 GpuCommand::SetIndexBuffer { buffer } => {
+                    if in_compute_pass {
+                        return Err(GpuError::MalformedCommandStream);
+                    }
                     let buf = state
                         .buffers
                         .get(&buffer.0)
@@ -272,7 +433,7 @@ impl GpuBridge for GpuService {
                     if buf.owner != session {
                         return Err(GpuError::PermissionDenied);
                     }
-                    if buf.usage != GpuBufferUsage::Index {
+                    if !matches!(buf.usage, GpuBufferUsage::Index | GpuBufferUsage::Storage) {
                         return Err(GpuError::InvalidArgument);
                     }
                     cur_ibuf_size = Some(buf.size);
@@ -281,6 +442,9 @@ impl GpuBridge for GpuService {
                     vertex_count,
                     first_vertex,
                 } => {
+                    if in_compute_pass {
+                        return Err(GpuError::MalformedCommandStream);
+                    }
                     let layout = cur_layout.ok_or(GpuError::MalformedCommandStream)?;
                     let vbuf_size = cur_vbuf_size.ok_or(GpuError::MalformedCommandStream)?;
                     let end_v = first_vertex
@@ -297,6 +461,9 @@ impl GpuBridge for GpuService {
                     index_count,
                     first_index,
                 } => {
+                    if in_compute_pass {
+                        return Err(GpuError::MalformedCommandStream);
+                    }
                     let _ = cur_layout.ok_or(GpuError::MalformedCommandStream)?;
                     let _ = cur_vbuf_size.ok_or(GpuError::MalformedCommandStream)?;
                     let ibuf_size = cur_ibuf_size.ok_or(GpuError::MalformedCommandStream)?;
@@ -311,6 +478,9 @@ impl GpuBridge for GpuService {
                     }
                 }
             }
+        }
+        if in_compute_pass || in_offscreen_pass {
+            return Err(GpuError::MalformedCommandStream);
         }
 
         self.pending_frames.insert(session.0, cmds);
@@ -333,7 +503,17 @@ impl GpuBridge for GpuService {
             }
             let size = tex.size;
             state.textures.remove(&handle.0);
-            // Los bind groups retienen vistas. Invalidar también las pipelines dependientes.
+            // Los bind groups retienen vistas. Invalidar también las pipelines y bind groups dependientes.
+            let before_bg = state.bind_groups.len();
+            let mut removed_bgs = Vec::new();
+            state.bind_groups.retain(|id, bg| {
+                let drop_it = bg.textures.contains(&handle);
+                if drop_it {
+                    removed_bgs.push(GpuHandle(*id));
+                }
+                !drop_it
+            });
+            let removed_bg_count = before_bg - state.bind_groups.len();
             let before = state.pipelines.len();
             state.pipelines.retain(|_, pl| {
                 !pl.textures
@@ -341,14 +521,22 @@ impl GpuBridge for GpuService {
                     .is_some_and(|t| t.planes.contains(&handle))
             });
             let removed = before - state.pipelines.len();
-            if removed > 0 && self.pending_frames.get(&session.0).is_some_and(|cmds| {
-                cmds.iter().any(|cmd| matches!(cmd, GpuCommand::SetPipeline(h) if !state.pipelines.contains_key(&h.0)))
+            if self.pending_frames.get(&session.0).is_some_and(|cmds| {
+                cmds.iter().any(|cmd| match cmd {
+                    GpuCommand::SetPipeline(h) => !state.pipelines.contains_key(&h.0),
+                    GpuCommand::SetBindGroup { bind_group, .. } => removed_bgs.contains(bind_group),
+                    GpuCommand::BeginRenderPassOffscreen { color, depth, .. } => {
+                        *color == handle || *depth == handle
+                    }
+                    _ => false,
+                })
             }) {
                 self.pending_frames.remove(&session.0);
             }
             self.total_vram_bytes -= size;
             if let Some(c) = self.session_counts.get_mut(&session.0) {
-                c.pipelines -= removed;
+                c.pipelines = c.pipelines.saturating_sub(removed);
+                c.bind_groups = c.bind_groups.saturating_sub(removed_bg_count);
                 c.textures -= 1;
                 c.vram_bytes -= size;
             }
@@ -360,10 +548,62 @@ impl GpuBridge for GpuService {
             }
             let size = buf.size;
             state.buffers.remove(&handle.0);
+            let before_bg = state.bind_groups.len();
+            let mut removed_bgs = Vec::new();
+            state.bind_groups.retain(|id, bg| {
+                let drop_it = bg.buffers.contains(&handle);
+                if drop_it {
+                    removed_bgs.push(GpuHandle(*id));
+                }
+                !drop_it
+            });
+            let removed_bg_count = before_bg - state.bind_groups.len();
+            if !removed_bgs.is_empty()
+                && self.pending_frames.get(&session.0).is_some_and(|cmds| {
+                    cmds.iter().any(|cmd| {
+                        matches!(cmd, GpuCommand::SetBindGroup { bind_group, .. } if removed_bgs.contains(bind_group))
+                    })
+                })
+            {
+                self.pending_frames.remove(&session.0);
+            }
             self.total_vram_bytes = self.total_vram_bytes.saturating_sub(size);
             if let Some(c) = self.session_counts.get_mut(&session.0) {
                 c.buffers = c.buffers.saturating_sub(1);
+                c.bind_groups = c.bind_groups.saturating_sub(removed_bg_count);
                 c.vram_bytes = c.vram_bytes.saturating_sub(size);
+            }
+            return Ok(());
+        }
+        if let Some(bg) = state.bind_groups.get(&handle.0) {
+            if bg.owner != session {
+                return Err(GpuError::PermissionDenied);
+            }
+            state.bind_groups.remove(&handle.0);
+            if self.pending_frames.get(&session.0).is_some_and(|cmds| {
+                cmds.iter()
+                    .any(|cmd| matches!(cmd, GpuCommand::SetBindGroup { bind_group, .. } if *bind_group == handle))
+            }) {
+                self.pending_frames.remove(&session.0);
+            }
+            if let Some(c) = self.session_counts.get_mut(&session.0) {
+                c.bind_groups = c.bind_groups.saturating_sub(1);
+            }
+            return Ok(());
+        }
+        if let Some(cp) = state.compute_pipelines.get(&handle.0) {
+            if cp.owner != session {
+                return Err(GpuError::PermissionDenied);
+            }
+            state.compute_pipelines.remove(&handle.0);
+            if self.pending_frames.get(&session.0).is_some_and(|cmds| {
+                cmds.iter()
+                    .any(|cmd| matches!(cmd, GpuCommand::SetComputePipeline(h) if *h == handle))
+            }) {
+                self.pending_frames.remove(&session.0);
+            }
+            if let Some(c) = self.session_counts.get_mut(&session.0) {
+                c.pipelines = c.pipelines.saturating_sub(1);
             }
             return Ok(());
         }

@@ -1148,6 +1148,35 @@ pub mod gpu {
         Vertex = 1,
         Uniform = 2,
         Index = 3,
+        Storage = 4,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[repr(i32)]
+    pub enum BindEntryKind {
+        UniformBuffer = 1,
+        StorageBufferReadOnly = 2,
+        StorageBufferReadWrite = 3,
+        Texture2D = 4,
+        SamplerLinear = 5,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[repr(C)]
+    pub struct BindGroupEntry {
+        pub binding: u32,
+        pub kind: u32,
+        pub handle: u32,
+    }
+
+    impl BindGroupEntry {
+        pub const fn new(binding: u32, kind: BindEntryKind, handle: i32) -> Self {
+            Self {
+                binding,
+                kind: kind as u32,
+                handle: if handle < 0 { 0 } else { handle as u32 },
+            }
+        }
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1164,6 +1193,7 @@ pub mod gpu {
     pub enum TextureFormat {
         Rgba8Unorm = 1,
         R8Unorm = 2,
+        Depth32Float = 3,
     }
 
     /// Flags para `create_pipeline` y `create_texture_pipeline`.
@@ -1244,6 +1274,74 @@ pub mod gpu {
 
         pub fn set_scissor_rect(&mut self, x: u32, y: u32, width: u32, height: u32) -> bool {
             self.push_bytes(8, &[x, y, width, height])
+        }
+
+        pub fn begin_render_pass_offscreen(
+            &mut self,
+            color: i32,
+            depth: i32,
+            clear_r: f32,
+            clear_g: f32,
+            clear_b: f32,
+            clear_a: f32,
+        ) -> bool {
+            self.push_bytes(
+                9,
+                &[
+                    color as u32,
+                    depth as u32,
+                    clear_r.to_bits(),
+                    clear_g.to_bits(),
+                    clear_b.to_bits(),
+                    clear_a.to_bits(),
+                ],
+            )
+        }
+
+        pub fn end_render_pass(&mut self) -> bool {
+            self.push_bytes(10, &[])
+        }
+
+        pub fn set_viewport(
+            &mut self,
+            x: f32,
+            y: f32,
+            width: f32,
+            height: f32,
+            min_depth: f32,
+            max_depth: f32,
+        ) -> bool {
+            self.push_bytes(
+                11,
+                &[
+                    x.to_bits(),
+                    y.to_bits(),
+                    width.to_bits(),
+                    height.to_bits(),
+                    min_depth.to_bits(),
+                    max_depth.to_bits(),
+                ],
+            )
+        }
+
+        pub fn set_bind_group(&mut self, group: u32, bind_group: i32) -> bool {
+            self.push_bytes(12, &[group, bind_group as u32])
+        }
+
+        pub fn begin_compute_pass(&mut self) -> bool {
+            self.push_bytes(13, &[])
+        }
+
+        pub fn set_compute_pipeline(&mut self, pipeline: i32) -> bool {
+            self.push_bytes(14, &[pipeline as u32])
+        }
+
+        pub fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) -> bool {
+            self.push_bytes(15, &[x, y, z])
+        }
+
+        pub fn end_compute_pass(&mut self) -> bool {
+            self.push_bytes(16, &[])
         }
     }
 
@@ -1350,6 +1448,78 @@ pub mod gpu {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = (shader, layout, flags, planes);
+            -1
+        }
+    }
+
+    pub fn create_render_target(width: i32, height: i32, format: TextureFormat) -> i32 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe { super::raw::gpu_create_render_target(width, height, format as i32) }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (width, height, format);
+            -1
+        }
+    }
+
+    pub fn create_bind_group(entries: &[BindGroupEntry]) -> i32 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe {
+                super::raw::gpu_create_bind_group(entries.as_ptr() as i32, entries.len() as i32)
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = entries;
+            -1
+        }
+    }
+
+    pub fn create_bind_group_pipeline(
+        shader: i32,
+        layout: i32,
+        flags: i32,
+        bind_groups: &[i32],
+    ) -> i32 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe {
+                super::raw::gpu_create_bind_group_pipeline(
+                    shader,
+                    layout,
+                    flags,
+                    bind_groups.as_ptr() as i32,
+                    bind_groups.len() as i32,
+                )
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (shader, layout, flags, bind_groups);
+            -1
+        }
+    }
+
+    pub fn create_compute_pipeline(shader: i32, entry: &str, bind_groups: &[i32]) -> i32 {
+        let e = entry.as_bytes();
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe {
+                super::raw::gpu_create_compute_pipeline(
+                    shader,
+                    e.as_ptr() as i32,
+                    e.len() as i32,
+                    bind_groups.as_ptr() as i32,
+                    bind_groups.len() as i32,
+                )
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (shader, e, bind_groups);
             -1
         }
     }

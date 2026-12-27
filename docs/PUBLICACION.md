@@ -23,13 +23,11 @@ La aprobación humana de publicación se registra por separado en [DECISION_PUBL
 
 ## 2. Mitigaciones JIT, kernel y canal lateral
 
-- **Sin WASI ambiental:** lista blanca estricta de imports `wasos_v0`.
+- **Sin WASI ambiental por defecto (`WASI01`):** lista blanca estricta de imports `wasos_v0` (`66` imports con `GP07`). El shim `wasi-lite` (`wasi_snapshot_preview1`, 8 funciones sin disco ni red) está desactivado por defecto (`AbiLimits::wasi_lite == false`) y solo se habilita por pestaña desde el host (`Ctrl+Shift+U`).
 - **Aislamiento de proceso por pestaña/origen (`M31`):** proveedor `wasos-abi-process (20)` por defecto en escritorio (`UI02`), sin fallback local al motor en proceso.
-- **Confinamiento Linux (`M32`):**
-  - `seccomp-bpf` estricto con incremento exacto `parent + 1` (`LX00`).
-  - Lista blanca de descriptores (`0,1,2` + `memfd` sellados `3,4`), descarte y verificación de capacidades en cero, `PR_SET_NO_NEW_PRIVS`, `PR_SET_DUMPABLE=0`, `RLIMIT_CORE=0` (`LX01`).
-  - Namespaces `user`/`net`/`mnt`/`pid` vía `clone3` + `pivot_root` en `tmpfs` solo lectura sin degradación automática (`LX02`).
-  - Presupuestos agregados de CPU, memoria y superficie entre pestañas (`LX03`).
+- **Confinamiento Linux (`M32`, `GP08`):**
+  - `wasos-abi-child`: `seccomp-bpf` estricto con incremento exacto `parent + 1` (`LX00`), lista blanca de descriptores (`0,1,2` + `memfd` sellados `3,4` + `memfd` AOT `5` en `AOT02`), capacidades en cero, `PR_SET_NO_NEW_PRIVS`, `PR_SET_DUMPABLE=0`, `RLIMIT_CORE=0` (`LX01`), namespaces `user`/`net`/`mnt`/`pid` vía `clone3` + `pivot_root` en `tmpfs` solo lectura sin degradación (`LX02`), y presupuestos agregados (`LX03`).
+  - `--gpu-child` (`GP08`): fail-closed en Linux `x86_64` exigiendo `PR_SET_PDEATHSIG(SIGKILL)`, `RLIMIT_CORE=0`, `PR_SET_DUMPABLE=0`, `PR_SET_NO_NEW_PRIVS=1`, `unshare(CLONE_NEWUSER | CLONE_NEWNET)`, lista blanca Landlock (solo libs/ICDs, `/sys`, `/proc/self` y `/dev/dri` + `/dev/nvidia*`), y `seccomp-bpf` (`TSYNC`, bloqueo de ABI x32 `>= 0x4000_0000`, `execve*`, sockets IP/paquete/vsock/bluetooth, `ptrace`, `mount`, `io_uring`, `bpf` y escalada de privilegios). Si cualquiera falla en Linux `x86_64`, el auxiliar sale con fallo antes de leer IPC o inicializar Vulkan.
 - **Canal lateral y memoria:** reloj monótono grueso en milisegundos (`time_now_ms`), separación de procesos por origen, doble slot `memfd` sellado con `0 B` RGBA en el canal de control y lectura volátil defensiva (`FB02`–`FB03`).
 - **Activación y UI confiable:** `TurnActivation` controlada exclusivamente por el padre (consumible una vez por frame y sesión, `IPC04`) y composición CPU del chrome confiable con rechazo estricto de rectángulos invasivos (`GP01`).
 - **Auxiliar multimedia sin fallback `cwd`:** `wasos-media-helper` exige ruta absoluta explícita o el binario hermano inmediato de `current_exe()`. No se busca `target/wasos-media-helper` relativo al directorio de trabajo.
@@ -68,7 +66,7 @@ La primera orden imprime los IDs registrados y termina antes de SDL, del almacen
 ## 5. Auditoría de dependencias y fuzzing
 
 - **Auditoría (`DEP01`):** `scripts/audit-deps.py` con política `scripts/deps-audit-policy.json` (responsable `seguridad-wasos`, frecuencia semanal `0 6 * * 1` y en cada cambio de dependencias, fallo cerrado si la base supera 14 días o existen avisos/excepciones caducadas). Ver [DEP01](evidence/DEP01.md).
-- **Fuzzing (`FZ01`):** arnés externo `scripts/run-fuzz.py` fuera de los binarios de producción, con corpus para los 8 objetivos (`ipc`, `abi`, `manifest`, `url`, `ws`, `mp4`, `h264`, `aac`), ejecución corta en `check_workspace()` y campaña nocturna acotada en `.github/workflows/fuzz.yml`. Ver [FZ01](evidence/FZ01.md).
+- **Fuzzing (`FZ01`, `GP08`):** arnés externo `scripts/run-fuzz.py` fuera de los binarios de producción, con corpus para los **10** objetivos (`ipc`, `abi`, `manifest`, `url`, `ws`, `mp4`, `h264`, `aac`, `gpu_cmd`, `wasi_lite`), ejecución corta en `check_workspace()` y campaña nocturna acotada en `.github/workflows/fuzz.yml`. Ver [FZ01](evidence/FZ01.md) y [GP08](evidence/GP08.md).
 
 ## 6. Rutas expuestas verificadas
 
@@ -79,7 +77,7 @@ La primera orden imprime los IDs registrados y termina antes de SDL, del almacen
 | Puentes `BR01`–`BR09` | Paridad en proceso hijo, cuotas y limpieza ante caída | [M31](evidence/M31.md) |
 | Framebuffer `memfd` | Doble slot sellado, `0 B` RGBA en control | [M32](evidence/M32.md) |
 | Auxiliar `wasos-media-helper` (`21`) | Ruta absoluta o hermano inmediato de `current_exe()` | [M31](evidence/M31.md) / [M34](evidence/M34.md) |
-| Auxiliar `--gpu-child` (`22`) | Sin Vulkan en host; habilitada en `--third-party` con DMA-BUF zero-copy, guardia DRM (`GP05`), fallback `memfd` y *circuit breaker* | [M33](evidence/M33.md) / [GP05](evidence/GP05.md) |
+| Auxiliar `--gpu-child` (`22`) | Sin Vulkan en host; fail-closed `CLONE_NEWUSER \| CLONE_NEWNET` + Landlock + `seccomp-bpf` (`GP08`), DMA-BUF zero-copy, guardia DRM (`GP05`), fallback `memfd` y *circuit breaker* | [M33](evidence/M33.md) / [GP05](evidence/GP05.md) / [GP08](evidence/GP08.md) |
 | Chrome confiable SDL3 | Validación de límites de contenido y composición CPU | [M33](evidence/M33.md) |
 
 ## 7. Incidencias, actualización y reversión

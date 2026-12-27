@@ -541,7 +541,7 @@ impl WindowPresenter {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn present_3d(
         &mut self,
-        state: &GpuDeviceState,
+        state: &mut GpuDeviceState,
         cmds: &[GpuCommand],
         win_w: u32,
         win_h: u32,

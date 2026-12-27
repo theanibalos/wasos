@@ -121,6 +121,43 @@ impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
         self.inner.create_texture_pipeline(session, desc, planes)
     }
 
+    fn create_render_target(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        desc: wasos_protocol::GpuTextureDesc,
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner.create_render_target(session, desc)
+    }
+
+    fn create_bind_group(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        entries: &[wasos_protocol::GpuBindGroupEntry],
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner.create_bind_group(session, entries)
+    }
+
+    fn create_bind_group_pipeline(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        desc: wasos_protocol::GpuPipelineDesc,
+        bind_groups: &[wasos_protocol::GpuHandle],
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner
+            .create_bind_group_pipeline(session, desc, bind_groups)
+    }
+
+    fn create_compute_pipeline(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        shader: wasos_protocol::GpuHandle,
+        entry_point: &str,
+        bind_groups: &[wasos_protocol::GpuHandle],
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner
+            .create_compute_pipeline(session, shader, entry_point, bind_groups)
+    }
+
     fn create_shader(
         &mut self,
         session: wasos_protocol::SessionId,
@@ -332,6 +369,43 @@ impl wasos_protocol::GpuBridge for GpuAdapter {
         planes: &[wasos_protocol::GpuHandle],
     ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
         self.inner.create_texture_pipeline(session, desc, planes)
+    }
+
+    fn create_render_target(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        desc: wasos_protocol::GpuTextureDesc,
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner.create_render_target(session, desc)
+    }
+
+    fn create_bind_group(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        entries: &[wasos_protocol::GpuBindGroupEntry],
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner.create_bind_group(session, entries)
+    }
+
+    fn create_bind_group_pipeline(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        desc: wasos_protocol::GpuPipelineDesc,
+        bind_groups: &[wasos_protocol::GpuHandle],
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner
+            .create_bind_group_pipeline(session, desc, bind_groups)
+    }
+
+    fn create_compute_pipeline(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        shader: wasos_protocol::GpuHandle,
+        entry_point: &str,
+        bind_groups: &[wasos_protocol::GpuHandle],
+    ) -> Result<wasos_protocol::GpuHandle, wasos_protocol::GpuError> {
+        self.inner
+            .create_compute_pipeline(session, shader, entry_point, bind_groups)
     }
 
     fn create_shader(

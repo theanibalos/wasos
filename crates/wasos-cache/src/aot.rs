@@ -218,6 +218,16 @@ impl AotDiskCache {
         for key in keys {
             let _ = remove_if_not_dir(&self.root.join(&key));
         }
+        // Limpiar también artefactos huérfanos `.tmp-*` y `*.cwasm` fuera del índice en memoria,
+        // sin seguir enlaces simbólicos ni tocar archivos ajenos.
+        if let Ok(read_dir) = fs::read_dir(&self.root) {
+            for item in read_dir.flatten() {
+                let file_name = item.file_name().to_string_lossy().into_owned();
+                if file_name.starts_with(".tmp-") || file_name.ends_with(".cwasm") {
+                    let _ = remove_if_not_dir(&item.path());
+                }
+            }
+        }
         self.entries.clear();
         self.total_bytes = 0;
     }
@@ -509,6 +519,52 @@ mod tests {
         assert_eq!(cache.stats().entries, 2);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn aot_disk_cache_clear_all_and_symlink_safety() {
+        let dir = temp_dir("clear");
+        let ext_dir = temp_dir("clear-ext");
+        let limits = AotCacheLimits::new(16, 1024 * 1024, 2 * 1024 * 1024).unwrap();
+        let fp = [0x99u8; 32];
+
+        let mut cache = AotDiskCache::open(&dir, limits).unwrap();
+        let p1 = cache.put(b"m1", fp, b"artifact-one").unwrap();
+        let _p2 = cache.put(b"m2", fp, b"artifact-two").unwrap();
+        assert_eq!(cache.stats().entries, 2);
+
+        // Archivo ajeno no debe borrarse al purgar la caché AOT.
+        let keep_file = dir.join("notes.txt");
+        fs::write(&keep_file, b"keep-me").unwrap();
+
+        // Huérfanos fuera del índice en memoria (`.tmp-*` y `*.cwasm`) sí deben limpiarse.
+        let orphan_tmp = dir.join(".tmp-orphan");
+        let orphan_cwasm = dir.join("orphan.cwasm");
+        fs::write(&orphan_tmp, b"stale-tmp").unwrap();
+        fs::write(&orphan_cwasm, b"stale-cwasm").unwrap();
+
+        // Symlink adversarial fuera del directorio no debe afectar el destino externo.
+        let external_file = ext_dir.join("secret.txt");
+        fs::write(&external_file, b"do-not-touch").unwrap();
+        #[cfg(unix)]
+        {
+            let link_path = dir.join("evil.cwasm");
+            let _ = std::os::unix::fs::symlink(&external_file, &link_path);
+        }
+
+        cache.clear_all();
+        assert_eq!(cache.stats().entries, 0);
+        assert_eq!(cache.stats().total_bytes, 0);
+        assert!(!p1.exists());
+        assert!(!orphan_tmp.exists());
+        assert!(!orphan_cwasm.exists());
+        assert!(cache.get(b"m1", fp).is_none());
+        assert!(cache.get(b"m2", fp).is_none());
+        assert_eq!(fs::read(&keep_file).unwrap(), b"keep-me");
+        assert_eq!(fs::read(&external_file).unwrap(), b"do-not-touch");
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&ext_dir);
     }
 
     #[test]

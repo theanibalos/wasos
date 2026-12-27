@@ -76,7 +76,7 @@ fn resolve_abi_child_binary_from(exe: &std::path::Path) -> std::path::PathBuf {
     exe.to_path_buf()
 }
 
-fn abi_child_binary() -> std::path::PathBuf {
+pub(super) fn abi_child_binary() -> std::path::PathBuf {
     let exe = std::env::current_exe().expect("ejecutable actual");
     resolve_abi_child_binary_from(&exe)
 }
@@ -270,8 +270,10 @@ impl wasos_worker::abi_ipc::AbiRpcDispatcher
             OP_BRIDGE_FS_DIR_PICK_CANCEL, OP_BRIDGE_FS_DIR_PICK_POLL, OP_BRIDGE_FS_DIR_PICK_START,
             OP_BRIDGE_FS_DIR_REVOKE, OP_BRIDGE_FS_EXPORT, OP_BRIDGE_FS_PICK_CANCEL,
             OP_BRIDGE_FS_PICK_POLL, OP_BRIDGE_FS_PICK_START, OP_BRIDGE_FS_READ_RANGE,
-            OP_BRIDGE_FS_REVOKE, OP_BRIDGE_FS_WRITE, OP_BRIDGE_GPU_CREATE_BUFFER,
-            OP_BRIDGE_GPU_CREATE_PIPELINE, OP_BRIDGE_GPU_CREATE_SHADER,
+            OP_BRIDGE_FS_REVOKE, OP_BRIDGE_FS_WRITE, OP_BRIDGE_GPU_CREATE_BIND_GROUP,
+            OP_BRIDGE_GPU_CREATE_BIND_GROUP_PIPELINE, OP_BRIDGE_GPU_CREATE_BUFFER,
+            OP_BRIDGE_GPU_CREATE_COMPUTE_PIPELINE, OP_BRIDGE_GPU_CREATE_PIPELINE,
+            OP_BRIDGE_GPU_CREATE_RENDER_TARGET, OP_BRIDGE_GPU_CREATE_SHADER,
             OP_BRIDGE_GPU_CREATE_TEXTURE, OP_BRIDGE_GPU_CREATE_TEXTURE_PIPELINE,
             OP_BRIDGE_GPU_DESTROY, OP_BRIDGE_GPU_SUBMIT, OP_BRIDGE_GPU_WRITE_BUFFER,
             OP_BRIDGE_GPU_WRITE_TEXTURE, OP_BRIDGE_LOCAL_ACCEPT, OP_BRIDGE_LOCAL_CLOSE_CONN,
@@ -1460,6 +1462,207 @@ impl wasos_worker::abi_ipc::AbiRpcDispatcher
                     line_list: flags & 8 != 0,
                 };
                 match bridge.create_texture_pipeline(owner, desc, &planes) {
+                    Ok(h) => {
+                        self.tracked.gpu_handles.push(h);
+                        let mut out = Vec::with_capacity(5);
+                        out.push(1);
+                        out.extend_from_slice(&h.0.to_le_bytes());
+                        AbiBridgeOutcome::Ok(out)
+                    }
+                    Err(err) => AbiBridgeOutcome::Ok(vec![2, encode_gpu_error(err)]),
+                }
+            }
+            OP_BRIDGE_GPU_CREATE_RENDER_TARGET => {
+                if payload.len() != 12 {
+                    return AbiBridgeOutcome::InvalidInput;
+                }
+                let Some(bridge) = self.gpu.as_deref_mut() else {
+                    return AbiBridgeOutcome::Unavailable;
+                };
+                let width = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                let height = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
+                let Some(format) = GpuTextureFormat::from_u32(u32::from_le_bytes([
+                    payload[8],
+                    payload[9],
+                    payload[10],
+                    payload[11],
+                ])) else {
+                    return AbiBridgeOutcome::Ok(vec![
+                        2,
+                        encode_gpu_error(GpuError::InvalidArgument),
+                    ]);
+                };
+                match bridge.create_render_target(
+                    owner,
+                    GpuTextureDesc {
+                        width,
+                        height,
+                        format,
+                    },
+                ) {
+                    Ok(h) => {
+                        self.tracked.gpu_handles.push(h);
+                        let mut out = Vec::with_capacity(5);
+                        out.push(1);
+                        out.extend_from_slice(&h.0.to_le_bytes());
+                        AbiBridgeOutcome::Ok(out)
+                    }
+                    Err(err) => AbiBridgeOutcome::Ok(vec![2, encode_gpu_error(err)]),
+                }
+            }
+            OP_BRIDGE_GPU_CREATE_BIND_GROUP => {
+                if payload.is_empty() {
+                    return AbiBridgeOutcome::InvalidInput;
+                }
+                let Some(bridge) = self.gpu.as_deref_mut() else {
+                    return AbiBridgeOutcome::Unavailable;
+                };
+                let count = payload[0] as usize;
+                if count == 0
+                    || count > wasos_protocol::GPU_MAX_BIND_GROUP_ENTRIES
+                    || payload.len() != 1 + count * 12
+                {
+                    return AbiBridgeOutcome::InvalidInput;
+                }
+                let mut entries = Vec::with_capacity(count);
+                for i in 0..count {
+                    let b = 1 + i * 12;
+                    let binding = u32::from_le_bytes([
+                        payload[b],
+                        payload[b + 1],
+                        payload[b + 2],
+                        payload[b + 3],
+                    ]);
+                    let Some(kind) =
+                        wasos_protocol::GpuBindEntryKind::from_u32(u32::from_le_bytes([
+                            payload[b + 4],
+                            payload[b + 5],
+                            payload[b + 6],
+                            payload[b + 7],
+                        ]))
+                    else {
+                        return AbiBridgeOutcome::Ok(vec![
+                            2,
+                            encode_gpu_error(GpuError::InvalidArgument),
+                        ]);
+                    };
+                    let handle = GpuHandle(u32::from_le_bytes([
+                        payload[b + 8],
+                        payload[b + 9],
+                        payload[b + 10],
+                        payload[b + 11],
+                    ]));
+                    entries.push(wasos_protocol::GpuBindGroupEntry {
+                        binding,
+                        kind,
+                        handle,
+                    });
+                }
+                match bridge.create_bind_group(owner, &entries) {
+                    Ok(h) => {
+                        self.tracked.gpu_handles.push(h);
+                        let mut out = Vec::with_capacity(5);
+                        out.push(1);
+                        out.extend_from_slice(&h.0.to_le_bytes());
+                        AbiBridgeOutcome::Ok(out)
+                    }
+                    Err(err) => AbiBridgeOutcome::Ok(vec![2, encode_gpu_error(err)]),
+                }
+            }
+            OP_BRIDGE_GPU_CREATE_BIND_GROUP_PIPELINE => {
+                if payload.len() < 10 {
+                    return AbiBridgeOutcome::InvalidInput;
+                }
+                let Some(bridge) = self.gpu.as_deref_mut() else {
+                    return AbiBridgeOutcome::Unavailable;
+                };
+                let shader = GpuHandle(u32::from_le_bytes([
+                    payload[0], payload[1], payload[2], payload[3],
+                ]));
+                let Some(vertex_layout) = GpuVertexLayout::from_u32(u32::from_le_bytes([
+                    payload[4], payload[5], payload[6], payload[7],
+                ])) else {
+                    return AbiBridgeOutcome::Ok(vec![
+                        2,
+                        encode_gpu_error(GpuError::InvalidArgument),
+                    ]);
+                };
+                let flags = payload[8];
+                let count = payload[9] as usize;
+                if count > wasos_protocol::GPU_MAX_BIND_GROUPS_PER_PIPELINE
+                    || payload.len() != 10 + count * 4
+                {
+                    return AbiBridgeOutcome::InvalidInput;
+                }
+                let mut bgs = Vec::with_capacity(count);
+                for i in 0..count {
+                    let base = 10 + i * 4;
+                    bgs.push(GpuHandle(u32::from_le_bytes([
+                        payload[base],
+                        payload[base + 1],
+                        payload[base + 2],
+                        payload[base + 3],
+                    ])));
+                }
+                let desc = GpuPipelineDesc {
+                    shader,
+                    vertex_layout,
+                    depth_test: flags & 1 != 0,
+                    cull_back: flags & 2 != 0,
+                    alpha_blend: flags & 4 != 0,
+                    line_list: flags & 8 != 0,
+                };
+                match bridge.create_bind_group_pipeline(owner, desc, &bgs) {
+                    Ok(h) => {
+                        self.tracked.gpu_handles.push(h);
+                        let mut out = Vec::with_capacity(5);
+                        out.push(1);
+                        out.extend_from_slice(&h.0.to_le_bytes());
+                        AbiBridgeOutcome::Ok(out)
+                    }
+                    Err(err) => AbiBridgeOutcome::Ok(vec![2, encode_gpu_error(err)]),
+                }
+            }
+            OP_BRIDGE_GPU_CREATE_COMPUTE_PIPELINE => {
+                if payload.len() < 6 {
+                    return AbiBridgeOutcome::InvalidInput;
+                }
+                let Some(bridge) = self.gpu.as_deref_mut() else {
+                    return AbiBridgeOutcome::Unavailable;
+                };
+                let shader = GpuHandle(u32::from_le_bytes([
+                    payload[0], payload[1], payload[2], payload[3],
+                ]));
+                let entry_len = payload[4] as usize;
+                if entry_len > wasos_protocol::GPU_MAX_COMPUTE_ENTRY_BYTES
+                    || payload.len() < 5 + entry_len + 1
+                {
+                    return AbiBridgeOutcome::InvalidInput;
+                }
+                let Ok(entry_point) = std::str::from_utf8(&payload[5..5 + entry_len]) else {
+                    return AbiBridgeOutcome::Ok(vec![
+                        2,
+                        encode_gpu_error(GpuError::InvalidArgument),
+                    ]);
+                };
+                let bg_count_off = 5 + entry_len;
+                let count = payload[bg_count_off] as usize;
+                if count > wasos_protocol::GPU_MAX_BIND_GROUPS_PER_PIPELINE
+                    || payload.len() != bg_count_off + 1 + count * 4
+                {
+                    return AbiBridgeOutcome::InvalidInput;
+                }
+                let mut bgs = Vec::with_capacity(count);
+                for i in 0..count {
+                    let base = bg_count_off + 1 + i * 4;
+                    bgs.push(GpuHandle(u32::from_le_bytes([
+                        payload[base],
+                        payload[base + 1],
+                        payload[base + 2],
+                        payload[base + 3],
+                    ])));
+                }
+                match bridge.create_compute_pipeline(owner, shader, entry_point, &bgs) {
                     Ok(h) => {
                         self.tracked.gpu_handles.push(h);
                         let mut out = Vec::with_capacity(5);

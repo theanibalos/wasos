@@ -127,6 +127,18 @@ impl ContentCache {
             .map(|disk| disk.artifact_path(wasm, engine_fingerprint))
     }
 
+    pub fn aot_clear_all(&mut self) -> bool {
+        let Some(disk) = self.aot.as_mut() else {
+            return false;
+        };
+        disk.clear_all();
+        true
+    }
+
+    pub fn disable_aot_disk_cache(&mut self) {
+        self.aot = None;
+    }
+
     pub fn limits(&self) -> CacheLimits {
         self.limits
     }

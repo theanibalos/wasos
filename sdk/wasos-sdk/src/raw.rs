@@ -1,4 +1,4 @@
-//! Declaraciones crudas de los 62 imports de la ABI `wasos_v0`.
+//! Declaraciones crudas de los 66 imports de la ABI `wasos_v0`.
 //!
 //! Coinciden exactamente con `crates/wasos-worker/src/abi/validate.rs`.
 //! Este módulo es interno del SDK; las apps no necesitan escribir `extern "C"` ni `unsafe`.
@@ -26,6 +26,22 @@ unsafe extern "C" {
         flags: i32,
         planes_ptr: i32,
         plane_count: i32,
+    ) -> i32;
+    pub fn gpu_create_render_target(width: i32, height: i32, format: i32) -> i32;
+    pub fn gpu_create_bind_group(entries_ptr: i32, entry_count: i32) -> i32;
+    pub fn gpu_create_bind_group_pipeline(
+        shader: i32,
+        layout: i32,
+        flags: i32,
+        bg_ptr: i32,
+        bg_count: i32,
+    ) -> i32;
+    pub fn gpu_create_compute_pipeline(
+        shader: i32,
+        entry_ptr: i32,
+        entry_len: i32,
+        bg_ptr: i32,
+        bg_count: i32,
     ) -> i32;
     pub fn gpu_create_shader(ptr: i32, len: i32) -> i32;
     pub fn gpu_create_pipeline(shader: i32, layout: i32, flags: i32) -> i32;

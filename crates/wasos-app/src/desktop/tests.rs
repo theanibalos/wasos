@@ -798,7 +798,7 @@ fn ux04_drag_and_drop_local_wasm_opens_isolated_tab() {
         &mut active_idx,
         wasm_path.to_str().unwrap(),
     );
-    assert_eq!(res, Ok(1));
+    assert_eq!(res, Ok(super::loader::DroppedWasmOutcome::Opened(1)));
     assert_eq!(tabs.len(), 2);
     assert_eq!(active_idx, 1);
     assert_eq!(tabs[0].tab, base_id);
@@ -884,4 +884,191 @@ fn ux04_drag_and_drop_non_wasm_and_dir_isolation_attack() {
 
     let _ = host.close_tab(tabs[0].tab);
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn ux04_drag_and_drop_heavy_wasm_requests_consent_and_rejects_oversize() {
+    let host = boot().unwrap();
+    let cfg = wasos_protocol::DisplayConfig::new(160, 100, 56, 4).unwrap();
+    let base_origin = VerifiedOrigin::local("index.wasm").unwrap();
+    let base_tab = super::loader::open_desktop_tab(
+        &host,
+        cfg,
+        base_origin,
+        "Inicio".to_owned(),
+        String::new(),
+    )
+    .unwrap();
+    let base_id = base_tab.tab;
+    let base_session = base_tab.session;
+    let mut tabs = vec![base_tab];
+    let mut active_idx = 0usize;
+    let mut mem_budget = wasos_protocol::MultiTabMemoryBudget::default();
+    let bg_scheduler =
+        wasos_protocol::BackgroundTabScheduler::new(wasos_protocol::BackgroundTabPolicy::Pause)
+            .unwrap();
+
+    let tmp_dir = std::env::temp_dir().join(format!("wasos-ux04-heavy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    // Módulo válido con sección custom de relleno para superar 8 MiB pero quedar <= 32 MiB.
+    let mut heavy_bytes = include_bytes!("../../../../www/index.wasm").to_vec();
+    let pad_len = 9 * 1024 * 1024;
+    heavy_bytes.push(0); // custom section
+    let mut rem = pad_len + 1; // 1 byte de longitud del nombre ("")
+    loop {
+        let mut b = (rem & 0x7f) as u8;
+        rem >>= 7;
+        if rem != 0 {
+            b |= 0x80;
+        }
+        heavy_bytes.push(b);
+        if rem == 0 {
+            break;
+        }
+    }
+    heavy_bytes.push(0); // nombre vacío
+    heavy_bytes.resize(heavy_bytes.len() + pad_len, 0);
+    let heavy_path = tmp_dir.join("heavy_cad.wasm");
+    std::fs::write(&heavy_path, &heavy_bytes).unwrap();
+
+    // Sin consentimiento previo: pide perfil pesado y NO abre ni escala la pestaña base.
+    let res = super::loader::open_dropped_wasm_tab(
+        &host,
+        cfg,
+        (320, 200),
+        &mut tabs,
+        &mut active_idx,
+        heavy_path.to_str().unwrap(),
+    );
+    let validated = match res {
+        Ok(super::loader::DroppedWasmOutcome::NeedsHeavyProfile { path, reason }) => {
+            assert!(reason.contains("limite estandar 8 MiB"), "{reason}");
+            path
+        }
+        other => panic!("esperaba NeedsHeavyProfile, recibi {other:?}"),
+    };
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(active_idx, 0);
+    assert_eq!(tabs[0].tab, base_id);
+    assert!(!tabs[0].heavy_profile);
+    assert_eq!(
+        host.session_abi_limits(base_session),
+        Ok(wasos_protocol::AbiLimits::default())
+    );
+
+    // Con consentimiento explícito: abre en pestaña aislada con perfil pesado.
+    let idx = super::loader::open_dropped_wasm_heavy_tab(
+        &host,
+        cfg,
+        (320, 200),
+        &mut tabs,
+        &mut active_idx,
+        &mut mem_budget,
+        &bg_scheduler,
+        &validated,
+    )
+    .expect("heavy drop tras consentimiento debe abrir");
+    assert_eq!(idx, 1);
+    assert_eq!(tabs.len(), 2);
+    assert_eq!(active_idx, 1);
+    assert!(tabs[1].heavy_profile);
+    assert!(tabs[1].instance.is_some());
+    assert_eq!(tabs[1].origin.as_str(), "local:heavy_cad.wasm");
+    assert!(!tabs[0].heavy_profile);
+    assert_eq!(
+        host.session_abi_limits(tabs[1].session),
+        Ok(wasos_protocol::AbiLimits::heavy_app_profile())
+    );
+
+    // Módulo > 32 MiB: rechazo directo sin ofrecer perfil pesado.
+    let too_big_path = tmp_dir.join("huge.wasm");
+    let f = std::fs::File::create(&too_big_path).unwrap();
+    f.set_len(33 * 1024 * 1024).unwrap();
+    drop(f);
+    let res_huge = super::loader::open_dropped_wasm_tab(
+        &host,
+        cfg,
+        (320, 200),
+        &mut tabs,
+        &mut active_idx,
+        too_big_path.to_str().unwrap(),
+    );
+    assert!(res_huge.is_err());
+    assert_eq!(tabs.len(), 2);
+
+    let _ = host.close_tab(tabs[1].tab);
+    let _ = host.close_tab(tabs[0].tab);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn desktop_aot_cache_purge_disable_and_wasi_lite_toggle() {
+    let host = crate::boot().unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "wasos-desktop-aot-ctrl-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Con disable=true no se habilita la caché en disco.
+    assert!(!super::enable_default_aot_cache_at(
+        &host, &dir, false, true
+    ));
+    assert_eq!(host.aot_cache_stats(), Ok(None));
+
+    // Habilitar, comprobar estado y purgar vía host.clear_aot_cache().
+    assert!(super::enable_default_aot_cache_at(
+        &host, &dir, false, false
+    ));
+    assert!(host.aot_cache_stats().unwrap().is_some());
+    let keep = dir.join("user-note.txt");
+    std::fs::write(&keep, b"ok").unwrap();
+    assert_eq!(host.clear_aot_cache(), Ok(true));
+    assert_eq!(std::fs::read(&keep).unwrap(), b"ok");
+    assert_eq!(host.aot_cache_stats().unwrap().unwrap().entries, 0);
+
+    // purge=true + disable=true limpia y deja desactivada la caché en disco.
+    let host2 = crate::boot().unwrap();
+    assert!(!super::enable_default_aot_cache_at(
+        &host2, &dir, true, true
+    ));
+    assert_eq!(host2.aot_cache_stats(), Ok(None));
+
+    // Toggle por sesión de wasi_lite: apagado por defecto, activable y revocable.
+    let s1 = host.open_session().unwrap();
+    let s2 = host.open_session().unwrap();
+    assert!(
+        !host
+            .session_abi_limits(s1.id())
+            .unwrap()
+            .wasi_lite_enabled()
+    );
+    assert!(
+        host.set_session_wasi_lite(s1.id(), true)
+            .unwrap()
+            .wasi_lite_enabled()
+    );
+    assert!(
+        !host
+            .session_abi_limits(s2.id())
+            .unwrap()
+            .wasi_lite_enabled()
+    );
+    host.revoke_session_abi_profile(s1.id());
+    assert!(
+        !host
+            .session_abi_limits(s1.id())
+            .unwrap()
+            .wasi_lite_enabled()
+    );
+
+    drop(s2);
+    drop(s1);
+    let _ = std::fs::remove_dir_all(&dir);
 }

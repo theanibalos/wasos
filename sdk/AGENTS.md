@@ -14,9 +14,9 @@ Este archivo es autocontenido: contiene todo lo necesario para que una persona o
   - `wasos_frame(dt_ms: i32) -> ()` — bucle por frame.
 - **Formato de píxeles:** RGBA little-endian (`u32::from_le_bytes([r, g, b, a])`, helper `wasos_sdk::rgba`).
 
-## 2. Cuotas vigentes, tiempo real y diagnóstico (`RT01` / `RT02` / `AOT01` / `GP06`)
+## 2. Cuotas vigentes, tiempo real y diagnóstico (`RT01` / `RT02` / `AOT01`–`AOT02` / `GP06`–`GP08` / `WASI01`)
 
-El runtime usa interrupción por tiempo real (`epoch_interruption` con SIMD 128-bit activo y **0 wakeups en reposo**) en lugar de cortar por fuel bajo, asignación física perezosa de páginas y caché AOT verificada (`AOT01`). Cuando una pestaña supera su cuota, el host muestra un diagnóstico claro (`AbiError::diagnostic_es`) y permite activar el perfil pesado mediante **consentimiento explícito del usuario** desde la barra confiable.
+El runtime usa interrupción por tiempo real (`epoch_interruption` con SIMD 128-bit activo y **0 wakeups en reposo**) en lugar de cortar por fuel bajo, asignación física perezosa de páginas y caché AOT verificada con entrega *zero-copy* por `memfd` sellado (`AOT02`). El shim opcional `wasi-lite` (`WASI01`, 8 funciones sin disco ni red) está **desactivado por defecto** y solo se activa por pestaña bajo decisión explícita del host (`Ctrl+Shift+U`). Cuando una pestaña supera su cuota, el host muestra un diagnóstico claro (`AbiError::diagnostic_es`) y permite activar el perfil pesado mediante **consentimiento explícito del usuario** desde la barra confiable.
 
 | Límite | `AbiLimits::default()` *(por defecto)* | `AbiLimits::heavy_app_profile()` *(consentido por usuario)* |
 | --- | --- | --- |
@@ -26,6 +26,7 @@ El runtime usa interrupción por tiempo real (`epoch_interruption` con SIMD 128-
 | Tiempo `wasos_frame` | **250 ms** *(SIMD 128-bit)* | **1 000 ms** *(SIMD 128-bit)* |
 | Superficie máx. | `1920 × 1080` | `1920 × 1080` |
 | VRAM por sesión / global | **32 MiB** / **128 MiB** *(buffer `16 MiB`)* | **256 MiB** / **512 MiB** *(buffer `64 MiB`)* |
+| Cómputo GPU (`GP08`) | **8** dispatches/frame · **256** wg/dim · **4 096** totales | **64** dispatches/frame · **1 024** wg/dim · **65 536** totales |
 | Buffers / shaders / pipelines | `64` / `16` / `16` | `256` / `64` / `64` |
 | Pestañas simultáneas | **32** *(presupuesto global `512 MiB` RAM / `256 MiB` VRAM)* | Mismo presupuesto global; suspensión automática `[Z]` de inactivas más antiguas (respeta activa y `[FONDO]`) |
 
@@ -40,9 +41,9 @@ Si portas crates de Rust/C que necesitan `Vec`, `String` o `Box` sin WASI ni `st
 ### Helpers rápidos de `Canvas` y GPU 3D
 
 - **`Canvas`:** además de `clear`, `set_pixel` y `fill_rect`, dispone de `copy_within` (copia interna con soporte de solapamiento vertical y horizontal sin heap), `scroll_y`, `blit_row`, `get_pixel`, `pixels` y `pixels_mut`.
-- **`gpu`:** helpers `CommandBuffer`, `VertexLayout`, `TextureFormat` y flags `PIPELINE_DEPTH_TEST`, `PIPELINE_CULL_BACK`, `PIPELINE_ALPHA_BLEND` y `PIPELINE_LINE_LIST` (con depth buffer y `CompareFunction::LessEqual` para aristas CAD coplanares sin *z-fighting*, manteniendo oclusión trasera).
+- **`gpu` (`GP07`):** además de los pipelines gráficos clásicos, dispone de `BufferUsage::Storage`, `TextureFormat::Depth32Float`, `BindEntryKind` / `BindGroupEntry`, `create_render_target`, `create_bind_group`, `create_bind_group_pipeline`, `create_compute_pipeline` y los comandos `CommandBuffer::{begin_render_pass_offscreen, end_render_pass, set_viewport, set_bind_group, begin_compute_pass, set_compute_pipeline, dispatch_workgroups, end_compute_pass}` (con validación Naga y `CompareFunction::LessEqual` para aristas CAD coplanares sin *z-fighting*).
 
-## 3. Mapa completo de los 62 imports de `wasos_v0`
+## 3. Mapa completo de los 66 imports de `wasos_v0`
 
 Todos están envueltos de forma segura en `wasos-sdk` (`wasos-sdk/src/raw.rs` + `wasos-sdk/src/lib.rs`).
 
@@ -50,7 +51,7 @@ Todos están envueltos de forma segura en `wasos-sdk` (`wasos-sdk/src/raw.rs` + 
 | --- | --- | --- | --- |
 | Raíz | `surface_present`, `time_now_ms`, `log`, `nav_request` | 4 | Helpers: `App`, `export_app!`, `use_default_allocator!`, `Canvas` (`copy_within`, `scroll_y`, `blit_row`), `rgba`, `heap` |
 | `input` | `input_poll`, `gamepad_state` | 2 | `input::poll() -> Option<Event>`, `input::gamepad_state(pad)` |
-| `gpu` | `gpu_create_buffer`, `gpu_write_buffer`, `gpu_create_texture`, `gpu_write_texture`, `gpu_create_texture_pipeline`, `gpu_create_shader`, `gpu_create_pipeline`, `gpu_submit`, `gpu_destroy` | 9 | Vulkan/wgpu + WGSL; `CommandBuffer`, `VertexLayout`, `TextureFormat`, `PIPELINE_*` (depth buffer y wireframe `LessEqual`) |
+| `gpu` | `gpu_create_buffer`, `gpu_write_buffer`, `gpu_create_texture`, `gpu_write_texture`, `gpu_create_texture_pipeline`, `gpu_create_render_target`, `gpu_create_bind_group`, `gpu_create_bind_group_pipeline`, `gpu_create_compute_pipeline`, `gpu_create_shader`, `gpu_create_pipeline`, `gpu_submit`, `gpu_destroy` | 13 | Vulkan/wgpu + WGSL en `--gpu-child` confinado; `CommandBuffer`, `VertexLayout`, `BufferUsage::Storage`, `TextureFormat::Depth32Float`, `BindGroupEntry`, `PIPELINE_*`, render targets offscreen y cómputo WGSL |
 | `resources` | `resource_info`, `resource_read_start`, `resource_read_poll`, `resource_read_cancel` | 4 | Recursos grandes verificados con manifiesto `.wasman` |
 | `audio` | `audio_open`, `audio_write_pcm`, `audio_clock_ms`, `audio_close` | 4 | Salida PCM aislada por sesión |
 | `net` | `fetch_start`, `fetch_poll`, `fetch_cancel`, `ws_open`, `ws_send`, `ws_recv`, `ws_close` | 7 | HTTP/HTTPS y WebSocket autorizados por el host |
@@ -94,6 +95,7 @@ No dependas de estos atajos dentro de la app porque el host los intercepta:
 - `Ctrl+L` (barra de URL), `Ctrl+R` (recargar), `Ctrl+H` (diálogo del host)
 - `Ctrl+T` (nueva pestaña), `Ctrl+D` (duplicar pestaña), `Ctrl+W` (cerrar pestaña), `Ctrl+1`/`2`/`3` (cambiar pestaña)
 - `Ctrl+E` (selector de red), `Ctrl+B` (política de segundo plano)
+- `Ctrl+Shift+U` (toggle `wasi-lite` por pestaña), `Ctrl+Shift+X` (purgar caché AOT con modal de confirmación)
 - `F11` (pantalla completa), `Esc` (cerrar ventana)
 
 ## 5. Códigos de retorno y error frecuentes

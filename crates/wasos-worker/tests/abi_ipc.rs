@@ -13,8 +13,9 @@ use wasos_worker::{
     abi_ipc::{
         ABI_IPC_HEADER_BYTES, ABI_IPC_VERSION, AbiBridgeOutcome, AbiIpcError, AbiRpcClass,
         AbiRpcDispatcher, AbiRpcFrame, AbiRpcHeader, AbiRpcKind, AbiRpcTurnLimits,
-        BRIDGE_STATUS_OK, BRIDGE_STATUS_UNAVAILABLE, MAX_ABI_CONTROL_PAYLOAD_BYTES,
-        MAX_ABI_IPC_BYTES, OP_BRIDGE_PROBE, OP_BRIDGE_UNAVAILABLE, OP_DESTROY, OP_SPAWN,
+        BRIDGE_STATUS_OK, BRIDGE_STATUS_UNAVAILABLE, MAX_ABI_AOT_IPC_BYTES,
+        MAX_ABI_CONTROL_PAYLOAD_BYTES, MAX_ABI_IPC_BYTES, OP_BRIDGE_PROBE, OP_BRIDGE_UNAVAILABLE,
+        OP_DESTROY, OP_REP_PRECOMPILE_OK, OP_REP_SPAWN_OK, OP_SPAWN, OP_STEP,
     },
 };
 
@@ -253,19 +254,57 @@ fn abi_rpc_malformed_attack() {
     );
     assert_eq!(ctrl_reader.bytes_read, ABI_IPC_HEADER_BYTES);
 
-    // Rechazo de BulkData gigante (u32::MAX y MAX_ABI_IPC_BYTES) antes de reservar ni leer payload.
-    for bad_len in [u32::MAX, MAX_ABI_IPC_BYTES as u32] {
-        let bulk_header = make_raw_header(ABI_IPC_VERSION, 2, 1, 1, 0, 1, bad_len);
-        let mut bulk_reader = GuardedHeaderReader::new(bulk_header);
-        assert_eq!(
-            AbiRpcFrame::read_from(&mut bulk_reader),
-            Err(AbiIpcError::FrameTooLarge {
-                len: bad_len as usize,
-                max: MAX_ABI_IPC_BYTES,
-            })
-        );
-        assert_eq!(bulk_reader.bytes_read, ABI_IPC_HEADER_BYTES);
+    // Rechazo de BulkData gigante por opcode antes de reservar ni leer payload.
+    // OP_STEP y BridgeCall conservan el tope general MAX_ABI_IPC_BYTES (66 MiB).
+    for (kind, op, max_allowed) in [
+        (1u8, OP_STEP, MAX_ABI_IPC_BYTES),
+        (3u8, OP_BRIDGE_PROBE, MAX_ABI_IPC_BYTES),
+        (1u8, OP_SPAWN, MAX_ABI_AOT_IPC_BYTES),
+        (2u8, OP_REP_SPAWN_OK, MAX_ABI_AOT_IPC_BYTES),
+        (2u8, OP_REP_PRECOMPILE_OK, MAX_ABI_AOT_IPC_BYTES),
+    ] {
+        for bad_len in [u32::MAX, max_allowed as u32] {
+            let bulk_header = make_raw_header(ABI_IPC_VERSION, 2, kind, op, 0, 1, bad_len);
+            let mut bulk_reader = GuardedHeaderReader::new(bulk_header);
+            assert_eq!(
+                AbiRpcFrame::read_from(&mut bulk_reader),
+                Err(AbiIpcError::FrameTooLarge {
+                    len: bad_len as usize,
+                    max: max_allowed,
+                })
+            );
+            assert_eq!(bulk_reader.bytes_read, ABI_IPC_HEADER_BYTES);
+        }
     }
+    // Un payload de 147 MiB es válido en cabecera de OP_SPAWN pero rechazado en BridgeCall.
+    let aot_len = 147u32 * 1024 * 1024;
+    assert!(
+        AbiRpcHeader::decode(&make_raw_header(
+            ABI_IPC_VERSION,
+            2,
+            1,
+            OP_SPAWN,
+            0,
+            1,
+            aot_len
+        ))
+        .is_ok()
+    );
+    assert_eq!(
+        AbiRpcHeader::decode(&make_raw_header(
+            ABI_IPC_VERSION,
+            2,
+            3,
+            OP_BRIDGE_PROBE,
+            0,
+            1,
+            aot_len
+        )),
+        Err(AbiIpcError::FrameTooLarge {
+            len: aot_len as usize,
+            max: MAX_ABI_IPC_BYTES,
+        })
+    );
 
     // Cabecera truncada (5 y 19 bytes).
     for trunc_len in [5usize, 19usize] {
@@ -336,7 +375,7 @@ def write_frame(op, corr, payload=b''):
     out.flush()
 
 mode = 0
-empty_report = b'\x00' * 11
+empty_report = b'\x00' * 12
 while True:
     frame = read_frame()
     if frame is None:
@@ -580,7 +619,7 @@ def bridge_call(op, corr, payload=b''):
     return rep
 
 mode = 0
-empty_report = b'\x00' * 11
+empty_report = b'\x00' * 12
 while True:
     frame = read_frame()
     if frame is None:

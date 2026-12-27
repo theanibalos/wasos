@@ -72,6 +72,8 @@ pub(crate) trait CacheBackend {
     fn aot_invalidate(&mut self, wasm: &[u8], engine_fingerprint: [u8; 32]) -> bool;
     fn aot_stats(&self) -> Option<AotCacheStats>;
     fn aot_artifact_path(&self, wasm: &[u8], engine_fingerprint: [u8; 32]) -> Option<PathBuf>;
+    fn aot_clear_all(&mut self) -> bool;
+    fn disable_aot_disk_cache(&mut self);
     fn stats(&self) -> CacheStats;
     fn close_session(&mut self, session: SessionId);
     fn clear_all(&mut self);
@@ -226,6 +228,19 @@ impl Host {
         let cache = self.cache.borrow();
         let (_, backend) = cache.as_ref().ok_or(CacheError::Unavailable)?;
         Ok(backend.aot_artifact_path(wasm, engine_fingerprint))
+    }
+
+    pub fn clear_aot_cache(&self) -> Result<bool, CacheError> {
+        let mut cache = self.cache.borrow_mut();
+        let (_, backend) = cache.as_mut().ok_or(CacheError::Unavailable)?;
+        Ok(backend.aot_clear_all())
+    }
+
+    pub fn disable_aot_cache(&self) -> Result<(), CacheError> {
+        let mut cache = self.cache.borrow_mut();
+        let (_, backend) = cache.as_mut().ok_or(CacheError::Unavailable)?;
+        backend.disable_aot_disk_cache();
+        Ok(())
     }
 
     pub fn remove_cache(&self) -> bool {

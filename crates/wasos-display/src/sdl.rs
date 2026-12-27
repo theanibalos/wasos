@@ -1,7 +1,8 @@
 use crate::chrome_rgba::{
-    ChromeUiState, ConfirmModalSpec, ErrorCardHit, ModalHit, ModalUiState, hit_test_confirm_modal,
-    hit_test_error_card, render_chrome_rgba_with_ui, render_confirm_modal_rgba,
-    render_empty_content_rgba_with_state,
+    ChromeUiState, ConfirmModalSpec, ErrorCardHit, LoadingModalSpec, ModalHit, ModalUiState,
+    hit_test_confirm_modal, hit_test_error_card, hit_test_loading_modal,
+    render_chrome_rgba_with_ui, render_confirm_modal_rgba, render_empty_content_rgba_with_state,
+    render_loading_modal_rgba,
 };
 use crate::layout::{
     ChromeHit, content_viewport, hit_test_chrome_with_alert, map_address_scancode_full,
@@ -467,6 +468,7 @@ pub struct SdlWindow {
     hover_error_card: Option<ErrorCardHit>,
     chrome_ui: ChromeUiState,
     modal_spec: Option<ConfirmModalSpec>,
+    loading_spec: Option<LoadingModalSpec>,
     modal_enter_ms: Option<u64>,
     modal_nudge_ms: Option<u64>,
     fullscreen: bool,
@@ -695,6 +697,7 @@ impl SdlWindow {
             hover_error_card: None,
             chrome_ui: ChromeUiState::default(),
             modal_spec: None,
+            loading_spec: None,
             modal_enter_ms: None,
             modal_nudge_ms: None,
             fullscreen: false,
@@ -784,6 +787,7 @@ impl SdlWindow {
             hover_error_card: None,
             chrome_ui: ChromeUiState::default(),
             modal_spec: None,
+            loading_spec: None,
             modal_enter_ms: None,
             modal_nudge_ms: None,
             fullscreen: false,
@@ -917,6 +921,14 @@ impl SdlWindow {
         self.modal_spec = spec;
     }
 
+    pub fn set_loading_modal(&mut self, spec: Option<LoadingModalSpec>) {
+        if spec.is_none() && self.loading_spec.is_some() {
+            self.hover_modal = None;
+            self.pressed_modal = None;
+        }
+        self.loading_spec = spec;
+    }
+
     pub fn set_has_alert(&mut self, has_alert: bool) {
         self.has_alert = has_alert;
     }
@@ -972,7 +984,9 @@ impl SdlWindow {
         {
             return true;
         }
-        self.chrome_ui.aot_flash > 0.01 || self.chrome_ui.loading_progress.is_some()
+        self.chrome_ui.aot_flash > 0.01
+            || self.chrome_ui.loading_progress.is_some()
+            || self.loading_spec.is_some()
     }
 
     fn apply_cursor(&mut self, kind: u8) {
@@ -1127,6 +1141,10 @@ impl SdlWindow {
                         if let Some(mapped) = map_confirm_scancode(k.scancode, k.down) {
                             out.push(mapped);
                         }
+                    } else if self.loading_spec.is_some() {
+                        if k.down && k.scancode == crate::SCANCODE_ESCAPE {
+                            out.push(DisplayEvent::HostDeny);
+                        }
                     } else if self.address_editing {
                         if let Some(mapped) = map_address_scancode_full(
                             k.scancode,
@@ -1185,6 +1203,18 @@ impl SdlWindow {
                         } else if matches!(hit_ch, Some(ChromeHit::AddressBar)) {
                             1
                         } else if hit_ch.is_some() {
+                            2
+                        } else {
+                            0
+                        };
+                        self.apply_cursor(cursor);
+                        continue;
+                    }
+                    if self.loading_spec.is_some() {
+                        let mhit =
+                            hit_test_loading_modal(win_w, win_h, self.cfg.chrome_height, m.x, m.y);
+                        self.hover_modal = mhit;
+                        let cursor = if mhit == Some(ModalHit::Deny) || hit_ch.is_some() {
                             2
                         } else {
                             0
@@ -1346,6 +1376,20 @@ impl SdlWindow {
                             }
                             continue;
                         }
+                        if self.loading_spec.is_some() {
+                            let prev_pressed = self.pressed_modal.take();
+                            let up_hit = hit_test_loading_modal(
+                                win_w,
+                                win_h,
+                                self.cfg.chrome_height,
+                                b.x,
+                                b.y,
+                            );
+                            if prev_pressed == up_hit && up_hit == Some(ModalHit::Deny) {
+                                out.push(DisplayEvent::HostDeny);
+                            }
+                            continue;
+                        }
                     } else if let Some(hit) = hit_ch {
                         self.pressed_chrome = Some(hit);
                         if hit == ChromeHit::AddressBar && self.address_editing {
@@ -1384,6 +1428,18 @@ impl SdlWindow {
                             if mhit == Some(ModalHit::Backdrop) {
                                 self.modal_nudge_ms = Some(self.ticks_ms());
                             }
+                        }
+                        continue;
+                    }
+                    if self.loading_spec.is_some() {
+                        if b.down {
+                            self.pressed_modal = hit_test_loading_modal(
+                                win_w,
+                                win_h,
+                                self.cfg.chrome_height,
+                                b.x,
+                                b.y,
+                            );
                         }
                         continue;
                     }
@@ -2261,14 +2317,23 @@ impl SdlWindow {
     }
 
     unsafe fn render_modal_overlay(&mut self, win_w_u32: u32, win_h_u32: u32) -> bool {
-        let Some(ref spec) = self.modal_spec else {
-            return true;
-        };
         let w = win_w_u32.max(1);
         let content_h = win_h_u32.saturating_sub(self.cfg.chrome_height).max(1);
-        let now = self.ticks_ms();
-        let ui = self.current_modal_ui_state(now);
-        let rgba = render_confirm_modal_rgba(w, content_h, spec, &ui);
+        let rgba = if let Some(ref spec) = self.modal_spec {
+            let now = self.ticks_ms();
+            let ui = self.current_modal_ui_state(now);
+            render_confirm_modal_rgba(w, content_h, spec, &ui)
+        } else if let Some(ref spec) = self.loading_spec {
+            render_loading_modal_rgba(
+                w,
+                content_h,
+                spec,
+                self.hover_modal == Some(ModalHit::Deny),
+                self.pressed_modal == Some(ModalHit::Deny),
+            )
+        } else {
+            return true;
+        };
         if (w, content_h) != self.modal_tex_size || self.modal_texture.is_null() {
             // SAFETY: `self.renderer` es válido y se recrea la textura del overlay modal con alfa.
             let next_tex = unsafe {

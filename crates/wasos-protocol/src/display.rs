@@ -107,6 +107,8 @@ pub enum DisplayEvent {
     ToggleHostDialog,
     ToggleAirgap,
     ToggleBackgroundPin,
+    ToggleWasiLite,
+    PurgeAotCache,
     NavBack,
     NavForward,
     NavReload,

@@ -10,7 +10,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 RUNNER = REPO / "scripts" / "run-fuzz.py"
 CORPUS = REPO / "scripts" / "fuzz" / "corpus"
-TARGETS = ("ipc", "abi", "manifest", "url", "ws", "mp4", "h264", "aac")
+TARGETS = ("ipc", "abi", "manifest", "url", "ws", "mp4", "h264", "aac", "gpu_cmd", "wasi_lite")
 
 
 def workspace_packages(cwd: Path) -> list[str]:

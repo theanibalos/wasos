@@ -25,10 +25,11 @@ pub mod abi_ipc;
 pub mod abi_shm;
 pub use abi_child::{
     ABI_PROCESS_PROVIDER_ID, FrameTransportMode, FrameTransportStats, ProcessAbiManager,
-    parse_abi_child_args, run_abi_child_from_args, run_abi_child_shm_stdio,
-    run_abi_child_shm_stdio_with_threads, run_abi_child_stdio, run_abi_child_stdio_with_threads,
+    parse_abi_child_args, precompile_aot_in_child_cancellable, run_abi_child_from_args,
+    run_abi_child_shm_stdio, run_abi_child_shm_stdio_with_threads, run_abi_child_stdio,
+    run_abi_child_stdio_with_threads,
 };
-pub use abi_ipc::MAX_ABI_IPC_BYTES;
+pub use abi_ipc::{MAX_ABI_AOT_IPC_BYTES, MAX_ABI_IPC_BYTES};
 use std::io::{self, Read};
 
 pub(crate) const MAX_BYTES: usize = 1024 * 1024;

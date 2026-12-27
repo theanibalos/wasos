@@ -59,6 +59,17 @@ pub struct ConfirmModalSpec {
     pub accent: ModalAccent,
 }
 
+/// Especificación del overlay de carga con barra de progreso animada y botón Cancelar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadingModalSpec {
+    pub badge: String,
+    pub title: String,
+    pub subtitle: String,
+    pub status: String,
+    pub elapsed_ms: u64,
+    pub progress: Option<f32>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModalHit {
     Accept,
@@ -1016,6 +1027,223 @@ pub fn hit_test_confirm_modal(
     } else {
         Some(ModalHit::Backdrop)
     }
+}
+
+/// Hit-test del overlay de carga (solo expone el botón Cancelar en la posición de acción principal).
+pub fn hit_test_loading_modal(
+    win_w: u32,
+    win_h: u32,
+    chrome_h: u32,
+    win_x: f32,
+    win_y: f32,
+) -> Option<ModalHit> {
+    if !win_x.is_finite() || !win_y.is_finite() || win_x < 0.0 || win_y < chrome_h as f32 {
+        return None;
+    }
+    if win_x >= win_w as f32 || win_y >= win_h as f32 {
+        return None;
+    }
+    let content_h = win_h.saturating_sub(chrome_h);
+    let ly = win_y - chrome_h as f32;
+    let layout = confirm_modal_layout(win_w, content_h);
+    if layout.accept_btn.contains(win_x, ly) {
+        Some(ModalHit::Deny)
+    } else if layout.card.contains(win_x, ly) {
+        Some(ModalHit::Card)
+    } else {
+        Some(ModalHit::Backdrop)
+    }
+}
+
+/// Rasteriza el overlay de carga confiable con barra de progreso y botón Cancelar.
+pub fn render_loading_modal_rgba(
+    win_w: u32,
+    content_h: u32,
+    spec: &LoadingModalSpec,
+    hover_cancel: bool,
+    pressed_cancel: bool,
+) -> Vec<u8> {
+    let w = win_w.max(1);
+    let h = content_h.max(1);
+    let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
+    let mut c = Canvas { w, h, px: &mut buf };
+
+    c.fill_rect(0, 0, w as i32, h as i32, [6, 10, 17, 186]);
+    let layout = confirm_modal_layout(w, h);
+    let card = layout.card;
+    let cancel_btn = layout.accept_btn;
+
+    for (pad, alpha) in [(10.0, 48u8), (5.0, 74u8)] {
+        c.fill_rounded_rect(
+            card.x - pad * 0.5,
+            card.y + pad * 0.45,
+            card.w + pad,
+            card.h + pad,
+            14.0,
+            [0, 0, 0, alpha],
+        );
+    }
+    c.fill_rounded_rect(card.x, card.y, card.w, card.h, 11.0, [22, 30, 43, 252]);
+    c.stroke_rounded_rect(
+        card.x,
+        card.y,
+        card.w,
+        card.h,
+        11.0,
+        1.4,
+        [59, 130, 246, 160],
+    );
+
+    let badge_w = (measure_text(&spec.badge, 10.5) + 18.0).min(card.w - 44.0);
+    c.fill_rounded_rect(
+        card.x + 22.0,
+        card.y + 18.0,
+        badge_w,
+        20.0,
+        4.5,
+        [37, 99, 235, 64],
+    );
+    c.draw_text(
+        card.x + 31.0,
+        card.y + 22.5,
+        &spec.badge,
+        10.5,
+        [96, 165, 250, 255],
+        card.x + 24.0,
+        card.x + 22.0 + badge_w - 4.0,
+    );
+
+    let title = clip_text_with_ellipsis(&spec.title, 17.5, card.w - 44.0);
+    c.draw_text(
+        card.x + 22.0,
+        card.y + 46.0,
+        &title,
+        17.5,
+        [244, 248, 255, 255],
+        card.x + 20.0,
+        card.x + card.w - 20.0,
+    );
+
+    let sub_box_y = card.y + 74.0;
+    let sub_box_w = card.w - 44.0;
+    c.fill_rounded_rect(
+        card.x + 22.0,
+        sub_box_y,
+        sub_box_w,
+        28.0,
+        6.0,
+        [13, 18, 28, 255],
+    );
+    c.stroke_rounded_rect(
+        card.x + 22.0,
+        sub_box_y,
+        sub_box_w,
+        28.0,
+        6.0,
+        1.0,
+        [36, 48, 68, 255],
+    );
+    let sub = clip_text_with_ellipsis(&spec.subtitle, 12.5, sub_box_w - 18.0);
+    c.draw_text(
+        card.x + 31.0,
+        sub_box_y + 7.5,
+        &sub,
+        12.5,
+        [186, 214, 248, 255],
+        card.x + 26.0,
+        card.x + 22.0 + sub_box_w - 6.0,
+    );
+
+    // Pista de barra de progreso (indeterminada animada o exacta 0..=1).
+    let bar_x = card.x + 22.0;
+    let bar_y = sub_box_y + 46.0;
+    let bar_w = card.w - 44.0;
+    let bar_h = 10.0;
+    c.fill_rounded_rect(bar_x, bar_y, bar_w, bar_h, 5.0, [12, 18, 28, 255]);
+    c.stroke_rounded_rect(bar_x, bar_y, bar_w, bar_h, 5.0, 1.0, [48, 64, 88, 255]);
+    match spec.progress {
+        Some(p) => {
+            let fill_w = (bar_w * p.clamp(0.04, 1.0)).max(10.0);
+            c.fill_rounded_rect(bar_x, bar_y, fill_w, bar_h, 5.0, [59, 130, 246, 255]);
+        }
+        None => {
+            let pill_w = (bar_w * 0.28).max(48.0);
+            let cycle = ((spec.elapsed_ms % 1400) as f32) / 1400.0;
+            // Oscilación ida y vuelta suave (seno).
+            let t = 0.5 - 0.5 * (cycle * 2.0 * PI).cos();
+            let px = bar_x + (bar_w - pill_w) * t;
+            c.fill_rounded_rect(px, bar_y, pill_w, bar_h, 5.0, [59, 130, 246, 255]);
+            c.fill_rounded_rect(
+                px + 4.0,
+                bar_y + 2.0,
+                (pill_w - 8.0).max(8.0),
+                3.0,
+                1.5,
+                [147, 197, 253, 210],
+            );
+        }
+    }
+
+    let status = clip_text_with_ellipsis(&spec.status, 12.2, bar_w);
+    c.draw_text(
+        bar_x,
+        bar_y + 20.0,
+        &status,
+        12.2,
+        [176, 192, 214, 255],
+        bar_x,
+        bar_x + bar_w,
+    );
+
+    let secs = (spec.elapsed_ms as f32) / 1000.0;
+    let timer_text = format!("{secs:.1} s · Esc para cancelar");
+    c.draw_text(
+        card.x + 22.0,
+        cancel_btn.y + 10.5,
+        &timer_text,
+        11.2,
+        [130, 148, 172, 255],
+        card.x + 20.0,
+        cancel_btn.x - 10.0,
+    );
+
+    let btn_bg = if pressed_cancel {
+        [52, 66, 86, 255]
+    } else if hover_cancel {
+        [42, 54, 72, 255]
+    } else {
+        [30, 41, 56, 255]
+    };
+    let btn_dy = if pressed_cancel { 1.0 } else { 0.0 };
+    c.fill_rounded_rect(
+        cancel_btn.x,
+        cancel_btn.y + btn_dy,
+        cancel_btn.w,
+        cancel_btn.h,
+        6.0,
+        btn_bg,
+    );
+    c.stroke_rounded_rect(
+        cancel_btn.x,
+        cancel_btn.y + btn_dy,
+        cancel_btn.w,
+        cancel_btn.h,
+        6.0,
+        1.0,
+        [71, 85, 105, 255],
+    );
+    let label_w = measure_text("Cancelar", 12.5);
+    c.draw_text(
+        cancel_btn.x + (cancel_btn.w - label_w) * 0.5,
+        cancel_btn.y + btn_dy + 10.0,
+        "Cancelar",
+        12.5,
+        [226, 232, 240, 255],
+        cancel_btn.x + 4.0,
+        cancel_btn.x + cancel_btn.w - 4.0,
+    );
+
+    buf
 }
 
 /// Rasteriza el overlay modal confiable a RGBA8 con canal alfa para componer sobre el área de la app.
