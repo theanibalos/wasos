@@ -1256,7 +1256,7 @@ fn remove_display() {
             "mod display;",
             "mod desktop;",
             "host.install_display()?;",
-            "return desktop::run_desktop_window(path, fixture_path, storage_dir, profile);",
+            "return desktop::run_desktop_window(path, fixture_path, storage_dir, gpu_adapter, profile);",
         ],
     );
     let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();

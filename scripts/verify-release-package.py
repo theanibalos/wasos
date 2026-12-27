@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""Verificador fail-closed de artefactos de distribución Linux x86_64 (REL03)."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+REPO = Path(__file__).resolve().parents[1]
+DEFAULT_PROFILE = REPO / "scripts" / "release-profile.json"
+REQUIRED_BINARIES = ("wasos-desktop", "wasos-abi-child", "wasos-media-helper")
+REQUIRED_FILES = ("LICENSE", "run-wasos.sh")
+
+
+def sha256_file(path: Path) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def is_valid_sha256(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(ch in "0123456789abcdef" for ch in value)
+        and len(set(value)) >= 2
+    )
+
+
+def verify_tarball_checksum(tarball: Path, sums_path: Path) -> list[str]:
+    if not sums_path.is_file():
+        return [f"MISSING_SUMS: {sums_path}"]
+    actual_sha, _ = sha256_file(tarball)
+    expected_name = tarball.name
+    matched = None
+    for raw_line in sums_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            continue
+        digest, fname = parts[0], parts[1].lstrip("*").strip()
+        if fname == expected_name:
+            matched = digest
+            break
+    if matched is None:
+        return [f"MISSING_TARBALL_SUM: {expected_name} no figura en {sums_path.name}"]
+    if matched != actual_sha:
+        return [f"TARBALL_SUM_MISMATCH: esperado={matched} actual={actual_sha}"]
+    return []
+
+
+def safe_extract_tar(tarball: Path, dest: Path) -> tuple[Path | None, list[str]]:
+    reasons: list[str] = []
+    seen_names: set[str] = set()
+    top_dirs: set[str] = set()
+    dest_resolved = dest.resolve()
+
+    try:
+        tf = tarfile.open(tarball, mode="r:gz")
+    except (OSError, tarfile.TarError) as exc:
+        return None, [f"INVALID_TARBALL: {exc}"]
+
+    with tf:
+        members = tf.getmembers()
+        if not members:
+            return None, ["EMPTY_TARBALL"]
+        for member in members:
+            raw_name = member.name
+            if "\\" in raw_name or "\x00" in raw_name:
+                reasons.append(f"UNSAFE_MEMBER_NAME: {raw_name!r}")
+                continue
+            pure = PurePosixPath(raw_name)
+            if pure.is_absolute() or ".." in pure.parts:
+                reasons.append(f"UNSAFE_MEMBER_PATH: {raw_name!r}")
+                continue
+            if member.issym() or member.islnk() or member.ischr() or member.isblk() or member.isfifo():
+                reasons.append(f"UNSAFE_MEMBER_TYPE: {raw_name!r}")
+                continue
+            if not (member.isreg() or member.isdir()):
+                reasons.append(f"UNSAFE_MEMBER_TYPE: {raw_name!r}")
+                continue
+            parts = [p for p in pure.parts if p not in ("", ".")]
+            if not parts:
+                continue
+            norm = "/".join(parts)
+            if norm in seen_names:
+                reasons.append(f"DUPLICATE_MEMBER: {norm}")
+                continue
+            seen_names.add(norm)
+            top_dirs.add(parts[0])
+            if len(parts) == 1 and not member.isdir():
+                reasons.append(f"UNEXPECTED_ROOT_FILE: {norm}")
+                continue
+
+        if len(top_dirs) != 1:
+            reasons.append(f"INVALID_PACKAGE_ROOT: {sorted(top_dirs)}")
+            return None, reasons
+
+        pkg_root_name = next(iter(top_dirs))
+        if not (pkg_root_name.startswith("wasos-") and pkg_root_name.endswith("-linux-x86_64")):
+            reasons.append(f"INVALID_PACKAGE_NAME: {pkg_root_name}")
+        if reasons:
+            return None, reasons
+
+        for member in members:
+            pure = PurePosixPath(member.name)
+            parts = [p for p in pure.parts if p not in ("", ".")]
+            if not parts:
+                continue
+            target = (dest_resolved / Path(*parts)).resolve()
+            if not str(target).startswith(str(dest_resolved) + os.sep):
+                reasons.append(f"PATH_ESCAPE: {member.name}")
+                return None, reasons
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                src = tf.extractfile(member)
+                if src is None:
+                    reasons.append(f"UNREADABLE_MEMBER: {member.name}")
+                    return None, reasons
+                with src, target.open("wb") as out:
+                    while True:
+                        chunk = src.read(65536)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                mode = member.mode & 0o755
+                os.chmod(target, mode)
+
+    return dest_resolved / pkg_root_name, reasons
+
+
+def verify_package(
+    tarball: Path,
+    profile_path: Path,
+    sums_path: Path | None,
+    expected_abi_ipc: int,
+    expected_media_helper: int,
+) -> dict:
+    reasons: list[str] = []
+    if not tarball.is_file():
+        return {"status": "BLOCKED", "reasons": [f"MISSING_TARBALL: {tarball}"]}
+    if not profile_path.is_file():
+        return {"status": "BLOCKED", "reasons": [f"MISSING_PROFILE: {profile_path}"]}
+
+    profile = json.loads(profile_path.read_text(encoding="utf-8"))
+    expected_profile_id = profile.get("profile_id")
+    expected_desktop_ids = profile.get("providers", {}).get("desktop_ids")
+
+    if sums_path is not None:
+        reasons.extend(verify_tarball_checksum(tarball, sums_path))
+
+    result: dict = {
+        "schema_version": 1,
+        "status": "BLOCKED",
+        "tarball": str(tarball),
+        "profile_id": None,
+        "version": None,
+        "protocol_versions": None,
+        "binaries": {},
+        "provider_ids": None,
+        "reasons": reasons,
+    }
+
+    with tempfile.TemporaryDirectory(prefix="wasos-rel03-") as tmp:
+        pkg_dir, extract_reasons = safe_extract_tar(tarball, Path(tmp))
+        reasons.extend(extract_reasons)
+        if pkg_dir is None or reasons:
+            return result
+
+        manifest_path = pkg_dir / "manifest.json"
+        if not manifest_path.is_file():
+            reasons.append("MISSING_MANIFEST: manifest.json")
+            return result
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            reasons.append(f"INVALID_MANIFEST_JSON: {exc}")
+            return result
+
+        if manifest.get("schema_version") != 1:
+            reasons.append(f"INVALID_MANIFEST_SCHEMA: {manifest.get('schema_version')!r}")
+        version = manifest.get("version")
+        if not isinstance(version, str) or not version.strip():
+            reasons.append("MISSING_MANIFEST_VERSION")
+        result["version"] = version
+
+        profile_id = manifest.get("profile_id")
+        result["profile_id"] = profile_id
+        if profile_id != expected_profile_id:
+            reasons.append(f"PROFILE_ID_MISMATCH: esperado={expected_profile_id!r} actual={profile_id!r}")
+
+        if manifest.get("platform") != "linux-x86_64":
+            reasons.append(f"PLATFORM_MISMATCH: {manifest.get('platform')!r}")
+
+        for meta_key in ("git_revision", "rustc_version"):
+            val = manifest.get(meta_key)
+            if not isinstance(val, str) or not val.strip():
+                reasons.append(f"MISSING_MANIFEST_FIELD: {meta_key}")
+
+        protos = manifest.get("protocol_versions")
+        result["protocol_versions"] = protos
+        if not isinstance(protos, dict):
+            reasons.append("MISSING_PROTOCOL_VERSIONS")
+        else:
+            if protos.get("abi_ipc") != expected_abi_ipc:
+                reasons.append(
+                    f"ABI_IPC_VERSION_MISMATCH: esperado={expected_abi_ipc} actual={protos.get('abi_ipc')!r}"
+                )
+            if protos.get("media_helper") != expected_media_helper:
+                reasons.append(
+                    f"MEDIA_HELPER_VERSION_MISMATCH: esperado={expected_media_helper} actual={protos.get('media_helper')!r}"
+                )
+
+        binaries = manifest.get("binaries")
+        if not isinstance(binaries, dict):
+            reasons.append("MISSING_MANIFEST_BINARIES")
+            return result
+        if set(binaries.keys()) != set(REQUIRED_BINARIES):
+            reasons.append(
+                f"INVALID_BINARY_SET: esperado={sorted(REQUIRED_BINARIES)} actual={sorted(binaries.keys())}"
+            )
+
+        files = manifest.get("files")
+        if not isinstance(files, dict):
+            reasons.append("MISSING_MANIFEST_FILES")
+            return result
+        for req_file in REQUIRED_FILES:
+            if req_file not in files:
+                reasons.append(f"MISSING_MANIFEST_FILE_ENTRY: {req_file}")
+
+        expected_entries = set(binaries.keys()) | set(files.keys()) | {"manifest.json"}
+        actual_entries = set()
+        for entry in pkg_dir.iterdir():
+            rel = entry.name
+            if entry.is_dir():
+                reasons.append(f"UNEXPECTED_DIRECTORY: {rel}")
+                continue
+            actual_entries.add(rel)
+            if rel not in expected_entries:
+                mode = entry.stat().st_mode
+                if mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH):
+                    reasons.append(f"UNEXPECTED_EXECUTABLE: {rel}")
+
+        for section_name, section in (("binaries", binaries), ("files", files)):
+            for rel, meta in section.items():
+                if not isinstance(meta, dict):
+                    reasons.append(f"INVALID_HASH_ENTRY: {section_name}.{rel}")
+                    continue
+                exp_sha = meta.get("sha256")
+                exp_size = meta.get("size_bytes")
+                if not is_valid_sha256(exp_sha) or not isinstance(exp_size, int) or isinstance(exp_size, bool) or exp_size <= 0:
+                    reasons.append(f"INVALID_HASH_METADATA: {section_name}.{rel}")
+                    continue
+                full = pkg_dir / rel
+                if not full.is_file():
+                    reasons.append(f"MISSING_PACKAGE_FILE: {rel}")
+                    continue
+                act_sha, act_size = sha256_file(full)
+                if act_sha != exp_sha or act_size != exp_size:
+                    reasons.append(
+                        f"FILE_TAMPERED: {rel} (sha esperado={exp_sha} actual={act_sha}, size esperado={exp_size} actual={act_size})"
+                    )
+                if section_name == "binaries":
+                    result["binaries"][rel] = {"sha256": act_sha, "size_bytes": act_size}
+
+        if reasons:
+            return result
+
+        desktop_bin = pkg_dir / "wasos-desktop"
+        if not os.access(desktop_bin, os.X_OK):
+            os.chmod(desktop_bin, 0o755)
+        env = dict(os.environ)
+        env.pop("WASOS_ABI_LOCAL", None)
+        env.pop("WASOS_GPU_LOCAL", None)
+        try:
+            proc = subprocess.run(
+                [str(desktop_bin), "--desktop", "--third-party", "--check-profile"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            reasons.append(f"PROFILE_CHECK_EXEC_FAILED: {exc}")
+            return result
+        if proc.returncode != 0:
+            reasons.append(
+                f"PROFILE_CHECK_FAILED: exit={proc.returncode} stderr={proc.stderr.strip()!r}"
+            )
+            return result
+        try:
+            actual_ids = json.loads(proc.stdout.strip())
+        except json.JSONDecodeError as exc:
+            reasons.append(f"PROFILE_CHECK_INVALID_JSON: {exc} stdout={proc.stdout!r}")
+            return result
+        result["provider_ids"] = actual_ids
+        if actual_ids != expected_desktop_ids:
+            reasons.append(
+                f"DESKTOP_PROFILE_MISMATCH: esperado={expected_desktop_ids!r} actual={actual_ids!r}"
+            )
+
+    if not reasons:
+        result["status"] = "PASS"
+    return result
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Verificar paquete de distribución WasOS (REL03)")
+    parser.add_argument("tarball", type=Path)
+    parser.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
+    parser.add_argument("--sums", type=Path, default=None)
+    parser.add_argument("--no-sums", action="store_true")
+    parser.add_argument("--expected-abi-ipc", type=int, default=1)
+    parser.add_argument("--expected-media-helper", type=int, default=1)
+    args = parser.parse_args()
+
+    sums_path: Path | None = None
+    if not args.no_sums:
+        if args.sums is not None:
+            sums_path = args.sums
+        else:
+            candidate = args.tarball.parent / "SHA256SUMS.txt"
+            if candidate.is_file():
+                sums_path = candidate
+
+    report = verify_package(
+        tarball=args.tarball.resolve(),
+        profile_path=args.profile.resolve(),
+        sums_path=sums_path.resolve() if sums_path else None,
+        expected_abi_ipc=args.expected_abi_ipc,
+        expected_media_helper=args.expected_media_helper,
+    )
+    sys.stdout.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+    return 0 if report["status"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

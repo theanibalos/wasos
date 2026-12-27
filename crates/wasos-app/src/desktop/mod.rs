@@ -697,6 +697,7 @@ pub(super) fn run_desktop_window(
     path: Option<&std::path::Path>,
     fixture_path: Option<&std::path::Path>,
     storage_dir: Option<&std::path::Path>,
+    gpu_adapter: Option<&str>,
     profile: crate::DesktopProfile,
 ) -> std::process::ExitCode {
     use std::collections::BTreeMap;
@@ -709,10 +710,10 @@ pub(super) fn run_desktop_window(
     let mut window;
     use crate::DesktopProfile;
     let host = match profile {
-        DesktopProfile::Laboratory => match crate::boot_desktop() {
+        DesktopProfile::Laboratory => match crate::boot_desktop_with_gpu_adapter(gpu_adapter) {
             Ok(host) => host,
             Err(err) => {
-                eprintln!("error arrancando host: {err:?}");
+                eprintln!("error arrancando host: {err}");
                 return std::process::ExitCode::FAILURE;
             }
         },
@@ -721,7 +722,7 @@ pub(super) fn run_desktop_window(
                 eprintln!("perfil de terceros: fixture prohibido");
                 return std::process::ExitCode::from(2);
             }
-            match crate::boot_third_party() {
+            match crate::boot_third_party_with_gpu_adapter(gpu_adapter) {
                 Ok(host) => host,
                 Err(err) => {
                     eprintln!("perfil de terceros: {err}");

@@ -10,19 +10,10 @@ P = wasos-protocol, W = wasos-worker, A = wasos-app, D = wasos-display, Q = waso
 
 ## Beta pública · Aplicaciones desconocidas en Linux x86_64
 
-Prioridad sobre nuevas funciones hasta cerrar REL06. Limitar la candidatura a `linux-x86_64-third-party-v1` según la [decisión de publicación](docs/DECISION_PUBLICACION.md). Los nombres de pruebas nuevas son propuestas.
-
-- [ ] **BUILD04 · Aislar compilaciones de navegación**. Reproducir la [incidencia](docs/INFORME_SEGURIDAD.md#incidencia-pendiente-de-reproducibilidad) en Debian. Comparar la huella de `CARGO_BIN_EXE_wasos-app` antes y después de `nav_feature`. Aislar los `cargo run` de `A/tests/nav.rs` y verificar que se conserva el ejecutable completo, incluso al compilar sin features. Mantener las aserciones de `release_desktop_profile` y `release_desktop_override_rejected`.
-- [ ] **BUILD05 · Regresión conjunta**. Tras BUILD04, incluir ambas suites juntas en `scripts/build-workflow.sh`. Verificar en `scripts/test-dev.py` que la puerta ejecuta ambas y propaga un fallo. Ejecutar `./dev --remote case wasos-app _ --test nav --test release --all-features` (3 + 4 casos actuales) y publicación aislada (4).
-- [ ] **REL03 · Artefactos de distribución**. Sobre el paquete final, registrar versiones y huellas de escritorio y auxiliares. Verificar el perfil real de [REL02](docs/evidence/REL02.md) y detectar sustituciones antes de distribuir (`release_package_profile`, `release_package_tampered`).
-- [ ] **REL04 · Compatibilidad entre binarios**. Probar el conjunto de REL03 y mezclar versiones incompatibles. Rechazar el auxiliar ausente o incompatible antes de entregar datos del guest, sin recurrir a ejecución local (`release_helpers_compatible`, `release_helpers_mismatch`).
-- [ ] **REL05 · Instalación y recuperación**. En Linux limpio, instalar, actualizar desde la versión anterior e interrumpir la actualización. Verificar que se puede recuperar un conjunto compatible de REL04 y conservar los datos (`release_clean_upgrade`, `release_interrupted_recovery`).
-- [ ] **DEP03 · Avisos en CI**. Automatizar la sincronización de RustSec y avisos nativos con `scripts/sync-deps-advisories.py`. Verificar con `scripts/check-release-gate.py` una base vigente y el bloqueo por base caducada, cobertura incompleta o aviso aplicable.
-- [ ] **REL06 · Validar la candidata beta**. Reunir BUILD04–05, REL03–05 y DEP03 para la misma revisión. Ejecutar `./dev --remote gate` con navegación y publicación juntas y ABI completa (55 casos actuales). Exigir todos los casos requeridos, sin omisiones. Registrar huellas del paquete probado, riesgos aceptados y revisión humana antes de distribuir.
+Cerrada tras `REL06` (aprobación humana el 2026-12-27 para `linux-x86_64-third-party-v1`, [Evidencia](docs/evidence/REL06.md)).
 
 ## Estable · Validaciones tras REL06
 
-- [ ] **PERF05 · reanudar tras la beta** · Medir índice solo, egui 3D sola y egui con dos películas 1080p y lista en FONDO a 60 Hz. Comparar FPS, tiempo p95 y máximo, cortes y RAM base antes y tras cerrar con el mismo perfil de compilación. Objetivo 60 FPS sin cortes. Evaluar apertura, búsquedas y almacenamiento lento, además del tiempo de un turno guest individual. Casos `desktop_pacing_deadlines`, `desktop_pacing_stall_attack` y `clipboard_update_coalesces_attack`. [Ficha](docs/ENTREGAS.md#perf05) · [Evidencia](docs/evidence/PERF05.md)
 - [ ] **GP09 · GPU física**. Probar Intel y ampliar NVIDIA. Registrar equipo, controlador, transporte, recuperación ante caída del hijo y progreso de otra sesión. Comparar con AMD y documentar los límites del controlador.
 - [ ] **FZ02 · Fuzzing prolongado**. Definir duración y cobertura objetivo antes de ejecutar campañas aisladas con sanitizadores. Conservar corpus, cobertura y regresiones reproducibles para cada fallo. Resolver los fallos de seguridad antes del cierre.
 - [ ] **STAB01 · Resistencia**. Ejecutar sesiones de 24–72 h con carga normal, cierres y reinicios de auxiliares. Medir progreso de sesiones sanas y registrar bloqueos o caídas.

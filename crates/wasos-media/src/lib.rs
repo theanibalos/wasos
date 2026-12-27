@@ -32,6 +32,30 @@ pub const MEDIA_DEFAULT_HELPER_TIMEOUT: Duration = Duration::from_secs(2);
 pub const MEDIA_MAX_HELPER_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MEDIA_DEFAULT_HELPER_MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 
+/// Comprueba mediante `TAG_HELLO`/`TAG_HELLO_OK` que `wasos-media-helper` existe
+/// y habla exactamente `HELPER_PROTOCOL_VERSION`, sin entregar datos del guest (REL04).
+pub fn check_media_helper_protocol(
+    path: &std::path::Path,
+    io_timeout: Duration,
+    max_payload_bytes: usize,
+) -> Result<u16, MediaError> {
+    if !path.is_absolute() || !path.is_file() {
+        return Err(MediaError::Unavailable);
+    }
+    if io_timeout.is_zero() || io_timeout > MEDIA_MAX_HELPER_TIMEOUT || max_payload_bytes == 0 {
+        return Err(MediaError::InvalidConfig);
+    }
+    let proc = HelperProcess::spawn_and_handshake(
+        path,
+        io_timeout,
+        max_payload_bytes,
+        MediaLimits::default().max_frame_bytes,
+    )
+    .map_err(|e| e.err)?;
+    proc.close_and_reap();
+    Ok(HELPER_PROTOCOL_VERSION)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MediaServiceStats {
     pub helper_configured: bool,

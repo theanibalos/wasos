@@ -24,7 +24,7 @@ mkdir -p target
 exec 9>target/remote-build.lock
 flock -n 9 || { echo "Ya hay un trabajo remoto en curso" >&2; exit 1; }
 rsync -a --checksum --safe-links --delete -e "$transport" \
-    --include='/.cargo/' --include='/.cargo/config.toml' --include='/Cargo.toml' --include='/Cargo.lock' --include='/dev' \
+    --include='/.cargo/' --include='/.cargo/config.toml' --include='/.github/***' --include='/Cargo.toml' --include='/Cargo.lock' --include='/LICENSE' --include='/dev' \
     --include='/crates/***' --include='/fixtures/***' --include='/www/***' \
     --include='/examples/***' --include='/scripts/***' --include='/docs/***' --exclude='/sdk/target/***' --include='/sdk/***' --include='/*.md' --exclude='*' \
     ./ "$remote:wasos/src/"

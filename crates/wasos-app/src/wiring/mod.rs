@@ -1,4 +1,6 @@
 use crate::Host;
+use std::path::Path;
+use std::process::ExitCode;
 use wasos_kernel::Kernel;
 use wasos_protocol::{DuplicateProvider, Executor, Provider};
 
@@ -99,17 +101,21 @@ pub fn boot() -> Result<Host, DuplicateProvider> {
 /// (proveedor `20`) y reserva el proveedor local (`15`) a pruebas o diagnóstico explícito
 /// mediante `WASOS_ABI_LOCAL=1`. No aplica fallback automático ante fallo del hijo.
 pub fn boot_desktop() -> Result<Host, DuplicateProvider> {
-    assemble_desktop(false)
+    assemble_desktop(false, None).map_err(|_| DuplicateProvider(0))
 }
-
+pub fn boot_desktop_with_gpu_adapter(adapter: Option<&str>) -> Result<Host, &'static str> {
+    assemble_desktop(false, adapter)
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DesktopProfile {
     Laboratory,
     ThirdParty,
     CheckThirdParty,
 }
-
 pub fn boot_third_party() -> Result<Host, &'static str> {
+    boot_third_party_with_gpu_adapter(None)
+}
+pub fn boot_third_party_with_gpu_adapter(adapter: Option<&str>) -> Result<Host, &'static str> {
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return Err("plataforma incompatible");
     }
@@ -119,7 +125,7 @@ pub fn boot_third_party() -> Result<Host, &'static str> {
     if std::env::var_os("WASOS_GPU_LOCAL").is_some_and(|v| v == "1") {
         return Err("GPU local prohibida");
     }
-    let host = assemble_desktop(true).map_err(|_| "proveedor duplicado")?;
+    let host = assemble_desktop(true, adapter)?;
     let mut ids = host.provider_ids();
     ids.sort_unstable();
     if ids != [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20, 21, 22] {
@@ -128,62 +134,93 @@ pub fn boot_third_party() -> Result<Host, &'static str> {
     }
     Ok(host)
 }
+pub fn validate_gpu_adapter(_raw: &str) -> Result<Option<String>, String> {
+    #[cfg(feature = "gpu")]
+    return gpu::validate_gpu_adapter_spec(_raw);
+    #[allow(unreachable_code)]
+    Err("feature gpu ausente".to_owned())
+}
+pub fn run_list_gpus() -> ExitCode {
+    #[cfg(feature = "gpu")]
+    return gpu::run_list_gpus_stdout();
+    #[allow(unreachable_code)]
+    ExitCode::from(2)
+}
+pub fn verify_helper_compatibility(_a: &Path, _m: &Path) -> Result<(u16, u16), String> {
+    #[cfg(all(feature = "abi", feature = "media"))]
+    return Ok((
+        abi::check_abi_child_binary(_a).map_err(|e| format!("wasos-abi-child: {e:?}"))?,
+        media::check_media_helper_binary(_m)?,
+    ));
+    #[allow(unreachable_code)]
+    Err("features abi/media ausentes".to_owned())
+}
 
-fn assemble_desktop(third_party: bool) -> Result<Host, DuplicateProvider> {
+fn assemble_desktop(third_party: bool, gpu_adapter: Option<&str>) -> Result<Host, &'static str> {
+    #[cfg(feature = "gpu")]
+    gpu::validate_gpu_adapter_or_env(gpu_adapter)?;
+    #[cfg(not(feature = "gpu"))]
+    if gpu_adapter.is_some() {
+        return Err("feature gpu ausente");
+    }
     let host = if third_party {
         Host::default()
     } else {
-        let host = base()?;
+        let host = base().map_err(|_| "proveedor duplicado")?;
         #[cfg(feature = "worker-process")]
-        host.install_process()?;
+        host.install_process().map_err(|_| "proveedor duplicado")?;
         #[cfg(all(feature = "worker-local", not(feature = "worker-process")))]
-        host.install_local()?;
+        host.install_local().map_err(|_| "proveedor duplicado")?;
         host
     };
     #[cfg(feature = "shell")]
-    host.install_shell()?;
+    host.install_shell().map_err(|_| "proveedor duplicado")?;
     #[cfg(feature = "data-plane")]
-    host.install_data_plane()?;
+    host.install_data_plane()
+        .map_err(|_| "proveedor duplicado")?;
     #[cfg(feature = "surface")]
-    host.install_surface()?;
+    host.install_surface().map_err(|_| "proveedor duplicado")?;
     #[cfg(feature = "input")]
-    host.install_input()?;
+    host.install_input().map_err(|_| "proveedor duplicado")?;
     #[cfg(feature = "fs")]
-    host.install_fs()?;
+    host.install_fs().map_err(|_| "proveedor duplicado")?;
     #[cfg(feature = "net")]
-    host.install_net()?;
+    host.install_net().map_err(|_| "proveedor duplicado")?;
     #[cfg(feature = "https")]
-    host.install_https()?;
+    host.install_https().map_err(|_| "proveedor duplicado")?;
     #[cfg(feature = "nav")]
-    host.install_nav()?;
+    host.install_nav().map_err(|_| "proveedor duplicado")?;
     #[cfg(feature = "cache")]
-    host.install_cache()?;
+    host.install_cache().map_err(|_| "proveedor duplicado")?;
     #[cfg(feature = "blocks")]
-    host.install_blocks()?;
+    host.install_blocks().map_err(|_| "proveedor duplicado")?;
     #[cfg(feature = "abi")]
     {
-        if !third_party && std::env::var_os("WASOS_ABI_LOCAL").is_some_and(|v| v == "1") {
-            host.install_abi()?;
+        if third_party {
+            host.install_abi_process_third_party()?;
+        } else if std::env::var_os("WASOS_ABI_LOCAL").is_some_and(|v| v == "1") {
+            host.install_abi().map_err(|_| "proveedor duplicado")?;
         } else {
-            host.install_abi_process()?;
+            host.install_abi_process()
+                .map_err(|_| "proveedor duplicado")?;
         }
     }
     #[cfg(feature = "display")]
-    host.install_display()?;
+    host.install_display().map_err(|_| "proveedor duplicado")?;
     #[cfg(feature = "gpu")]
     if !third_party && std::env::var_os("WASOS_GPU_LOCAL").is_some_and(|v| v == "1") {
-        host.install_gpu()?;
+        host.install_gpu().map_err(|_| "proveedor duplicado")?;
     } else {
-        host.install_gpu_process()
-            .map_err(|_| DuplicateProvider(22))?;
+        host.install_gpu_process_with_adapter(gpu_adapter)
+            .map_err(|_| "gpu hijo incompatible")?;
     }
     #[cfg(feature = "audio")]
-    host.install_audio()?;
+    host.install_audio().map_err(|_| "proveedor duplicado")?;
     #[cfg(feature = "storage")]
-    host.install_storage()?;
+    host.install_storage().map_err(|_| "proveedor duplicado")?;
     #[cfg(feature = "media")]
     {
-        host.install_media()?;
+        host.install_media().map_err(|_| "proveedor duplicado")?;
         host.set_async_media_open(true);
     }
     Ok(host)
@@ -280,31 +317,34 @@ pub fn run_gpu_child() -> std::process::ExitCode {
     std::process::ExitCode::FAILURE
 }
 
-pub fn run_desktop(path: Option<&std::path::Path>) -> std::process::ExitCode {
-    run_desktop_with_options(path, None, None)
+pub fn run_desktop(path: Option<&Path>) -> ExitCode {
+    run_desktop_profile_with_gpu_adapter(path, None, None, None, DesktopProfile::Laboratory)
 }
-
-pub fn run_desktop_with_fixture(
-    path: Option<&std::path::Path>,
-    fixture_path: Option<&std::path::Path>,
-) -> std::process::ExitCode {
-    run_desktop_with_options(path, fixture_path, None)
+pub fn run_desktop_with_fixture(path: Option<&Path>, fixture: Option<&Path>) -> ExitCode {
+    run_desktop_profile_with_gpu_adapter(path, fixture, None, None, DesktopProfile::Laboratory)
 }
-
 pub fn run_desktop_with_options(
-    path: Option<&std::path::Path>,
-    fixture_path: Option<&std::path::Path>,
-    storage_dir: Option<&std::path::Path>,
-) -> std::process::ExitCode {
-    run_desktop_profile(path, fixture_path, storage_dir, DesktopProfile::Laboratory)
+    path: Option<&Path>,
+    fixture: Option<&Path>,
+    storage: Option<&Path>,
+) -> ExitCode {
+    run_desktop_profile_with_gpu_adapter(path, fixture, storage, None, DesktopProfile::Laboratory)
 }
-
 pub fn run_desktop_profile(
-    path: Option<&std::path::Path>,
-    fixture_path: Option<&std::path::Path>,
-    storage_dir: Option<&std::path::Path>,
+    path: Option<&Path>,
+    fixture: Option<&Path>,
+    storage: Option<&Path>,
     profile: DesktopProfile,
-) -> std::process::ExitCode {
+) -> ExitCode {
+    run_desktop_profile_with_gpu_adapter(path, fixture, storage, None, profile)
+}
+pub fn run_desktop_profile_with_gpu_adapter(
+    path: Option<&Path>,
+    fixture_path: Option<&Path>,
+    storage_dir: Option<&Path>,
+    gpu_adapter: Option<&str>,
+    profile: DesktopProfile,
+) -> ExitCode {
     #[cfg(all(
         feature = "display",
         feature = "shell",
@@ -315,11 +355,11 @@ pub fn run_desktop_profile(
         feature = "nav",
         feature = "cache"
     ))]
-    return desktop::run_desktop_window(path, fixture_path, storage_dir, profile);
+    return desktop::run_desktop_window(path, fixture_path, storage_dir, gpu_adapter, profile);
 
     #[allow(unreachable_code)]
     {
-        let _ = (path, fixture_path, storage_dir, profile);
+        let _ = (path, fixture_path, storage_dir, gpu_adapter, profile);
         eprintln!(
             "wasos-app: compila con --all-features (o shell,surface,input,abi,https,nav,cache,display) para usar --desktop"
         );

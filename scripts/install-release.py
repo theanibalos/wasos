@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Instalador, actualizador y recuperación atómica para paquetes REL03 (REL05)."""
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO = SCRIPT_DIR.parent
+DEFAULT_PROFILE = SCRIPT_DIR / "release-profile.json"
+
+
+def _load_verifier():
+    spec = importlib.util.spec_from_file_location(
+        "verify_release_package", SCRIPT_DIR / "verify-release-package.py"
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def atomic_symlink(target_rel: str, link_path: Path) -> None:
+    tmp_link = link_path.parent / f".{link_path.name}.tmp.{os.getpid()}"
+    if tmp_link.exists() or tmp_link.is_symlink():
+        tmp_link.unlink()
+    os.symlink(target_rel, tmp_link)
+    os.replace(tmp_link, link_path)
+
+
+def verify_installed_dir(install_dir: Path, profile_path: Path) -> dict:
+    verifier = _load_verifier()
+    reasons: list[str] = []
+    manifest_path = install_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return {"status": "BLOCKED", "reasons": [f"MISSING_MANIFEST: {manifest_path}"]}
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return {"status": "BLOCKED", "reasons": [f"INVALID_MANIFEST: {exc}"]}
+
+    profile = json.loads(profile_path.read_text(encoding="utf-8"))
+    if manifest.get("profile_id") != profile.get("profile_id"):
+        reasons.append("PROFILE_ID_MISMATCH")
+
+    binaries = manifest.get("binaries", {})
+    if set(binaries.keys()) != set(verifier.REQUIRED_BINARIES):
+        reasons.append("INVALID_BINARY_SET")
+    else:
+        for name, meta in binaries.items():
+            full = install_dir / name
+            if not full.is_file():
+                reasons.append(f"MISSING_BINARY: {name}")
+                continue
+            sha, size = verifier.sha256_file(full)
+            if sha != meta.get("sha256") or size != meta.get("size_bytes"):
+                reasons.append(f"BINARY_TAMPERED: {name}")
+
+    if not reasons:
+        desktop = install_dir / "wasos-desktop"
+        env = dict(os.environ)
+        env.pop("WASOS_ABI_LOCAL", None)
+        env.pop("WASOS_GPU_LOCAL", None)
+        try:
+            proc = subprocess.run(
+                [str(desktop), "--desktop", "--third-party", "--check-profile"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if proc.returncode != 0:
+                reasons.append(f"PROFILE_CHECK_FAILED: {proc.stderr.strip()}")
+            else:
+                ids = json.loads(proc.stdout.strip())
+                if ids != profile.get("providers", {}).get("desktop_ids"):
+                    reasons.append(f"DESKTOP_PROFILE_MISMATCH: {ids!r}")
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+            reasons.append(f"PROFILE_CHECK_ERROR: {exc}")
+
+    return {
+        "status": "PASS" if not reasons else "BLOCKED",
+        "version": manifest.get("version"),
+        "install_dir": str(install_dir),
+        "reasons": reasons,
+    }
+
+
+def cmd_install(args: argparse.Namespace) -> int:
+    verifier = _load_verifier()
+    tarball = args.tarball.resolve()
+    profile = args.profile.resolve()
+    prefix = args.prefix.resolve()
+    sums = args.sums.resolve() if args.sums else None
+
+    if sums is None and not args.no_sums:
+        cand = tarball.parent / "SHA256SUMS.txt"
+        if cand.is_file():
+            sums = cand
+
+    report = verifier.verify_package(
+        tarball=tarball,
+        profile_path=profile,
+        sums_path=sums,
+        expected_abi_ipc=1,
+        expected_media_helper=1,
+    )
+    if report["status"] != "PASS":
+        sys.stdout.write(json.dumps({"status": "BLOCKED", "phase": "verify", "reasons": report["reasons"]}, indent=2) + "\n")
+        return 1
+    if args.fail_after_phase == "verify":
+        sys.stdout.write(json.dumps({"status": "INTERRUPTED", "phase": "verify"}, indent=2) + "\n")
+        return 10
+
+    version = report["version"]
+    versions_dir = prefix / "versions"
+    versions_dir.mkdir(parents=True, exist_ok=True)
+    staging = versions_dir / f".staging-{version}-{os.getpid()}"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True, exist_ok=True)
+
+    try:
+        pkg_dir, extract_reasons = verifier.safe_extract_tar(tarball, staging)
+        if pkg_dir is None or extract_reasons:
+            shutil.rmtree(staging, ignore_errors=True)
+            sys.stdout.write(json.dumps({"status": "BLOCKED", "phase": "stage", "reasons": extract_reasons}, indent=2) + "\n")
+            return 1
+
+        if args.fail_after_phase == "stage":
+            # Simula interrupción tras extraer staging antes de conmutar current.
+            sys.stdout.write(json.dumps({"status": "INTERRUPTED", "phase": "stage", "staging": str(staging)}, indent=2) + "\n")
+            return 11
+
+        target = versions_dir / version
+        if target.exists():
+            shutil.rmtree(target)
+        os.replace(pkg_dir, target)
+        shutil.rmtree(staging, ignore_errors=True)
+
+        current = prefix / "current"
+        previous = prefix / "previous"
+        if current.is_symlink():
+            old_rel = os.readlink(current)
+            if old_rel != f"versions/{version}":
+                atomic_symlink(old_rel, previous)
+        atomic_symlink(f"versions/{version}", current)
+
+        if args.fail_after_phase == "post_switch":
+            sys.stdout.write(json.dumps({"status": "INTERRUPTED", "phase": "post_switch", "version": version}, indent=2) + "\n")
+            return 12
+
+        post = verify_installed_dir(current.resolve(), profile)
+        if post["status"] != "PASS":
+            if previous.is_symlink():
+                atomic_symlink(os.readlink(previous), current)
+            sys.stdout.write(json.dumps({"status": "ROLLED_BACK", "phase": "post_verify", "reasons": post["reasons"]}, indent=2) + "\n")
+            return 1
+
+        sys.stdout.write(json.dumps({
+            "status": "INSTALLED",
+            "version": version,
+            "current": str(current.resolve()),
+            "previous": str(previous.resolve()) if previous.is_symlink() else None,
+        }, indent=2) + "\n")
+        return 0
+    except Exception as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        sys.stdout.write(json.dumps({"status": "BLOCKED", "phase": "exception", "reasons": [str(exc)]}, indent=2) + "\n")
+        return 1
+
+
+def cmd_rollback(args: argparse.Namespace) -> int:
+    prefix = args.prefix.resolve()
+    profile = args.profile.resolve()
+    current = prefix / "current"
+    previous = prefix / "previous"
+    if not previous.is_symlink():
+        sys.stdout.write(json.dumps({"status": "BLOCKED", "reasons": ["MISSING_PREVIOUS"]}, indent=2) + "\n")
+        return 1
+    prev_rel = os.readlink(previous)
+    prev_dir = (prefix / prev_rel).resolve()
+    check = verify_installed_dir(prev_dir, profile)
+    if check["status"] != "PASS":
+        sys.stdout.write(json.dumps({"status": "BLOCKED", "reasons": check["reasons"]}, indent=2) + "\n")
+        return 1
+    atomic_symlink(prev_rel, current)
+    sys.stdout.write(json.dumps({
+        "status": "ROLLED_BACK",
+        "version": check["version"],
+        "current": str(current.resolve()),
+    }, indent=2) + "\n")
+    return 0
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    prefix = args.prefix.resolve()
+    profile = args.profile.resolve()
+    current = prefix / "current"
+    if not current.is_symlink():
+        sys.stdout.write(json.dumps({"status": "BLOCKED", "reasons": ["MISSING_CURRENT"]}, indent=2) + "\n")
+        return 1
+    check = verify_installed_dir(current.resolve(), profile)
+    sys.stdout.write(json.dumps(check, indent=2) + "\n")
+    return 0 if check["status"] == "PASS" else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Instalación y recuperación de WasOS (REL05)")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_inst = sub.add_parser("install")
+    p_inst.add_argument("tarball", type=Path)
+    p_inst.add_argument("--prefix", type=Path, required=True)
+    p_inst.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
+    p_inst.add_argument("--sums", type=Path, default=None)
+    p_inst.add_argument("--no-sums", action="store_true")
+    p_inst.add_argument("--fail-after-phase", choices=("verify", "stage", "post_switch"), default=None)
+    p_inst.set_defaults(func=cmd_install)
+
+    p_rb = sub.add_parser("rollback")
+    p_rb.add_argument("--prefix", type=Path, required=True)
+    p_rb.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
+    p_rb.set_defaults(func=cmd_rollback)
+
+    p_ver = sub.add_parser("verify")
+    p_ver.add_argument("--prefix", type=Path, required=True)
+    p_ver.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
+    p_ver.set_defaults(func=cmd_verify)
+
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

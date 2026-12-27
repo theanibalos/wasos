@@ -62,7 +62,7 @@ case "$1" in
         check_workspace
         test_browser
         cargo test --locked -p wasos-app --all-features --test abi_process -- --test-threads=1
-        cargo test --locked -p wasos-app --all-features --test release
+        cargo test --locked -p wasos-app --all-features --test nav --test release
         test_workspace ;;
     case)
         shift

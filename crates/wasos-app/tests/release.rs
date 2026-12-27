@@ -393,3 +393,757 @@ fn release_desktop_override_rejected() {
         assert!(out.stdout.is_empty());
     }
 }
+
+fn prepare_package_bins(dir: &Path) {
+    let app_bin = Path::new(env!("CARGO_BIN_EXE_wasos-app"));
+    let profile_dir = app_bin.parent().expect("profile dir");
+    std::fs::copy(app_bin, dir.join("wasos-desktop")).expect("copiar wasos-desktop");
+    let abi_child = profile_dir.join("wasos-abi-child");
+    assert!(
+        abi_child.is_file(),
+        "falta wasos-abi-child en {}",
+        profile_dir.display()
+    );
+    std::fs::copy(&abi_child, dir.join("wasos-abi-child")).expect("copiar wasos-abi-child");
+    let media_candidate = profile_dir
+        .parent()
+        .map(|p| p.join("wasos-media-helper"))
+        .filter(|p| p.is_file());
+    if let Some(real_helper) = media_candidate {
+        std::fs::copy(real_helper, dir.join("wasos-media-helper"))
+            .expect("copiar wasos-media-helper");
+    } else {
+        std::fs::write(dir.join("wasos-media-helper"), b"#!/bin/sh\nexit 0\n")
+            .expect("crear fixture wasos-media-helper");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for name in ["wasos-desktop", "wasos-abi-child", "wasos-media-helper"] {
+            let p = dir.join(name);
+            let mut perms = std::fs::metadata(&p).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&p, perms).unwrap();
+        }
+    }
+}
+
+#[test]
+fn release_package_profile() {
+    let root = repo_root();
+    let tmp = make_temp_dir("rel03-ok");
+    let bins = tmp.join("bins");
+    let out_dir = tmp.join("dist");
+    std::fs::create_dir_all(&bins).unwrap();
+    prepare_package_bins(&bins);
+
+    let pkg = Command::new("bash")
+        .arg(root.join("scripts/package-release.sh"))
+        .args(["v0.2.2-test", "--skip-build", "--out-dir"])
+        .arg(&out_dir)
+        .arg("--bin-dir")
+        .arg(&bins)
+        .output()
+        .expect("ejecutar package-release.sh");
+    assert!(
+        pkg.status.success(),
+        "package-release.sh falló:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&pkg.stdout),
+        String::from_utf8_lossy(&pkg.stderr)
+    );
+
+    let tarball = out_dir.join("wasos-v0.2.2-test-linux-x86_64.tar.gz");
+    let sums = out_dir.join("SHA256SUMS.txt");
+    let verify = Command::new("python3")
+        .arg(root.join("scripts/verify-release-package.py"))
+        .arg(&tarball)
+        .arg("--profile")
+        .arg(root.join("scripts/release-profile.json"))
+        .arg("--sums")
+        .arg(&sums)
+        .output()
+        .expect("ejecutar verify-release-package.py");
+    let stdout = String::from_utf8(verify.stdout).expect("UTF-8");
+    assert!(verify.status.success(), "verificador falló: {stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("JSON válido");
+    assert_eq!(report["status"], "PASS");
+    assert_eq!(report["profile_id"], "linux-x86_64-third-party-v1");
+    assert_eq!(report["version"], "v0.2.2-test");
+    assert_eq!(report["protocol_versions"]["abi_ipc"], 1);
+    assert_eq!(report["protocol_versions"]["media_helper"], 1);
+    let profile: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("scripts/release-profile.json")).unwrap())
+            .unwrap();
+    assert_eq!(report["provider_ids"], profile["providers"]["desktop_ids"]);
+    for name in ["wasos-desktop", "wasos-abi-child", "wasos-media-helper"] {
+        let sha = report["binaries"][name]["sha256"].as_str().unwrap();
+        assert_eq!(sha.len(), 64);
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn release_package_tampered() {
+    let root = repo_root();
+    let tmp = make_temp_dir("rel03-tamper");
+    let bins = tmp.join("bins");
+    let out_dir = tmp.join("dist");
+    std::fs::create_dir_all(&bins).unwrap();
+    prepare_package_bins(&bins);
+
+    let pkg = Command::new("bash")
+        .arg(root.join("scripts/package-release.sh"))
+        .args(["v0.2.2-test", "--skip-build", "--out-dir"])
+        .arg(&out_dir)
+        .arg("--bin-dir")
+        .arg(&bins)
+        .output()
+        .expect("ejecutar package-release.sh");
+    assert!(
+        pkg.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pkg.stderr)
+    );
+
+    let tarball = out_dir.join("wasos-v0.2.2-test-linux-x86_64.tar.gz");
+    let sums = out_dir.join("SHA256SUMS.txt");
+
+    // (a) SHA256SUMS.txt alterado -> TARBALL_SUM_MISMATCH.
+    let bad_sums = tmp.join("BAD_SHA256SUMS.txt");
+    std::fs::write(
+        &bad_sums,
+        "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef  wasos-v0.2.2-test-linux-x86_64.tar.gz\n",
+    )
+    .unwrap();
+    let v = Command::new("python3")
+        .arg(root.join("scripts/verify-release-package.py"))
+        .arg(&tarball)
+        .arg("--sums")
+        .arg(&bad_sums)
+        .output()
+        .unwrap();
+    assert!(!v.status.success());
+    let out_a = String::from_utf8_lossy(&v.stdout);
+    assert!(out_a.contains("TARBALL_SUM_MISMATCH"), "{out_a}");
+
+    // (b) Sustitución de wasos-media-helper, wasos-abi-child o manifest.json dentro del tarball.
+    for (case, target_rel, expected_reason) in [
+        (
+            "media",
+            "wasos-v0.2.2-test-linux-x86_64/wasos-media-helper",
+            "FILE_TAMPERED",
+        ),
+        (
+            "abi",
+            "wasos-v0.2.2-test-linux-x86_64/wasos-abi-child",
+            "FILE_TAMPERED",
+        ),
+        (
+            "manifest",
+            "wasos-v0.2.2-test-linux-x86_64/manifest.json",
+            "PROFILE_ID_MISMATCH",
+        ),
+        (
+            "missing_helper",
+            "wasos-v0.2.2-test-linux-x86_64/wasos-media-helper",
+            "MISSING_PACKAGE_FILE",
+        ),
+    ] {
+        let tampered_tar = tmp.join(format!("tampered-{case}.tar.gz"));
+        let py = format!(
+            r#"
+import json, tarfile, io
+src = {src:?}
+dst = {dst:?}
+target = {target:?}
+case = {case:?}
+with tarfile.open(src, "r:gz") as tin, tarfile.open(dst, "w:gz") as tout:
+    for m in tin.getmembers():
+        if case == "missing_helper" and m.name == target:
+            continue
+        f = tin.extractfile(m) if m.isreg() else None
+        data = f.read() if f is not None else b""
+        if m.name == target:
+            if case == "manifest":
+                obj = json.loads(data.decode("utf-8"))
+                obj["profile_id"] = "fake-profile"
+                data = json.dumps(obj).encode("utf-8")
+            else:
+                data = b"TAMPERED-BINARY-CONTENT"
+            m.size = len(data)
+        tout.addfile(m, io.BytesIO(data) if m.isreg() else None)
+"#,
+            src = tarball.to_str().unwrap(),
+            dst = tampered_tar.to_str().unwrap(),
+            target = target_rel,
+            case = case,
+        );
+        let r = Command::new("python3").args(["-c", &py]).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+
+        let v = Command::new("python3")
+            .arg(root.join("scripts/verify-release-package.py"))
+            .arg(&tampered_tar)
+            .arg("--profile")
+            .arg(root.join("scripts/release-profile.json"))
+            .arg("--no-sums")
+            .output()
+            .unwrap();
+        assert!(!v.status.success(), "caso {case} debía bloquearse");
+        let stdout = String::from_utf8_lossy(&v.stdout);
+        assert!(
+            stdout.contains(expected_reason),
+            "caso {case}: esperado {expected_reason} en {stdout}"
+        );
+    }
+
+    // (c) Enlace simbólico y path traversal en tarball rechazados antes de extraer.
+    let evil_tar = tmp.join("evil-symlink.tar.gz");
+    let py = format!(
+        r#"
+import tarfile, io
+dst = {dst:?}
+with tarfile.open(dst, "w:gz") as tout:
+    m = tarfile.TarInfo("wasos-v0.2.2-test-linux-x86_64/wasos-media-helper")
+    m.type = tarfile.SYMTYPE
+    m.linkname = "/bin/sh"
+    tout.addfile(m)
+"#,
+        dst = evil_tar.to_str().unwrap(),
+    );
+    let r = Command::new("python3").args(["-c", &py]).output().unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let v = Command::new("python3")
+        .arg(root.join("scripts/verify-release-package.py"))
+        .arg(&evil_tar)
+        .arg("--no-sums")
+        .output()
+        .unwrap();
+    assert!(!v.status.success());
+    let stdout = String::from_utf8_lossy(&v.stdout);
+    assert!(stdout.contains("UNSAFE_MEMBER_TYPE"), "{stdout}");
+
+    // Confirmar que el original sigue pasando intacto.
+    let v_ok = Command::new("python3")
+        .arg(root.join("scripts/verify-release-package.py"))
+        .arg(&tarball)
+        .arg("--sums")
+        .arg(&sums)
+        .output()
+        .unwrap();
+    assert!(
+        v_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&v_ok.stdout)
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+fn write_exec_script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, body).expect("escribir script fixture");
+    let mut perms = std::fs::metadata(path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(path, perms).unwrap();
+}
+
+#[test]
+fn release_helpers_compatible() {
+    let tmp = make_temp_dir("rel04-ok");
+    let app_bin = Path::new(env!("CARGO_BIN_EXE_wasos-app"));
+    let profile_dir = app_bin.parent().expect("profile dir");
+    let pkg_desktop = tmp.join("wasos-desktop");
+    let pkg_abi = tmp.join("wasos-abi-child");
+    let pkg_media = tmp.join("wasos-media-helper");
+    std::fs::copy(app_bin, &pkg_desktop).expect("copiar wasos-desktop");
+    std::fs::copy(profile_dir.join("wasos-abi-child"), &pkg_abi).expect("copiar wasos-abi-child");
+
+    if let Some(real_media) = profile_dir
+        .parent()
+        .map(|p| p.join("wasos-media-helper"))
+        .filter(|p| p.is_file())
+    {
+        std::fs::copy(real_media, &pkg_media).expect("copiar wasos-media-helper real");
+    } else {
+        write_exec_script(
+            &pkg_media,
+            r#"#!/usr/bin/env python3
+import struct, sys
+inp, out = sys.stdin.buffer, sys.stdout.buffer
+def recv():
+    hdr = inp.read(20)
+    if len(hdr) < 20:
+        return None
+    magic = hdr[:4]
+    ver, tag, _res, corr, plen = struct.unpack("<HBBQI", hdr[4:])
+    if magic != b"WM01" or ver != 1:
+        sys.exit(2)
+    return tag, corr, inp.read(plen)
+def send(tag, corr, payload):
+    hdr = b"WM01" + struct.pack("<HBBQI", 1, tag, 0, corr, len(payload))
+    out.write(hdr + payload)
+    out.flush()
+while True:
+    msg = recv()
+    if msg is None:
+        break
+    tag, corr, payload = msg
+    if tag == 1:
+        _ver, max_p = struct.unpack("<HI", payload[:6])
+        send(2, corr, struct.pack("<HI", 1, max_p))
+    elif tag == 5:
+        send(6, corr, b"")
+        break
+"#,
+        );
+    }
+
+    assert_eq!(
+        wasos_app::verify_helper_compatibility(&pkg_abi, &pkg_media),
+        Ok((1, 1))
+    );
+
+    let out = Command::new(&pkg_desktop)
+        .args(["--desktop", "--third-party", "--check-profile"])
+        .env_remove("WASOS_ABI_LOCAL")
+        .env_remove("WASOS_GPU_LOCAL")
+        .output()
+        .expect("ejecutar wasos-desktop empaquetado");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let ids: Vec<u64> = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(ids.contains(&20) && ids.contains(&21) && ids.contains(&22));
+    assert!(!ids.contains(&15) && !ids.contains(&17));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn release_helpers_mismatch() {
+    let tmp = make_temp_dir("rel04-bad");
+    let app_bin = Path::new(env!("CARGO_BIN_EXE_wasos-app"));
+    let profile_dir = app_bin.parent().expect("profile dir");
+    let pkg_desktop = tmp.join("wasos-desktop");
+    std::fs::copy(app_bin, &pkg_desktop).expect("copiar wasos-desktop");
+
+    // (a) wasos-abi-child ausente: --third-party debe fallar cerrado sin usar ABI local (15) ni self.
+    let missing_out = Command::new(&pkg_desktop)
+        .args(["--desktop", "--third-party", "--check-profile"])
+        .env_remove("WASOS_ABI_LOCAL")
+        .env_remove("WASOS_GPU_LOCAL")
+        .output()
+        .expect("ejecutar sin wasos-abi-child");
+    assert_eq!(missing_out.status.code(), Some(2));
+    assert!(missing_out.stdout.is_empty());
+    let missing_err = String::from_utf8_lossy(&missing_out.stderr);
+    assert!(
+        missing_err.contains("falta wasos-abi-child"),
+        "esperado rechazo por ausencia: {missing_err}"
+    );
+
+    // (b) wasos-abi-child incompatible: reporta abi_ipc=99 y registra si recibe bytes de stdin.
+    let abi_sentinel = tmp.join("abi-stdin-bytes.txt");
+    let bad_abi = tmp.join("wasos-abi-child");
+    write_exec_script(
+        &bad_abi,
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" = "--abi-child" ] && [ "$2" = "--protocol-version" ]; then
+  echo "abi_ipc=99"
+  exit 0
+fi
+cat | wc -c > "{}"
+exit 9
+"#,
+            abi_sentinel.display()
+        ),
+    );
+    let mismatch_out = Command::new(&pkg_desktop)
+        .args(["--desktop", "--third-party", "--check-profile"])
+        .env_remove("WASOS_ABI_LOCAL")
+        .env_remove("WASOS_GPU_LOCAL")
+        .output()
+        .expect("ejecutar con wasos-abi-child incompatible");
+    assert_eq!(mismatch_out.status.code(), Some(2));
+    assert!(mismatch_out.stdout.is_empty());
+    let mismatch_err = String::from_utf8_lossy(&mismatch_out.stderr);
+    assert!(
+        mismatch_err.contains("wasos-abi-child incompatible"),
+        "esperado rechazo por versión incompatible: {mismatch_err}"
+    );
+    assert!(
+        !abi_sentinel.exists(),
+        "no debe arrancarse ni entregar bytes del guest a un wasos-abi-child incompatible"
+    );
+
+    // (c) wasos-media-helper ausente o incompatible (HELPER_PROTOCOL_VERSION=99).
+    let good_abi = tmp.join("good-abi-child");
+    std::fs::copy(profile_dir.join("wasos-abi-child"), &good_abi).unwrap();
+    let missing_media = tmp.join("no-media-helper");
+    assert!(wasos_app::verify_helper_compatibility(&good_abi, &missing_media).is_err());
+
+    let media_sentinel = tmp.join("media-post-hello-bytes.txt");
+    let bad_media = tmp.join("bad-media-helper");
+    write_exec_script(
+        &bad_media,
+        &format!(
+            r#"#!/usr/bin/env python3
+import struct, sys
+inp, out = sys.stdin.buffer, sys.stdout.buffer
+hdr = inp.read(20)
+if len(hdr) == 20:
+    _m = hdr[:4]
+    _ver, _tag, _res, corr, plen = struct.unpack("<HBBQI", hdr[4:])
+    _p = inp.read(plen)
+    reply = struct.pack("<HI", 99, 65536)
+    out.write(b"WM01" + struct.pack("<HBBQI", 99, 2, 0, corr, len(reply)) + reply)
+    out.flush()
+rest = inp.read()
+with open({sentinel:?}, "w") as fh:
+    fh.write(str(len(rest)))
+"#,
+            sentinel = media_sentinel.to_str().unwrap(),
+        ),
+    );
+    assert!(wasos_app::verify_helper_compatibility(&good_abi, &bad_media).is_err());
+    if media_sentinel.exists() {
+        assert_eq!(
+            std::fs::read_to_string(&media_sentinel).unwrap().trim(),
+            "0",
+            "no deben entregarse datos del guest tras fallo de handshake TAG_HELLO"
+        );
+    }
+
+    // (d) verify_helper_compatibility también rechaza wasos-abi-child incompatible o que falla.
+    let real_media = profile_dir
+        .parent()
+        .map(|p| p.join("wasos-media-helper"))
+        .filter(|p| p.is_file());
+    let media_for_check = real_media.unwrap_or_else(|| bad_media.clone());
+    assert!(wasos_app::verify_helper_compatibility(&bad_abi, &media_for_check).is_err());
+
+    let crash_abi = tmp.join("crash-abi-child");
+    write_exec_script(&crash_abi, "#!/bin/sh\nexit 17\n");
+    assert!(wasos_app::verify_helper_compatibility(&crash_abi, &media_for_check).is_err());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+fn package_version_fast(root: &Path, version: &str, bins: &Path, out_dir: &Path) -> PathBuf {
+    let pkg = Command::new("bash")
+        .env("GZIP", "-1")
+        .arg(root.join("scripts/package-release.sh"))
+        .args([version, "--skip-build", "--out-dir"])
+        .arg(out_dir)
+        .arg("--bin-dir")
+        .arg(bins)
+        .output()
+        .expect("ejecutar package-release.sh");
+    assert!(
+        pkg.status.success(),
+        "package-release.sh ({version}) falló:\n{}",
+        String::from_utf8_lossy(&pkg.stderr)
+    );
+    out_dir.join(format!("wasos-{version}-linux-x86_64.tar.gz"))
+}
+
+#[test]
+fn release_clean_upgrade() {
+    let root = repo_root();
+    let tmp = make_temp_dir("rel05-upgrade");
+    let bins = tmp.join("bins");
+    let dist_prev = tmp.join("dist-prev");
+    let dist_next = tmp.join("dist-next");
+    let prefix = tmp.join("install-prefix");
+    let data_dir = tmp.join("user-data");
+    std::fs::create_dir_all(&bins).unwrap();
+    std::fs::create_dir_all(&data_dir).unwrap();
+    prepare_package_bins(&bins);
+
+    let user_file = data_dir.join("origin-state.bin");
+    std::fs::write(&user_file, b"datos-usuario-persistentes-rel05").unwrap();
+
+    let prev_tar = package_version_fast(&root, "v0.2.1-prev", &bins, &dist_prev);
+    let next_tar = package_version_fast(&root, "v0.2.2-beta", &bins, &dist_next);
+    let installer = root.join("scripts/install-release.py");
+    let profile = root.join("scripts/release-profile.json");
+
+    // 1. Instalación limpia en prefix vacío.
+    let ins1 = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&prev_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .output()
+        .unwrap();
+    let out1 = String::from_utf8_lossy(&ins1.stdout);
+    assert!(ins1.status.success(), "install prev falló: {out1}");
+    assert!(out1.contains("\"version\": \"v0.2.1-prev\""), "{out1}");
+
+    // 2. Actualización a la nueva versión.
+    let ins2 = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&next_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .output()
+        .unwrap();
+    let out2 = String::from_utf8_lossy(&ins2.stdout);
+    assert!(ins2.status.success(), "upgrade falló: {out2}");
+    assert!(out2.contains("\"version\": \"v0.2.2-beta\""), "{out2}");
+    assert!(out2.contains("v0.2.1-prev"), "{out2}");
+
+    // 3. Verificar instalación activa, compatibilidad y conservación de datos.
+    let ver = Command::new("python3")
+        .arg(&installer)
+        .args(["verify", "--prefix"])
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .output()
+        .unwrap();
+    let ver_out = String::from_utf8_lossy(&ver.stdout);
+    assert!(ver.status.success(), "verify falló: {ver_out}");
+    assert!(ver_out.contains("\"status\": \"PASS\""), "{ver_out}");
+    assert!(
+        ver_out.contains("\"version\": \"v0.2.2-beta\""),
+        "{ver_out}"
+    );
+    assert_eq!(
+        std::fs::read(&user_file).unwrap(),
+        b"datos-usuario-persistentes-rel05"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn release_interrupted_recovery() {
+    let root = repo_root();
+    let tmp = make_temp_dir("rel05-recovery");
+    let bins = tmp.join("bins");
+    let dist_prev = tmp.join("dist-prev");
+    let dist_next = tmp.join("dist-next");
+    let prefix = tmp.join("install-prefix");
+    let data_dir = tmp.join("user-data");
+    std::fs::create_dir_all(&bins).unwrap();
+    std::fs::create_dir_all(&data_dir).unwrap();
+    prepare_package_bins(&bins);
+
+    let user_file = data_dir.join("origin-state.bin");
+    std::fs::write(&user_file, b"datos-usuario-tras-interrupcion").unwrap();
+
+    let prev_tar = package_version_fast(&root, "v0.2.1-prev", &bins, &dist_prev);
+    let next_tar = package_version_fast(&root, "v0.2.2-beta", &bins, &dist_next);
+    let installer = root.join("scripts/install-release.py");
+    let profile = root.join("scripts/release-profile.json");
+
+    // 1. Instalar base sana v0.2.1-prev.
+    let base = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&prev_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .output()
+        .unwrap();
+    assert!(
+        base.status.success(),
+        "{}",
+        String::from_utf8_lossy(&base.stdout)
+    );
+
+    // 2. Interrumpir durante la fase de extracción (staging) antes de conmutar `current`.
+    let mid_stage = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&next_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .args(["--fail-after-phase", "stage"])
+        .output()
+        .unwrap();
+    assert_eq!(mid_stage.status.code(), Some(11));
+
+    let ver_after_stage = Command::new("python3")
+        .arg(&installer)
+        .args(["verify", "--prefix"])
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .output()
+        .unwrap();
+    let v_out = String::from_utf8_lossy(&ver_after_stage.stdout);
+    assert!(ver_after_stage.status.success(), "{v_out}");
+    assert!(v_out.contains("\"version\": \"v0.2.1-prev\""), "{v_out}");
+
+    // 3. Interrumpir justo tras conmutar `current` y corromper un binario en la nueva versión;
+    // `rollback` debe restaurar atómicamente el conjunto compatible de v0.2.1-prev.
+    let post_switch = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&next_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .args(["--fail-after-phase", "post_switch"])
+        .output()
+        .unwrap();
+    assert_eq!(post_switch.status.code(), Some(12));
+
+    std::fs::write(
+        prefix.join("versions/v0.2.2-beta/wasos-abi-child"),
+        b"CORRUPTED-HALF-UPGRADE",
+    )
+    .unwrap();
+    let ver_broken = Command::new("python3")
+        .arg(&installer)
+        .args(["verify", "--prefix"])
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .output()
+        .unwrap();
+    assert!(!ver_broken.status.success());
+
+    let rb = Command::new("python3")
+        .arg(&installer)
+        .args(["rollback", "--prefix"])
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .output()
+        .unwrap();
+    let rb_out = String::from_utf8_lossy(&rb.stdout);
+    assert!(rb.status.success(), "rollback falló: {rb_out}");
+    assert!(rb_out.contains("\"status\": \"ROLLED_BACK\""), "{rb_out}");
+    assert!(rb_out.contains("\"version\": \"v0.2.1-prev\""), "{rb_out}");
+
+    let ver_recovered = Command::new("python3")
+        .arg(&installer)
+        .args(["verify", "--prefix"])
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .output()
+        .unwrap();
+    let vr_out = String::from_utf8_lossy(&ver_recovered.stdout);
+    assert!(ver_recovered.status.success(), "{vr_out}");
+    assert!(vr_out.contains("\"status\": \"PASS\""), "{vr_out}");
+    assert!(vr_out.contains("\"version\": \"v0.2.1-prev\""), "{vr_out}");
+    assert_eq!(
+        std::fs::read(&user_file).unwrap(),
+        b"datos-usuario-tras-interrupcion"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn gpu_adapter_list_and_select() {
+    let bin = env!("CARGO_BIN_EXE_wasos-app");
+    let list = Command::new(bin)
+        .arg("--list-gpus")
+        .env_remove("WASOS_GPU_ADAPTER")
+        .output()
+        .unwrap();
+    assert!(
+        list.status.success(),
+        "list-gpus falló: {}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&list.stdout);
+    assert!(
+        stdout.contains("gpu index=0 id=") || stdout.contains("No se encontraron adaptadores"),
+        "salida inesperada de --list-gpus: {stdout}"
+    );
+    if let Some(first_id) = stdout.lines().find_map(|line| {
+        line.split_whitespace()
+            .find_map(|tok| tok.strip_prefix("id="))
+    }) {
+        let check = Command::new(bin)
+            .args([
+                "--desktop",
+                "--third-party",
+                "--check-profile",
+                "--gpu-adapter",
+                first_id,
+            ])
+            .env_remove("WASOS_ABI_LOCAL")
+            .env_remove("WASOS_GPU_LOCAL")
+            .output()
+            .unwrap();
+        assert!(
+            check.status.success(),
+            "--check-profile con --gpu-adapter {first_id} falló: {}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+        let check_out = String::from_utf8_lossy(&check.stdout);
+        assert!(
+            check_out.trim() == "[5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20, 21, 22]",
+            "IDs inesperados: {check_out}"
+        );
+    }
+}
+
+#[test]
+fn gpu_adapter_invalid_rejected() {
+    let bin = env!("CARGO_BIN_EXE_wasos-app");
+    for bad in ["invalid;rm", "index:99", "0000:0000", "name:", "foo"] {
+        let out = Command::new(bin)
+            .args([
+                "--desktop",
+                "--third-party",
+                "--check-profile",
+                "--gpu-adapter",
+                bad,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "debe rechazar --gpu-adapter {bad:?} con código 2"
+        );
+    }
+    let env_bad = Command::new(bin)
+        .args(["--desktop", "--third-party", "--check-profile"])
+        .env("WASOS_GPU_ADAPTER", "bad;value")
+        .output()
+        .unwrap();
+    assert_eq!(
+        env_bad.status.code(),
+        Some(2),
+        "debe rechazar WASOS_GPU_ADAPTER inválido"
+    );
+    let dup = Command::new(bin)
+        .args([
+            "--desktop",
+            "--third-party",
+            "--check-profile",
+            "--gpu-adapter",
+            "0",
+            "--gpu-adapter",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(dup.status.code(), Some(2));
+}

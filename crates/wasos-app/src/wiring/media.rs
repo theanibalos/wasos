@@ -306,3 +306,12 @@ impl MediaBackend for MediaAdapter {
         self.inner.clear_all();
     }
 }
+
+pub(super) fn check_media_helper_binary(path: &std::path::Path) -> Result<u16, String> {
+    wasos_media::check_media_helper_protocol(
+        path,
+        std::time::Duration::from_secs(5),
+        wasos_media::MEDIA_DEFAULT_HELPER_MAX_PAYLOAD_BYTES,
+    )
+    .map_err(|e| format!("wasos-media-helper incompatible o ausente: {e:?}"))
+}

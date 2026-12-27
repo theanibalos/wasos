@@ -10,6 +10,9 @@ fn main() -> ExitCode {
         if arg == "--gpu-child" && args.next().is_none() {
             return wasos_app::run_gpu_child();
         }
+        if arg == "--list-gpus" && args.next().is_none() {
+            return wasos_app::run_list_gpus();
+        }
         if arg == "--abi-child" {
             let rest: Vec<std::ffi::OsString> = args.collect();
             return wasos_app::run_abi_child_from_args(&rest);
@@ -18,6 +21,7 @@ fn main() -> ExitCode {
             let mut path: Option<PathBuf> = None;
             let mut fixture: Option<PathBuf> = None;
             let mut storage_dir: Option<PathBuf> = None;
+            let mut gpu_adapter: Option<String> = None;
             let mut valid = true;
             let mut third_party = false;
             let mut check = false;
@@ -28,6 +32,24 @@ fn main() -> ExitCode {
                 } else if next == "--check-profile" {
                     valid &= !check;
                     check = true;
+                } else if next == "--gpu-adapter" {
+                    let Some(raw) = args.next() else {
+                        valid = false;
+                        break;
+                    };
+                    let Some(spec) = raw.to_str() else {
+                        eprintln!("adaptador GPU inválido: no es UTF-8");
+                        return ExitCode::from(2);
+                    };
+                    if gpu_adapter.is_some() || spec.starts_with("--") {
+                        valid = false;
+                        break;
+                    }
+                    if let Err(err) = wasos_app::validate_gpu_adapter(spec) {
+                        eprintln!("{err}");
+                        return ExitCode::from(2);
+                    }
+                    gpu_adapter = Some(spec.to_owned());
                 } else if next == "--media-fixture" {
                     let Some(mp4) = args.next() else {
                         valid = false;
@@ -64,10 +86,11 @@ fn main() -> ExitCode {
                 } else {
                     DesktopProfile::Laboratory
                 };
-                return wasos_app::run_desktop_profile(
+                return wasos_app::run_desktop_profile_with_gpu_adapter(
                     path.as_deref(),
                     fixture.as_deref(),
                     storage_dir.as_deref(),
+                    gpu_adapter.as_deref(),
                     profile,
                 );
             }

@@ -34,6 +34,23 @@ impl Host {
         )
     }
 
+    pub fn install_abi_process_third_party(&self) -> Result<(), &'static str> {
+        let exe = std::env::current_exe().map_err(|_| "ejecutable actual inaccesible")?;
+        let bin = resolve_abi_child_binary_for_third_party(&exe)?;
+        wasos_worker::check_abi_child_protocol_version(&bin)
+            .map_err(|_| "wasos-abi-child incompatible")?;
+        let mgr = wasos_worker::ProcessAbiManager::new(bin.clone(), ["--abi-child"]);
+        let provider = wasos_worker::ProcessAbiManager::new(bin, ["--abi-child"]);
+        self.install_abi_backend(
+            Box::new(ProcessAbiAdapter {
+                inner: mgr,
+                owned: std::collections::BTreeMap::new(),
+            }),
+            provider,
+        )
+        .map_err(|_| "proveedor duplicado")
+    }
+
     pub fn install_abi_process_with_limits(
         &self,
         limits: wasos_protocol::AbiLimits,
@@ -51,6 +68,33 @@ impl Host {
         )
         .map_err(|_| wasos_protocol::AbiError::Unavailable)
     }
+}
+
+fn resolve_abi_child_binary_for_third_party(
+    exe: &std::path::Path,
+) -> Result<std::path::PathBuf, &'static str> {
+    let child_name = format!("wasos-abi-child{}", std::env::consts::EXE_SUFFIX);
+    if let Some(parent) = exe.parent() {
+        let sibling = parent.join(&child_name);
+        if sibling.is_file() {
+            return Ok(sibling);
+        }
+        if parent.file_name().is_some_and(|name| name == "deps")
+            && let Some(profile_dir) = parent.parent()
+        {
+            let profile_child = profile_dir.join(&child_name);
+            if profile_child.is_file() {
+                return Ok(profile_child);
+            }
+        }
+    }
+    Err("falta wasos-abi-child")
+}
+
+pub(super) fn check_abi_child_binary(
+    path: &std::path::Path,
+) -> Result<u16, wasos_protocol::AbiError> {
+    wasos_worker::check_abi_child_protocol_version(path)
 }
 
 fn resolve_abi_child_binary_from(exe: &std::path::Path) -> std::path::PathBuf {

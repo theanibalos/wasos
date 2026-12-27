@@ -117,7 +117,7 @@ jobs:
           # Buscar si ya existe un release para este tag (idempotente)
           REL_JSON="$(curl -sfS -H "$AUTH" "${API}/releases/tags/${VERSION}" || true)"
           if [ -z "$REL_JSON" ]; then
-            PAYLOAD="$(python3 -c 'import json,os; v=os.environ["VERSION"]; print(json.dumps({"tag_name": v, "name": f"WasOS {v}", "body": f"Release automatizado WasOS {v} (linux-x86_64, GPL-3.0-or-later).", "draft": False, "prerelease": False}))')"
+            PAYLOAD="$(python3 -c 'import json,os,re; v=os.environ["VERSION"]; pre=bool(re.search(r"-(alpha|beta|rc)", v, re.I)); print(json.dumps({"tag_name": v, "name": f"WasOS {v}", "body": f"Release automatizado WasOS {v} (linux-x86_64, GPL-3.0-or-later).", "draft": False, "prerelease": pre}))')"
             REL_JSON="$(curl -sfS -X POST -H "$AUTH" -H "Content-Type: application/json" -d "$PAYLOAD" "${API}/releases")"
           fi
 

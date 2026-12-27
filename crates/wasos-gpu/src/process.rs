@@ -113,7 +113,11 @@ struct GpuChildProcess {
 }
 
 impl GpuChildProcess {
-    fn spawn(program: &PathBuf, args: &[String]) -> Result<Self, GpuError> {
+    fn spawn(
+        program: &PathBuf,
+        args: &[String],
+        adapter_selector: Option<&crate::GpuAdapterSelector>,
+    ) -> Result<Self, GpuError> {
         let mut cmd = Command::new(program);
         cmd.args(args).env_clear().stderr(Stdio::null());
         // El proceso recibe solo la preferencia binaria del anfitrión.
@@ -121,6 +125,13 @@ impl GpuChildProcess {
             && (value == "0" || value == "1")
         {
             cmd.env("WASOS_GPU_HIGH_PERF", value);
+        }
+        let resolved_adapter = match adapter_selector {
+            Some(sel) => sel.canonical(),
+            None => crate::env_adapter_selector()?.canonical(),
+        };
+        if let Some(canonical) = resolved_adapter {
+            cmd.env(crate::GPU_ADAPTER_ENV, canonical);
         }
         for key in ALLOWED_ENV_VARS {
             if let Some(val) = std::env::var_os(key) {
@@ -336,6 +347,7 @@ impl GpuChildProcess {
 pub struct ProcessGpuService {
     program: PathBuf,
     args: Vec<String>,
+    adapter_selector: Option<crate::GpuAdapterSelector>,
     limits: GpuLimits,
     budget: GpuExecutionBudget,
     child: Option<GpuChildProcess>,
@@ -396,6 +408,7 @@ impl ProcessGpuService {
         Ok(Self {
             program,
             args,
+            adapter_selector: None,
             limits: validated_limits,
             budget: validated_budget,
             child: None,
@@ -416,6 +429,11 @@ impl ProcessGpuService {
             #[cfg(target_os = "linux")]
             dmabuf_cache: None,
         })
+    }
+
+    pub fn with_adapter_selector(mut self, selector: Option<crate::GpuAdapterSelector>) -> Self {
+        self.adapter_selector = selector;
+        self
     }
 
     pub fn child_pid(&self) -> Option<u32> {
@@ -546,7 +564,8 @@ impl ProcessGpuService {
         if self.child.is_some() {
             return Ok(());
         }
-        let mut child = GpuChildProcess::spawn(&self.program, &self.args)?;
+        let mut child =
+            GpuChildProcess::spawn(&self.program, &self.args, self.adapter_selector.as_ref())?;
         let corr = self.next_corr();
         let deadline = Instant::now() + Duration::from_millis(self.budget.watchdog_timeout_ms);
         let init_payload = encode_init_payload(&self.limits, &self.budget);

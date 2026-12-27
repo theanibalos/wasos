@@ -971,12 +971,79 @@ pub fn parse_abi_child_args(args: &[OsString]) -> Result<(bool, u32), ()> {
     Ok((shm, max_threads))
 }
 
-/// Punto de entrada unificado para `--abi-child [--shm-slots] [--aot-fd] [--threads=N]`.
+/// Punto de entrada unificado para `--abi-child [--protocol-version | --shm-slots | --aot-fd | --threads=N]`.
 pub fn run_abi_child_from_args(args: &[OsString]) -> ExitCode {
+    if args.len() == 1 && args[0] == "--protocol-version" {
+        use std::io::Write;
+        let _ = writeln!(io::stdout(), "abi_ipc={}", crate::abi_ipc::ABI_IPC_VERSION);
+        return ExitCode::SUCCESS;
+    }
     let Ok((shm, has_aot_fd, max_threads)) = parse_abi_child_args_ext(args) else {
         return ExitCode::FAILURE;
     };
     run_abi_child_inner(shm, has_aot_fd, max_threads)
+}
+
+/// Comprueba que el binario auxiliar `wasos-abi-child` existe y habla la misma
+/// versión `ABI_IPC_VERSION` antes de entregar bytes del guest (REL04).
+pub fn check_abi_child_protocol_version(program: &std::path::Path) -> Result<u16, AbiError> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    if !program.is_file() {
+        return Err(AbiError::Unavailable);
+    }
+    let mut child = Command::new(program)
+        .args(["--abi-child", "--protocol-version"])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| AbiError::Unavailable)?;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(AbiError::Timeout);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(AbiError::Unavailable);
+            }
+        }
+    };
+    if !status.success() {
+        return Err(AbiError::Unavailable);
+    }
+    let mut stdout = child.stdout.take().ok_or(AbiError::Unavailable)?;
+    let mut buf = [0u8; 64];
+    let mut total = 0usize;
+    loop {
+        match stdout.read(&mut buf[total..]) {
+            Ok(0) => break,
+            Ok(n) => {
+                total += n;
+                if total == buf.len() {
+                    return Err(AbiError::ExecutionFailed);
+                }
+            }
+            Err(_) => return Err(AbiError::Unavailable),
+        }
+    }
+    let expected = format!("abi_ipc={}\n", crate::abi_ipc::ABI_IPC_VERSION);
+    if &buf[..total] == expected.as_bytes() {
+        Ok(crate::abi_ipc::ABI_IPC_VERSION)
+    } else {
+        Err(AbiError::ExecutionFailed)
+    }
 }
 
 /// Bucle principal del subproceso aislado de una instancia `wasos_v0` (`--abi-child`).

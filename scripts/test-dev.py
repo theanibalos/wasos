@@ -74,6 +74,39 @@ class Workflow(unittest.TestCase):
     def test_empty_filter_fails(self):
         self.assertEqual(self.invoke("--local", "case", "wasos-app", "missing")[0], 1)
 
+    def test_gate_runs_nav_and_release_together_and_propagates_failure(self):
+        # La puerta local necesita python3/scripts stubs solo para no ejecutar todo el workspace real;
+        # interceptamos la llamada combinada `--test nav --test release` en el doble de cargo.
+        scripts_dir = self.root / "scripts"
+        for name in ("check-build-profiles.py", "test-dev.py", "test-deps-audit.py", "test-fuzz.py",
+                     "check-release-gate.py", "gen-ai-context.py"):
+            (scripts_dir / name).write_text("import sys; sys.exit(0)\n")
+        test_cached = scripts_dir / "test-cached.sh"
+        test_cached.write_text("#!/bin/sh\necho \"test-cached $*\" >> calls\nexit 0\n")
+        test_cached.chmod(0o755)
+        cargo = self.root / "cargo"
+        cargo.write_text(
+            '#!/bin/sh\n'
+            'echo "cargo $*" >> calls\n'
+            'if [ "${FAIL_NAV_RELEASE:-0}" = "1" ] && echo "$*" | grep -q -- "--test nav --test release"; then\n'
+            '    exit 42\n'
+            'fi\n'
+            'exit 0\n'
+        )
+        cargo.chmod(0o755)
+
+        code, calls = self.invoke("gate")
+        self.assertEqual(code, 0)
+        self.assertIn("cargo test --locked -p wasos-app --all-features --test nav --test release", calls)
+
+        (self.root / "calls").unlink(missing_ok=True)
+        env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", FAIL_NAV_RELEASE="1")
+        result = subprocess.run(["./dev", "gate"], env=env, cwd=self.root, capture_output=True)
+        calls = (self.root / "calls").read_text().splitlines()
+        self.assertEqual(result.returncode, 42)
+        self.assertIn("cargo test --locked -p wasos-app --all-features --test nav --test release", calls)
+        self.assertFalse(any(line.startswith("test-cached ") for line in calls))
+
     def test_run_does_not_start_lab(self):
         for cmd in ("docker", "curl"):
             tool = self.root / cmd

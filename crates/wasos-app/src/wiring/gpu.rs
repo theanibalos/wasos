@@ -22,9 +22,21 @@ impl Host {
     }
 
     pub fn install_gpu_process(&self) -> Result<(), wasos_protocol::GpuError> {
-        self.install_gpu_process_with_budget(
+        self.install_gpu_process_with_adapter(None)
+    }
+
+    pub fn install_gpu_process_with_adapter(
+        &self,
+        adapter: Option<&str>,
+    ) -> Result<(), wasos_protocol::GpuError> {
+        let selector = match adapter {
+            Some(raw) => Some(wasos_gpu::parse_adapter_selector(raw)?),
+            None => None,
+        };
+        self.install_gpu_process_with_budget_and_adapter(
             wasos_protocol::GpuLimits::default(),
             wasos_protocol::GpuExecutionBudget::default(),
+            selector,
         )
     }
 
@@ -33,8 +45,23 @@ impl Host {
         limits: wasos_protocol::GpuLimits,
         budget: wasos_protocol::GpuExecutionBudget,
     ) -> Result<(), wasos_protocol::GpuError> {
+        self.install_gpu_process_with_budget_and_adapter(limits, budget, None)
+    }
+
+    fn install_gpu_process_with_budget_and_adapter(
+        &self,
+        limits: wasos_protocol::GpuLimits,
+        budget: wasos_protocol::GpuExecutionBudget,
+        selector: Option<wasos_gpu::GpuAdapterSelector>,
+    ) -> Result<(), wasos_protocol::GpuError> {
         let bin = gpu_child_binary();
-        self.install_gpu_process_with_command(bin, vec!["--gpu-child".to_owned()], limits, budget)
+        self.install_gpu_process_with_command_and_adapter(
+            bin,
+            vec!["--gpu-child".to_owned()],
+            limits,
+            budget,
+            selector,
+        )
     }
 
     pub fn install_gpu_process_with_command(
@@ -44,8 +71,21 @@ impl Host {
         limits: wasos_protocol::GpuLimits,
         budget: wasos_protocol::GpuExecutionBudget,
     ) -> Result<(), wasos_protocol::GpuError> {
-        let svc = wasos_gpu::ProcessGpuService::new(program.clone(), args.clone(), limits, budget)?;
-        let provider = wasos_gpu::ProcessGpuService::new(program, args, limits, budget)?;
+        self.install_gpu_process_with_command_and_adapter(program, args, limits, budget, None)
+    }
+
+    fn install_gpu_process_with_command_and_adapter(
+        &self,
+        program: std::path::PathBuf,
+        args: Vec<String>,
+        limits: wasos_protocol::GpuLimits,
+        budget: wasos_protocol::GpuExecutionBudget,
+        selector: Option<wasos_gpu::GpuAdapterSelector>,
+    ) -> Result<(), wasos_protocol::GpuError> {
+        let svc = wasos_gpu::ProcessGpuService::new(program.clone(), args.clone(), limits, budget)?
+            .with_adapter_selector(selector.clone());
+        let provider = wasos_gpu::ProcessGpuService::new(program, args, limits, budget)?
+            .with_adapter_selector(selector);
         self.install_gpu_backend(Box::new(ProcessGpuAdapter { inner: svc }), provider)
             .map_err(|_| wasos_protocol::GpuError::Unavailable)
     }
@@ -53,6 +93,48 @@ impl Host {
 
 pub(super) fn run_gpu_child_stdio() -> std::process::ExitCode {
     wasos_gpu::run_gpu_child_stdio()
+}
+
+pub(super) fn validate_gpu_adapter_spec(raw: &str) -> Result<Option<String>, String> {
+    wasos_gpu::validate_gpu_adapter(raw).map_err(|e| format!("adaptador GPU inválido: {e:?}"))
+}
+
+pub(super) fn validate_gpu_adapter_or_env(explicit: Option<&str>) -> Result<(), &'static str> {
+    match explicit {
+        Some(raw) => wasos_gpu::validate_gpu_adapter(raw)
+            .map(|_| ())
+            .map_err(|_| "adaptador GPU inválido"),
+        None => match std::env::var_os("WASOS_GPU_ADAPTER") {
+            None => Ok(()),
+            Some(val) => val.to_str().ok_or("adaptador GPU inválido").and_then(|s| {
+                wasos_gpu::validate_gpu_adapter(s)
+                    .map(|_| ())
+                    .map_err(|_| "adaptador GPU inválido")
+            }),
+        },
+    }
+}
+
+pub(super) fn run_list_gpus_stdout() -> std::process::ExitCode {
+    match wasos_gpu::list_gpu_adapters() {
+        Ok(adapters) => {
+            if adapters.is_empty() {
+                println!("No se encontraron adaptadores GPU Vulkan.");
+                return std::process::ExitCode::SUCCESS;
+            }
+            for a in adapters {
+                println!(
+                    "gpu index={} id={:04x}:{:04x} type={:?} backend={:?} name=\"{}\" driver=\"{}\"",
+                    a.index, a.vendor, a.device, a.device_type, a.backend, a.name, a.driver
+                );
+            }
+            std::process::ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error listando adaptadores GPU: {err:?}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
 fn gpu_child_binary() -> std::path::PathBuf {

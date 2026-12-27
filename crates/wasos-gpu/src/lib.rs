@@ -29,6 +29,159 @@ use wasos_protocol::{
 };
 
 pub const GPU_PROVIDER_ID: u64 = 17;
+pub const GPU_ADAPTER_ENV: &str = "WASOS_GPU_ADAPTER";
+const MAX_GPU_ADAPTER_INDEX: usize = 63;
+const MAX_GPU_ADAPTER_SPEC_LEN: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GpuAdapterSelector {
+    Auto,
+    Index(usize),
+    VendorDevice { vendor: u32, device: u32 },
+    Name(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GpuAdapterSummary {
+    pub index: usize,
+    pub vendor: u32,
+    pub device: u32,
+    pub device_type: wgpu::DeviceType,
+    pub backend: wgpu::Backend,
+    pub name: String,
+    pub driver: String,
+}
+
+impl GpuAdapterSelector {
+    pub fn canonical(&self) -> Option<String> {
+        match self {
+            Self::Auto => None,
+            Self::Index(i) => Some(format!("index:{i}")),
+            Self::VendorDevice { vendor, device } => Some(format!("{vendor:04x}:{device:04x}")),
+            Self::Name(needle) => Some(format!("name:{needle}")),
+        }
+    }
+
+    pub fn matches(&self, index: usize, info: &wgpu::AdapterInfo) -> bool {
+        match self {
+            Self::Auto => true,
+            Self::Index(target) => index == *target,
+            Self::VendorDevice { vendor, device } => {
+                info.vendor == *vendor && info.device == *device
+            }
+            Self::Name(needle) => info
+                .name
+                .to_ascii_lowercase()
+                .contains(&needle.to_ascii_lowercase()),
+        }
+    }
+}
+
+fn parse_hex_u32(raw: &str) -> Result<u32, GpuError> {
+    if !(4..=8).contains(&raw.len()) || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(GpuError::InvalidArgument);
+    }
+    u32::from_str_radix(raw, 16).map_err(|_| GpuError::InvalidArgument)
+}
+
+fn parse_vendor_device(raw: &str) -> Result<GpuAdapterSelector, GpuError> {
+    let (v, d) = raw.split_once(':').ok_or(GpuError::InvalidArgument)?;
+    let vendor = parse_hex_u32(v)?;
+    let device = parse_hex_u32(d)?;
+    if vendor == 0 {
+        return Err(GpuError::InvalidArgument);
+    }
+    Ok(GpuAdapterSelector::VendorDevice { vendor, device })
+}
+
+pub fn parse_adapter_selector(raw: &str) -> Result<GpuAdapterSelector, GpuError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return Ok(GpuAdapterSelector::Auto);
+    }
+    if trimmed.len() > MAX_GPU_ADAPTER_SPEC_LEN
+        || trimmed.chars().any(|c| c.is_control() || c == ';')
+    {
+        return Err(GpuError::InvalidArgument);
+    }
+    if let Some((prefix, value)) = trimmed.split_once(':') {
+        let lower = prefix.to_ascii_lowercase();
+        if lower == "index" {
+            let idx = value
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| GpuError::InvalidArgument)?;
+            if idx > MAX_GPU_ADAPTER_INDEX {
+                return Err(GpuError::InvalidArgument);
+            }
+            return Ok(GpuAdapterSelector::Index(idx));
+        }
+        if lower == "id" {
+            return parse_vendor_device(value.trim());
+        }
+        if lower == "name" {
+            let needle = value.trim();
+            if needle.is_empty() {
+                return Err(GpuError::InvalidArgument);
+            }
+            return Ok(GpuAdapterSelector::Name(needle.to_owned()));
+        }
+        if trimmed.split_once(':').is_some_and(|(a, b)| {
+            (4..=8).contains(&a.len())
+                && (4..=8).contains(&b.len())
+                && a.bytes().all(|c| c.is_ascii_hexdigit())
+                && b.bytes().all(|c| c.is_ascii_hexdigit())
+        }) {
+            return parse_vendor_device(trimmed);
+        }
+        return Err(GpuError::InvalidArgument);
+    }
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        let idx = trimmed
+            .parse::<usize>()
+            .map_err(|_| GpuError::InvalidArgument)?;
+        if idx > MAX_GPU_ADAPTER_INDEX {
+            return Err(GpuError::InvalidArgument);
+        }
+        return Ok(GpuAdapterSelector::Index(idx));
+    }
+    Err(GpuError::InvalidArgument)
+}
+
+pub fn validate_gpu_adapter(raw: &str) -> Result<Option<String>, GpuError> {
+    Ok(parse_adapter_selector(raw)?.canonical())
+}
+
+pub(crate) fn env_adapter_selector() -> Result<GpuAdapterSelector, GpuError> {
+    match std::env::var_os(GPU_ADAPTER_ENV) {
+        None => Ok(GpuAdapterSelector::Auto),
+        Some(raw) => {
+            let text = raw.to_str().ok_or(GpuError::InvalidArgument)?;
+            parse_adapter_selector(text)
+        }
+    }
+}
+
+pub fn list_gpu_adapters() -> Result<Vec<GpuAdapterSummary>, GpuError> {
+    let instance = create_vulkan_instance();
+    let adapters = block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+    Ok(adapters
+        .into_iter()
+        .enumerate()
+        .map(|(index, adapter)| {
+            let info = adapter.get_info();
+            GpuAdapterSummary {
+                index,
+                vendor: info.vendor,
+                device: info.device,
+                device_type: info.device_type,
+                backend: info.backend,
+                name: info.name,
+                driver: info.driver,
+            }
+        })
+        .collect())
+}
 
 struct ThreadWaker(thread::Thread);
 
@@ -904,6 +1057,57 @@ fn request_adapter_and_device(
     surface: Option<&wgpu::Surface<'_>>,
     heavy: bool,
 ) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), GpuError> {
+    let selector = env_adapter_selector()?;
+    request_adapter_and_device_with_selector(instance, surface, heavy, &selector)
+}
+
+fn open_device_for_adapter(adapter: &wgpu::Adapter) -> Option<(wgpu::Device, wgpu::Queue)> {
+    let required_limits_candidates = [
+        wgpu::Limits::default().using_resolution(adapter.limits()),
+        wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+        wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+    ];
+    for req_limits in required_limits_candidates {
+        if let Ok(pair) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("wasos-gpu-device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: req_limits,
+            memory_hints: wgpu::MemoryHints::Performance,
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            trace: wgpu::Trace::Off,
+            default_queue: wgpu::QueueDescriptor::default(),
+        })) {
+            pair.0.on_uncaptured_error(Arc::new(|_| {}));
+            return Some(pair);
+        }
+    }
+    None
+}
+
+fn request_adapter_and_device_with_selector(
+    instance: &wgpu::Instance,
+    surface: Option<&wgpu::Surface<'_>>,
+    heavy: bool,
+    selector: &GpuAdapterSelector,
+) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), GpuError> {
+    if *selector != GpuAdapterSelector::Auto {
+        let adapters = block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+        for (index, adapter) in adapters.into_iter().enumerate() {
+            if !selector.matches(index, &adapter.get_info()) {
+                continue;
+            }
+            if let Some(surf) = surface
+                && !adapter.is_surface_supported(surf)
+            {
+                continue;
+            }
+            if let Some((device, queue)) = open_device_for_adapter(&adapter) {
+                return Ok((adapter, device, queue));
+            }
+        }
+        return Err(GpuError::DeviceUnavailable);
+    }
+
     let high_perf =
         high_performance_preference(std::env::var("WASOS_GPU_HIGH_PERF").ok().as_deref(), heavy);
     let primary = if high_perf {
@@ -929,33 +1133,100 @@ fn request_adapter_and_device(
         })) else {
             continue;
         };
-        let required_limits_candidates = [
-            wgpu::Limits::default().using_resolution(adapter.limits()),
-            wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
-        ];
-        let mut device_pair = None;
-        for req_limits in required_limits_candidates {
-            if let Ok(pair) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                label: Some("wasos-gpu-device"),
-                required_features: wgpu::Features::empty(),
-                required_limits: req_limits,
-                memory_hints: wgpu::MemoryHints::Performance,
-                experimental_features: wgpu::ExperimentalFeatures::disabled(),
-                trace: wgpu::Trace::Off,
-                default_queue: wgpu::QueueDescriptor::default(),
-            })) {
-                device_pair = Some(pair);
-                break;
-            }
+        if let Some((device, queue)) = open_device_for_adapter(&adapter) {
+            return Ok((adapter, device, queue));
         }
-        let Some((device, queue)) = device_pair else {
-            continue;
-        };
-        device.on_uncaptured_error(Arc::new(|_| {}));
-        return Ok((adapter, device, queue));
     }
     Err(GpuError::DeviceUnavailable)
+}
+
+#[test]
+fn gpu_adapter_selector_valid() {
+    assert_eq!(
+        parse_adapter_selector("").unwrap(),
+        GpuAdapterSelector::Auto
+    );
+    assert_eq!(
+        parse_adapter_selector("auto").unwrap(),
+        GpuAdapterSelector::Auto
+    );
+    assert_eq!(parse_adapter_selector("auto").unwrap().canonical(), None);
+    let idx = parse_adapter_selector("1").unwrap();
+    assert_eq!(idx, GpuAdapterSelector::Index(1));
+    assert_eq!(idx.canonical().as_deref(), Some("index:1"));
+    assert_eq!(
+        parse_adapter_selector("index:0").unwrap(),
+        GpuAdapterSelector::Index(0)
+    );
+    let id = parse_adapter_selector("10DE:1F91").unwrap();
+    assert_eq!(
+        id,
+        GpuAdapterSelector::VendorDevice {
+            vendor: 0x10de,
+            device: 0x1f91
+        }
+    );
+    assert_eq!(id.canonical().as_deref(), Some("10de:1f91"));
+    assert_eq!(
+        parse_adapter_selector("id:1002:1636").unwrap(),
+        GpuAdapterSelector::VendorDevice {
+            vendor: 0x1002,
+            device: 0x1636
+        }
+    );
+    let sw = parse_adapter_selector("10005:0000").unwrap();
+    assert_eq!(
+        sw,
+        GpuAdapterSelector::VendorDevice {
+            vendor: 0x10005,
+            device: 0x0000
+        }
+    );
+    assert_eq!(sw.canonical().as_deref(), Some("10005:0000"));
+    let name = parse_adapter_selector("name:Radeon").unwrap();
+    assert_eq!(name.canonical().as_deref(), Some("name:Radeon"));
+}
+
+#[test]
+fn gpu_adapter_selector_invalid_attack() {
+    for bad in [
+        "index:64",
+        "index:-1",
+        "index:abc",
+        "64",
+        "0000:0000",
+        "10de:1f9",
+        "123456789:0000",
+        "zzzz:1111",
+        "id:invalid",
+        "name:",
+        "name:   ",
+        "name:bad;rm",
+        "name:bad\0nul",
+        "unknown:0",
+        "foo",
+    ] {
+        assert_eq!(
+            parse_adapter_selector(bad),
+            Err(GpuError::InvalidArgument),
+            "debe rechazar {bad:?}"
+        );
+    }
+    let long = format!("name:{}", "a".repeat(65));
+    assert_eq!(
+        parse_adapter_selector(&long),
+        Err(GpuError::InvalidArgument)
+    );
+
+    let instance = create_vulkan_instance();
+    let missing = GpuAdapterSelector::VendorDevice {
+        vendor: 0xffff,
+        device: 0xfffe,
+    };
+    assert_eq!(
+        request_adapter_and_device_with_selector(&instance, None, false, &missing).err(),
+        Some(GpuError::DeviceUnavailable)
+    );
 }
 
 fn build_device_state(

@@ -9,6 +9,7 @@ on:
       - scripts/build-media-helper.sh
       - scripts/audit-deps.py
       - scripts/sync-deps-advisories.py
+      - scripts/check-release-gate.py
       - scripts/deps-audit-policy.json
       - scripts/deps-advisories.json
       - .github/workflows/deps-audit.yml
@@ -20,6 +21,7 @@ on:
       - scripts/build-media-helper.sh
       - scripts/audit-deps.py
       - scripts/sync-deps-advisories.py
+      - scripts/check-release-gate.py
       - scripts/deps-audit-policy.json
       - scripts/deps-advisories.json
       - .github/workflows/deps-audit.yml
@@ -27,18 +29,29 @@ on:
     - cron: "0 6 * * 1"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Auditar Cargo.lock y dependencias nativas
-        run: python3 scripts/audit-deps.py --out target/deps-audit-report.json
-      - name: Probar política y fixtures de auditoría
+      - name: Sincronizar avisos RustSec y nativos (DEP03)
+        run: |
+          mkdir -p target
+          python3 scripts/sync-deps-advisories.py --live-osv --out target/deps-advisories-live.json
+      - name: Auditar Cargo.lock y dependencias nativas contra la base sincronizada
+        run: python3 scripts/audit-deps.py --advisories target/deps-advisories-live.json --out target/deps-audit-report.json
+      - name: Verificar puerta de publicación con la base sincronizada
+        run: python3 scripts/check-release-gate.py --advisories target/deps-advisories-live.json
+      - name: Probar política y bloqueo de la puerta (caducada, cobertura incompleta, aviso)
         run: python3 scripts/test-deps-audit.py -v
-      - name: Publicar informe de auditoría
+      - name: Publicar informes de auditoría y base sincronizada
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: deps-audit-report
-          path: target/deps-audit-report.json
+          path: |
+            target/deps-audit-report.json
+            target/deps-advisories-live.json

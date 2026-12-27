@@ -730,6 +730,67 @@ checksum = "1111111111111111111111111111111111111111111111111111111111111111"
             self.assertIn("COVERAGE_MISMATCH", rep["reasons"])
             self.assertIn("UNCOVERED_INVENTORY", rep["reasons"])
 
+    def test_ci_workflow_syncs_and_gate_blocks_stale_incomplete_and_flagged(self):
+        workflow = (REPO / ".github" / "workflows" / "deps-audit.yml").read_text(encoding="utf-8")
+        self.assertIn("scripts/sync-deps-advisories.py --live-osv", workflow)
+        self.assertIn("scripts/audit-deps.py --advisories target/deps-advisories-live.json", workflow)
+        self.assertIn("scripts/check-release-gate.py --advisories target/deps-advisories-live.json", workflow)
+        self.assertIn("cron:", workflow)
+
+        # Base vigente actual pasa la puerta.
+        ok = self.run_release_gate()
+        self.assertEqual(ok.returncode, 0, ok.stdout)
+        self.assertEqual(json.loads(ok.stdout)["status"], "PASS")
+
+        base_db = json.loads(ADVISORIES_FILE.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1. Base caducada -> BLOCKED (STALE_DB).
+            stale_db = root / "stale.json"
+            stale_obj = json.loads(json.dumps(base_db))
+            stale_obj["updated_at"] = "2026-01-01"
+            stale_obj["feeds"]["rust"]["updated_at"] = "2026-01-01"
+            stale_obj["feeds"]["native"]["updated_at"] = "2026-01-01"
+            stale_db.write_text(json.dumps(stale_obj), encoding="utf-8")
+            res_stale = self.run_release_gate("--advisories", str(stale_db))
+            self.assertNotEqual(res_stale.returncode, 0)
+            rep_stale = json.loads(res_stale.stdout)
+            self.assertEqual(rep_stale["status"], "BLOCKED")
+            self.assertTrue(any("STALE_DB" in r for r in rep_stale["blocked_reasons"]))
+
+            # 2. Cobertura incompleta (falta un paquete Rust y nativo) -> BLOCKED (UNCOVERED_INVENTORY).
+            incomplete_db = root / "incomplete.json"
+            inc_obj = json.loads(json.dumps(base_db))
+            inc_obj["coverage"]["rust_packages_queried"] = inc_obj["coverage"]["rust_packages_queried"][1:]
+            inc_obj["coverage"]["native_packages_queried"] = inc_obj["coverage"]["native_packages_queried"][1:]
+            incomplete_db.write_text(json.dumps(inc_obj), encoding="utf-8")
+            res_inc = self.run_release_gate("--advisories", str(incomplete_db))
+            self.assertNotEqual(res_inc.returncode, 0)
+            rep_inc = json.loads(res_inc.stdout)
+            self.assertEqual(rep_inc["status"], "BLOCKED")
+            self.assertTrue(any("UNCOVERED_INVENTORY" in r for r in rep_inc["blocked_reasons"]))
+
+            # 3. Aviso aplicable (nativo o Rust) -> BLOCKED (FLAGGED).
+            flagged_db = root / "flagged.json"
+            flag_obj = json.loads(json.dumps(base_db))
+            flag_obj["advisories"] = [
+                {
+                    "id": "RUSTSEC-2026-7777",
+                    "ecosystem": "rust",
+                    "crate": "libc",
+                    "versions": ["*"],
+                    "severity": "high",
+                    "summary": "aviso sintético DEP03",
+                }
+            ]
+            flagged_db.write_text(json.dumps(flag_obj), encoding="utf-8")
+            res_flag = self.run_release_gate("--advisories", str(flagged_db))
+            self.assertNotEqual(res_flag.returncode, 0)
+            rep_flag = json.loads(res_flag.stdout)
+            self.assertEqual(rep_flag["status"], "BLOCKED")
+            self.assertTrue(any("FLAGGED" in r for r in rep_flag["blocked_reasons"]))
+
 
 if __name__ == "__main__":
     unittest.main()

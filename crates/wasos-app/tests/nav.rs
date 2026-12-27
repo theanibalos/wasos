@@ -2,17 +2,13 @@ use wasos_protocol::NavError;
 
 #[cfg(feature = "nav")]
 fn boot_output(features: &str) -> String {
+    let isolated_target = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("nav-boot");
     let output = std::process::Command::new(env!("CARGO"))
         .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args([
-            "run",
-            "--quiet",
-            "--offline",
-            "--locked",
-            "--no-default-features",
-            "--features",
-            features,
-        ])
+        .env_remove("CARGO_TARGET_DIR")
+        .args(["run", "--quiet", "--offline", "--locked", "--target-dir"])
+        .arg(&isolated_target)
+        .args(["--no-default-features", "--features", features])
         .output()
         .unwrap();
     assert!(
@@ -21,6 +17,25 @@ fn boot_output(features: &str) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap()
+}
+
+#[cfg(feature = "nav")]
+fn file_fingerprint(path: &std::path::Path) -> (u64, u64) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path).expect("abrir CARGO_BIN_EXE_wasos-app");
+    let len = file.metadata().expect("metadata").len();
+    let mut hasher = DefaultHasher::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf).expect("leer binario");
+        if n == 0 {
+            break;
+        }
+        buf[..n].hash(&mut hasher);
+    }
+    (len, hasher.finish())
 }
 
 #[test]
@@ -38,6 +53,8 @@ fn nav_feature() {
     {
         use wasos_protocol::{AppRoute, VerifiedOrigin};
 
+        let bin_path = std::path::Path::new(env!("CARGO_BIN_EXE_wasos-app"));
+        let before = file_fingerprint(bin_path);
         for (features, expected) in [
             ("", "WasOS: 0 providers\n"),
             ("nav", "WasOS: 1 providers\nprovider 12\n"),
@@ -49,6 +66,11 @@ fn nav_feature() {
             ),
         ] {
             assert_eq!(boot_output(features), expected);
+            assert_eq!(
+                file_fingerprint(bin_path),
+                before,
+                "boot_output({features:?}) sobrescribió CARGO_BIN_EXE_wasos-app"
+            );
         }
         if cfg!(all(
             feature = "worker-process",
@@ -65,6 +87,11 @@ fn nav_feature() {
                     "alpha,beta,worker-process,shell,data-plane,surface,input,fs,net,https,nav"
                 ),
                 "WasOS: 11 providers\nprovider 1\nprovider 2\nprovider 4\nprovider 5\nprovider 6\nprovider 7\nprovider 8\nprovider 9\nprovider 10\nprovider 11\nprovider 12\n"
+            );
+            assert_eq!(
+                file_fingerprint(bin_path),
+                before,
+                "boot_output con 11 features sobrescribió CARGO_BIN_EXE_wasos-app"
             );
         }
 
