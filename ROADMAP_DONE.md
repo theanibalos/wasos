@@ -745,3 +745,20 @@ El ensayo físico de UX01 se cerró en [M30](docs/evidence/UX01.md).
 ## CTX01 · Mantenimiento por dominio
 
 - [x] **CTX01** · Localizar pruebas desde el mapa, separar el historial y conservar los casos de `abi_process` al dividirlos. [Evidencia](docs/evidence/CTX01.md)
+
+- [x] **BUILD04 · Aislar compilaciones de navegación** · Beta pública · Aislados los `cargo run` de `crates/wasos-app/tests/nav.rs` en `CARGO_TARGET_TMPDIR/nav-boot` con verificación de huella de `CARGO_BIN_EXE_wasos-app`. [Evidencia](docs/evidence/BUILD04.md)
+
+- [x] **BUILD05 · Regresión conjunta** · Beta pública · `scripts/build-workflow.sh` ejecuta `--test nav --test release` juntas en `gate`; `scripts/test-dev.py` verifica ejecución y propagación de fallo (8/8). [Evidencia](docs/evidence/BUILD05.md)
+
+- [x] **REL03 · Artefactos de distribución** · Beta pública · `package-release.sh` emite `manifest.json` y `verify-release-package.py` valida huellas, versiones y perfil real REL02 detectando sustituciones (`release_package_profile`, `release_package_tampered`). [Evidencia](docs/evidence/REL03.md)
+
+- [x] **REL04 · Compatibilidad entre binarios** · Beta pública · Sondas de protocolo `abi_ipc` y `media_helper` fail-closed antes de entregar datos del guest, sin fallback local (`release_helpers_compatible`, `release_helpers_mismatch`). [Evidencia](docs/evidence/REL04.md)
+
+- [x] **REL05 · Instalación y recuperación** · Beta pública · `scripts/install-release.py` con instalación/actualización atómica, conservación de datos y `rollback` tras interrupción (`release_clean_upgrade`, `release_interrupted_recovery`). [Evidencia](docs/evidence/REL05.md)
+- [x] **DEP03 · Avisos en CI** · Beta pública · `.github/workflows/deps-audit.yml` sincroniza OSV/RustSec+nativos con `sync-deps-advisories.py --live-osv` y valida `check-release-gate.py` (10/10 en `test-deps-audit.py`). [Evidencia](docs/evidence/DEP03.md)
+
+- [x] **REL06 · Validar la candidata beta** *(Beta pública · Aplicaciones desconocidas en Linux x86_64)* — Aprobada por revisión humana el 2026-12-27 con riesgos residuales aceptados (`wasos-v0.2.2-beta-linux-x86_64.tar.gz` SHA-256 `dfe45b36f5578fe620fcd53c9f17fa5b39bba38fc2ef3a1b2b56480357083f7c`; puerta `./dev --remote gate` 373 Rust + 23 Python, 0 fallos, 0 ignoradas). [Evidencia](docs/evidence/REL06.md)
+
+- [x] **PERF05 · Cadencia física en Wayland** *(Estable · Validaciones tras REL06)* — Medidos `index.wasm`, `egui_demo.wasm` (`host`/`sdl`/inverso) y `player.wasm` 1080p30 en Hyprland 60 Hz (`60.00 FPS`, `pw-top` `ERR=0`, `active_grants=0`), más sonda `--release` de mezcla (2× 1080p + música en FONDO + `egui_demo`: `59.84 FPS`, `p95=16.959 ms`, `audio_empty_ticks=0/600`, `MIX_EGUI_GUEST_TURN p50=72 µs`), apertura, seek (`av_seek_frame` forward a keyframe), almacenamiento lento (`70.5 ms` en 3 rangos con `20 ms/rango`) y RAM al volver al índice (`procs=1`). Casos `desktop_pacing_deadlines`, `desktop_pacing_stall_attack` y `clipboard_update_coalesces_attack` en verde en local. [Evidencia](docs/evidence/PERF05.md)
+
+- [x] **GPUSEL01 · Selección explícita de tarjeta gráfica** *(Estable · Validaciones tras REL06)* — Añadidos `--list-gpus` y `--gpu-adapter <spec>` / `WASOS_GPU_ADAPTER` *fail-closed* (sin *fallback* silencioso) en host y `--gpu-child` (`4..=8` dígitos hex Vulkan incl. `10005:0000`). Probado físicamente en AMD Radeon `1002:1636` (`60.00 FPS`, `dmabuf=true`) y NVIDIA GTX 1650 `10de:1f99` (`59.99 FPS`, `dmabuf=false`). En Debian: `gpu_adapter_selector_*` (2/2), `gpu_adapter_*` (2/2), `wiring_modules_per_provider`, `remove_{gpu,display,media,abi}` en verde. [Evidencia](docs/evidence/GPUSEL01.md)

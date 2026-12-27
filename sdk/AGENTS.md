@@ -4,7 +4,7 @@ Este archivo es autocontenido: contiene todo lo necesario para que una persona o
 
 ## 1. Contrato mínimo y reglas estrictas
 
-- **Sin WASI, sin `env`, sin `std`:** `wasos-sdk` es `#![no_std]` y cero dependencias externas. **WasOS no impone ningún toolkit gráfico:** puedes renderizar con `Canvas`, `gpu` (WGSL/wgpu), o portar tu propia biblioteca (`egui`, SQLite, emuladores, kernels geométricos) usando `no_std + alloc` (`sdk/template-alloc/`).
+- **Plantillas sin WASI, `env` ni `std`.** Para portar código existente, consulta [COMPATIBILITY.md](COMPATIBILITY.md). Comprueba las dependencias transitivas antes de elegir plantilla o adaptar un toolkit gráfico.
 - **Monohilo obligatorio:** `wasos-sdk` rechaza en tiempo de compilación `wasm32` con `target_feature = "atomics"`.
 - **Sin `unsafe` ni `extern "C"` en la app:** implementa el trait `wasos_sdk::App` y exporta con `wasos_sdk::export_app!(MiApp, MiApp::new());`.
   - Si la app solo usa `surface_present`, `input_poll` y `nav_request` (sin imports asíncronos ni red/archivos/media), puedes añadir `, on_demand` para exportar `wasos_on_demand()`.
@@ -32,7 +32,7 @@ El runtime usa interrupción por tiempo real (`epoch_interruption` con SIMD 128-
 
 ### Heap opcional (`no_std + alloc`) sin WASI
 
-Si portas crates de Rust/C que necesitan `Vec`, `String` o `Box` sin WASI ni `std`:
+Para bibliotecas Rust que necesitan `Vec`, `String` o `Box` sin WASI ni `std`, sigue estos pasos.
 
 - Usa `wasos_sdk::use_default_allocator!();` en la raíz de tu app (ver **`sdk/template-alloc/`**).
 - Respaldado por `wasos_sdk::heap::WasmLinearAllocator` (`FreeListHeap` con coalescencia de bloques vecinos y crecimiento en páginas de 64 KiB vía `memory.grow`).
@@ -63,6 +63,8 @@ Todos están envueltos de forma segura en `wasos-sdk` (`wasos-sdk/src/raw.rs` + 
 | `local` | `local_listen`, `local_accept`, `local_recv`, `local_send`, `local_close_conn`, `local_close_listener` | 6 | TCP loopback (`127.0.0.1`) bajo consentimiento del host |
 
 ## 4. Eventos de `input::poll()`, teclas y atajos reservados
+
+Para conservar scancode, modificadores y botón físico, usa `input::poll_raw()` en lugar de `input::poll()`. Ambas funciones consumen eventos de la misma cola.
 
 ### Eventos (`wasos_sdk::input::Event`)
 | `kind` | Variante | Campos (`a`, `b`, `c`) |

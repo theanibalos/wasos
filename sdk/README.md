@@ -5,6 +5,13 @@ Workspace independiente del navegador para crear y publicar aplicaciones `.wasm`
 > [!NOTE]
 > Este directorio tiene su propio `Cargo.toml` y **no depende del host ni modifica el binario del navegador**. Puedes copiar `sdk/wasos-sdk` y `sdk/template` a cualquier otro repositorio.
 
+## Elegir un punto de partida
+
+- Para una aplicación nueva con buffers fijos, usa [la plantilla mínima](template/src/lib.rs).
+- Para usar colecciones dinámicas, parte de [la plantilla con alloc](template-alloc/src/lib.rs).
+- Para reutilizar una biblioteca o una interfaz, consulta [Compatibilidad y portabilidad](COMPATIBILITY.md). Incluye el flujo del selector de archivos, la referencia gráfica y los límites de WASI e hilos.
+- Para agentes de IA, empieza por [el contrato del SDK](AGENTS.md).
+
 ## Contenido
 
 - **`wasos-sdk/`** — Crate `#![no_std]` con cero dependencias externas que envuelve los **67 imports estándar de `wasos_v0`** (el validador admite además `thread_spawn`/`thread_join` bajo perfil pesado `THR01`, total **69**):
@@ -20,7 +27,7 @@ Workspace independiente del navegador para crear y publicar aplicaciones `.wasm`
   - GPU (WGSL/wgpu, `GP07`): `gpu::{CommandBuffer, VertexLayout, BufferUsage, TextureFormat, BindEntryKind, BindGroupEntry, PIPELINE_*, create_buffer, write_buffer, create_texture, write_texture, create_render_target, create_bind_group, create_bind_group_pipeline, create_compute_pipeline, create_shader, create_pipeline, create_texture_pipeline, submit, destroy}`
   - Servidor local loopback (`127.0.0.1`): `local::{listen, accept, recv, send, close_conn, close_listener}`
 - **`template/`** — Plantilla mínima interactiva en Rust `#![no_std]` sin heap, lista para clonar y editar.
-- **`template-alloc/`** — Plantilla opcional `no_std + alloc` (`Vec`, `String`) con `use_default_allocator!()` y `Canvas::scroll_y` (`copy_within`), ideal para portar crates Rust/C existentes sin WASI.
+- **`template-alloc/`** — Plantilla opcional `no_std + alloc` (`Vec`, `String`) con `use_default_allocator!()` y `Canvas::scroll_y` (`copy_within`), para bibliotecas Rust compatibles con `no_std + alloc`.
 - **`AGENTS.md`** — Guía autocontenida con contrato, cuotas modernas, helpers GPU/Canvas/heap, eventos y códigos de error para desarrolladores y agentes de IA ([AGENTS.md](AGENTS.md)).
 
 ## Compilar las plantillas

@@ -1,6 +1,6 @@
-//! Declaraciones crudas de los 66 imports de la ABI `wasos_v0`.
+//! Declaraciones crudas de los imports estándar de la ABI `wasos_v0`.
 //!
-//! Coinciden exactamente con `crates/wasos-worker/src/abi/validate.rs`.
+//! El host valida sus firmas en `crates/wasos-worker/src/abi/validate.rs`.
 //! Este módulo es interno del SDK; las apps no necesitan escribir `extern "C"` ni `unsafe`.
 
 #[cfg(target_arch = "wasm32")]
