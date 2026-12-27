@@ -39,8 +39,13 @@ sdk/target/wasm32-unknown-unknown/release/wasos_template_alloc.wasm
 
 ## Probar en WasOS
 
+Abre WasOS y arrastra cualquiera de los dos archivos `.wasm` desde el gestor de archivos hasta la ventana. Cada aplicación se abre en una pestaña nueva. Puedes probar las plantillas directamente desde el directorio de compilación, sin copiar los archivos a `www/` ni iniciar Nginx.
+
+Si tu aplicación carga recursos progresivamente mediante `.wasman`, abre la URL del módulo en un servidor que publique también el manifiesto y los recursos. Consulta la [guía de aplicaciones](../docs/GUIA_APPS.md).
+
 ```sh
 cp sdk/target/wasm32-unknown-unknown/release/wasos_template.wasm www/app.wasm
+./dev lab
 ./dev run http://localhost:8080/app.wasm
 ```
 

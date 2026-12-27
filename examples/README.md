@@ -28,7 +28,9 @@ rustup target add wasm32-unknown-unknown
 ./dev wasm
 ```
 
-Los binarios resultantes se depositan en `www/` para probarlos con `./dev lab` o `./dev run http://localhost:8080/<app>.wasm`.
+Abre WasOS y arrastra un archivo `.wasm` desde `www/` hasta la ventana. Por ejemplo, `www/paddle.wasm` se abre en una pestaña nueva sin levantar el servidor.
+
+Para probar la carga progresiva, sirve el módulo, su manifiesto `.wasman` y los recursos asociados. Inicia el laboratorio con `./dev lab` y abre la URL del módulo, por ejemplo con `./dev run http://localhost:8080/progressive.wasm`. Si arrastras `progressive.wasm`, verás su modo autocontenido. Para preparar los recursos del reproductor, sigue la [guía de vídeo de laboratorio](../docs/DESARROLLO.md).
 
 También puedes compilar tu propia app **fuera de este repositorio** usando `rustc`, `clang` o `zig` directamente (ver comandos en [docs/GUIA_APPS.md](../docs/GUIA_APPS.md)).
 

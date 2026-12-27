@@ -22,8 +22,8 @@ fn block_types() {
 
     let def = BlockLimits::default();
     assert_eq!(def.max_block_bytes, 256 * 1024);
-    assert_eq!(def.max_bytes_per_session, 4 * 1024 * 1024);
-    assert_eq!(def.max_total_bytes, 16 * 1024 * 1024);
+    assert_eq!(def.max_bytes_per_session, 64 * 1024 * 1024);
+    assert_eq!(def.max_total_bytes, 256 * 1024 * 1024);
 
     struct DummyTransport;
     impl RangeTransport for DummyTransport {

@@ -377,8 +377,8 @@ impl Default for BlockLimits {
     fn default() -> Self {
         Self {
             max_block_bytes: 256 * 1024,
-            max_bytes_per_session: 4 * 1024 * 1024,
-            max_total_bytes: 16 * 1024 * 1024,
+            max_bytes_per_session: 64 * 1024 * 1024,
+            max_total_bytes: 256 * 1024 * 1024,
         }
     }
 }

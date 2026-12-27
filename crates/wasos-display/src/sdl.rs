@@ -471,6 +471,7 @@ pub struct SdlWindow {
     modal_nudge_ms: Option<u64>,
     fullscreen: bool,
     mouse_captured: bool,
+    mouse_remainder: (f32, f32),
     gamepads: [Option<(u32, *mut SdlGamepadRaw)>; 4],
     last_gamepad_axes: [[i16; 8]; 4],
 }
@@ -500,6 +501,13 @@ fn open_existing_gamepads() -> [Option<(u32, *mut SdlGamepadRaw)>; 4] {
     // SAFETY: `ids` proviene de `SDL_GetGamepads` y no es nulo.
     unsafe { SDL_free(ids as *mut c_void) };
     gamepads
+}
+
+fn relative_delta(delta: f32, remainder: &mut f32) -> i32 {
+    let total = delta + *remainder;
+    let whole = total.round() as i32;
+    *remainder = total - whole as f32;
+    whole
 }
 
 impl SdlWindow {
@@ -691,6 +699,7 @@ impl SdlWindow {
             modal_nudge_ms: None,
             fullscreen: false,
             mouse_captured: false,
+            mouse_remainder: (0.0, 0.0),
             gamepads,
             last_gamepad_axes: [[0; 8]; 4],
         })
@@ -779,6 +788,7 @@ impl SdlWindow {
             modal_nudge_ms: None,
             fullscreen: false,
             mouse_captured: false,
+            mouse_remainder: (0.0, 0.0),
             gamepads,
             last_gamepad_axes: [[0; 8]; 4],
         })
@@ -791,6 +801,7 @@ impl SdlWindow {
         // SAFETY: `self.window` es una ventana SDL3 válida propiedad de `SdlWindow`.
         if unsafe { SDL_SetWindowRelativeMouseMode(self.window, captured) } {
             self.mouse_captured = captured;
+            self.mouse_remainder = (0.0, 0.0);
         }
     }
 
@@ -1148,8 +1159,8 @@ impl SdlWindow {
                     // SAFETY: Variante activa comprobada por `SDL_EVENT_MOUSE_MOTION`.
                     let m = unsafe { ev.motion };
                     if self.mouse_captured {
-                        let dx = m.xrel.round() as i32;
-                        let dy = m.yrel.round() as i32;
+                        let dx = relative_delta(m.xrel, &mut self.mouse_remainder.0);
+                        let dy = relative_delta(m.yrel, &mut self.mouse_remainder.1);
                         if dx != 0 || dy != 0 {
                             out.push(DisplayEvent::Input(InputEvent::pointer_delta(dx, dy)));
                         }
@@ -2458,6 +2469,26 @@ impl Drop for SdlWindow {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn relative_motion_accumulates_fractions() {
+        let mut remainder = 0.0;
+        let sum: i32 = (0..10)
+            .map(|_| super::relative_delta(0.4, &mut remainder))
+            .sum();
+        assert_eq!(sum, 4);
+    }
+
+    #[test]
+    fn relative_motion_reversal_and_capture_reset() {
+        let mut remainder = 0.0;
+        assert_eq!(super::relative_delta(-0.4, &mut remainder), 0);
+        assert_eq!(super::relative_delta(0.4, &mut remainder), 0);
+        assert_eq!(super::relative_delta(-0.4, &mut remainder), 0);
+        remainder = 0.0;
+        assert_eq!(super::relative_delta(-0.4, &mut remainder), 0);
+        assert_eq!(super::relative_delta(-0.4, &mut remainder), -1);
+    }
+
     use super::*;
 
     #[test]

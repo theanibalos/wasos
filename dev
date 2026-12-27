@@ -21,7 +21,7 @@ usage() {
 Uso: ./dev [--local | --remote] COMANDO
 Sin opción se utiliza el equipo local. --remote selecciona Debian en Proxmox.
   status       Consultar el equipo seleccionado y Nginx
-  run [URL]    Abrir la última compilación local con Nginx
+  run [URL]    Abrir la última compilación local
   up [URL]     Compilar y abrir WasOS
   build        Compilar el escritorio
   release      Compilar el escritorio optimizado y sin símbolos
@@ -53,7 +53,7 @@ case "${1:-help}" in
     up|run)
         if [[ $1 == up ]]; then work build; fi
         [[ -x target/wasos-desktop ]] || { echo "Ejecuta ./dev build primero" >&2; exit 1; }
-        lab
+        if [[ $1 == up ]]; then lab; fi
         exec ./target/wasos-desktop --desktop "${2:-https://wasos.app/index.wasm}" ;;
     lab) lab; python3 infra/test_lab.py -v ;;
     down) "${compose[@]}" down ;;

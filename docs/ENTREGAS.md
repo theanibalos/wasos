@@ -83,7 +83,7 @@ En `W/src/abi.rs` y `A/src/{host,wiring}/abi.rs` conectar las firmas de MED01 en
 
 ### MED05A
 
-**Primera prueba MP4 dentro de WasOS.** El operador pasa la muestra original al arrancar junto al player local mediante una opción de laboratorio documentada en este ID. El host abre solo ese archivo en lectura para esa instancia y entrega una referencia que caduca al cerrar. Si no se solicita la opción, preservar el flujo de AV03. Construir con `./dev wasm` y `./dev build`. Ejecutar directamente `./target/wasos-desktop --desktop www/player.wasm` con la nueva opción. `./dev run` levanta Nginx y no sirve para demostrar independencia del servidor.
+**Primera prueba MP4 dentro de WasOS.** El operador pasa la muestra original al arrancar junto al player local mediante una opción de laboratorio documentada en este ID. El host abre solo ese archivo en lectura para esa instancia y entrega una referencia que caduca al cerrar. Si no se solicita la opción, preservar el flujo de AV03. Construir con `./dev wasm` y `./dev build`. Ejecutar directamente `./target/wasos-desktop --desktop www/player.wasm` con la nueva opción (sin usar `./dev lab`).
 
 En `A/tests/player.rs` probar el recorrido con la muestra y con revocación a mitad. Ver y oír el MP4 de MED00 en la ventana, sin WASAV01 intermedio, sin reproductor externo y sin red. Anotar comando exacto, primer frame, progreso del reloj, cierre y recursos recuperados. No confundir un sink nulo con una salida audible.
 

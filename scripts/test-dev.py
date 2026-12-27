@@ -58,6 +58,19 @@ class Workflow(unittest.TestCase):
     def test_empty_filter_fails(self):
         self.assertEqual(self.invoke("--local", "case", "wasos-app", "missing")[0], 1)
 
+    def test_run_does_not_start_lab(self):
+        for cmd in ("docker", "curl"):
+            tool = self.root / cmd
+            tool.write_text(f'#!/bin/sh\necho "{cmd} $*" >> calls\nexit 0\n')
+            tool.chmod(0o755)
+        desktop = self.root / "target/wasos-desktop"
+        desktop.parent.mkdir()
+        desktop.write_text('#!/bin/sh\necho "desktop $*" >> calls\nexit 0\n')
+        desktop.chmod(0o755)
+        code, calls = self.invoke("run")
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, ["desktop --desktop https://wasos.app/index.wasm"])
+
 
 if __name__ == "__main__":
     unittest.main()

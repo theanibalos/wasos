@@ -18,9 +18,9 @@ Desde la raíz, ejecuta `./dev --help`. La compilación local es el camino princ
 ## Probar la aplicación
 
 1. Necesitas Docker Compose y curl para el servidor local, y SDL3 y ALSA para el escritorio Linux. Para compilar localmente usa Rust con rustfmt, Python 3, pkg-config y las bibliotecas de desarrollo de SDL3 y ALSA. El entorno de referencia usa Rust 1.99.1.
-2. Ejecuta `./dev up` o `./dev --remote up`. Ambos abren WasOS en este equipo con el directorio de Nginx en `http://localhost:8080/index.wasm`.
-3. Si ya hay un binario disponible, `./dev run` abre la última compilación sin invocar Cargo. Para una demo concreta usa `./dev run http://localhost:8080/scene3d.wasm`.
-4. Al editar una demo en `examples/`, recompílala con el comando wasm del destino elegido. La primera compilación local de demos necesita `rustup target add wasm32-unknown-unknown`. Nginx lee los cambios de `www/` directamente. Vuelve a abrir la URL.
+2. Ejecuta `./dev up` o `./dev --remote up`. Ambos levantan Nginx y abren WasOS en este equipo (por defecto `https://wasos.app/index.wasm`; pasa `http://localhost:8080/index.wasm` para abrir el directorio local).
+3. Si ya tienes el navegador compilado, `./dev run` lo abre sin invocar Cargo ni levantar Nginx. Arrastra un módulo local como `www/scene3d.wasm` desde el gestor de archivos hasta la ventana de WasOS para abrirlo en una pestaña nueva.
+4. Al editar una demo en `examples/`, recompílala con el comando wasm del destino elegido. La primera compilación local de demos necesita `rustup target add wasm32-unknown-unknown`. Vuelve a arrastrar el archivo actualizado. Para probar la carga progresiva con `.wasman`, sirve el módulo, el manifiesto y sus recursos con `./dev lab` y abre la URL del módulo. Nginx lee los cambios de `www/` directamente.
 5. `./dev lab` inicia Nginx y verifica los módulos, el catálogo, los rangos y la compresión. Requiere el comando brotli. Tras modificar el Dockerfile usa `docker compose -f infra/docker-compose.yml up -d --build`. Para detener Nginx usa `./dev down`.
 
 ## Vídeo de laboratorio (LAB02)
@@ -76,7 +76,7 @@ Contrato mínimo `wasos_v0` (ver [AI_CONTEXT.md](../AI_CONTEXT.md)):
 - **Memoria y exports requeridos**: `memory`, `wasos_init(width: i32, height: i32)` y `wasos_frame(dt_ms: i32)`.
 - **Export opcional**: `wasos_on_demand()` si la app solo necesita redibujar tras eventos (ver [PERF01](evidence/PERF01.md)).
 - **Imports admitidos**: únicamente funciones del módulo `wasos_v0` listadas en `AI_CONTEXT.md` (por ejemplo `surface_present`, `input_poll`, `time_now_ms`, `log`, `nav_request`, `gpu_*`, `resource_*`, `audio_*`, `fs_*`, `storage_*`, `media_*`). Cualquier import fuera de la lista blanca o de otro módulo se rechaza antes de ejecutar `wasos_init`.
-- **Apertura sin manifiesto**: copia `app.wasm` a un servidor HTTPS (o HTTP en loopback para laboratorio) y ábrelo en WasOS. Un `404` al consultar `app.wasm.wasman` se trata como ausencia normal de manifiesto.
+- **Apertura sin manifiesto**: arrastra `app.wasm` a la ventana de WasOS. Para probar la publicación, copia `app.wasm` a un servidor HTTPS (o HTTP en loopback para laboratorio) y ábrelo en WasOS. Un `404` al consultar `app.wasm.wasman` se trata como ausencia normal de manifiesto.
 - **Publicación de laboratorio**: todas las demos actuales de `examples/` (`audio`, `blog`, `canvas`, `cursor`, `cyberrun`, `devserver`, `egui_demo`, `pacman3d`, `paddle`, `player`, `progressive`, `scene3d`, `texto`) están en `examples/`. Las principales están enlazadas en `examples/index/main.rs` (`index.wasm`).
 
 ## Adaptador opcional `egui-wasos` (SDK01)

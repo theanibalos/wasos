@@ -125,11 +125,15 @@ zig build-exe -target wasm32-freestanding -O ReleaseSmall -fno-entry \
 ```
 
 ### Ejecutar en WasOS
+
+Abre WasOS y arrastra `app.wasm` desde el gestor de archivos hasta la ventana. La aplicación se abre en una pestaña nueva. Para un módulo autocontenido basta el archivo compilado.
+
+Si quieres probar la carga progresiva con `resource_*`, sirve el módulo junto a `app.wasm.wasman` y los recursos que describe. Arrastrar el módulo solo carga el binario. Abre la URL del módulo en WasOS. Para el laboratorio local, copia los archivos a las rutas que sirve Nginx y ejecuta desde la raíz del repositorio:
+
 ```sh
-cp app.wasm www/
+./dev lab
 ./dev run http://localhost:8080/app.wasm
 ```
-*(No hace falta archivo `.wasman` si no usas recursos empaquetados.)*
 
 ---
 

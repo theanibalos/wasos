@@ -13,7 +13,7 @@ En este repositorio conviven **dos mundos separados**:
 - **Documentación:** [Manual de desarrollo](docs/DESARROLLO.md) · [Publicación del navegador](docs/PUBLICACION.md) · [Decisión humana](docs/DECISION_PUBLICACION.md) · [Arquitectura](ARCHITECTURE.md) · [Seguridad](SECURITY.md)
 
 - **Distribución (Linux `x86_64`):** `./scripts/package-appimage.sh` genera un AppImage portable (`dist/WasOS-<ver>-x86_64.AppImage`) y `./scripts/package-release.sh` genera el tarball (`dist/wasos-<ver>-linux-x86_64.tar.gz`) con `SHA256SUMS.txt` (automatizados en `.github/workflows/release.yml`).
-- **Ejecución local:** `./dev up` compila y abre WasOS en este equipo; `./dev run` reutiliza la última compilación.
+- **Ejecución local:** `./dev up` compila y abre WasOS en este equipo; `./dev run` reutiliza la última compilación sin levantar Nginx.
 - **Atajos útiles:** `Ctrl+T` nueva pestaña · `Ctrl+D` duplicar pestaña · `Ctrl+W` cerrar pestaña · `Ctrl+E` selector de red (`RED OK` / `LOCAL` / `ESTANCO`) · `Ctrl+B` segundo plano (`PAUSA` / `FONDO`) · `L` barra de direcciones (`Ctrl+C`/`Ctrl+X`/`Ctrl+V`) · `R` recargar · `F11` pantalla completa.
 - **Licencia:** el núcleo de WasOS se distribuye bajo **`GPL-3.0-or-later`** ([LICENSE](LICENSE)). El SDK (`sdk/wasos-sdk`, `sdk/template`) se distribuye bajo **`MIT OR Apache-2.0`**.
 
@@ -25,21 +25,34 @@ En este repositorio conviven **dos mundos separados**:
 
 ### Getting Started con IA (copiar y pegar)
 
-Abre una carpeta vacía con tu agente de IA y pega este prompt sustituyendo la última línea por tu idea:
+Abre el proyecto de tu aplicación con tu agente de IA y pega este prompt. También funciona en una carpeta vacía. Solo tienes que completar la última línea.
 
 ```text
-Crea una aplicación WebAssembly independiente para WasOS en esta carpeta.
+Lleva esta aplicación a WasOS. Si la carpeta está vacía, crea la aplicación descrita al final. Haz el trabajo en este proyecto y entrega el archivo .wasm compilado.
 
-1. Lee primero la guía autocontenida del SDK y la plantilla de referencia:
-   - https://raw.githubusercontent.com/theanibalos/wasos/main/sdk/AGENTS.md
-   - https://raw.githubusercontent.com/theanibalos/wasos/main/sdk/template/src/lib.rs
-2. Crea un proyecto Rust `#![no_std]` con `crate-type = ["cdylib"]` usando:
-   `wasos-sdk = { git = "https://github.com/theanibalos/wasos", package = "wasos-sdk" }`
-   (sin `std`, sin WASI, sin `unsafe` ni `extern "C"`, implementando `wasos_sdk::App` y `wasos_sdk::export_app!`).
-3. Respeta estrictamente las cuotas por defecto de WasOS (`<= 1 MiB` de `.wasm`, `<= 8 MiB` de memoria lineal, sin llamadas de red/archivos/portapapeles dentro de `wasos_init`).
-4. Instala el target si falta (`rustup target add wasm32-unknown-unknown`), compila con `cargo build --target wasm32-unknown-unknown --release`, verifica que el `.wasm` final pesa `<= 1 MiB` y muéstrame la ruta exacta del archivo `.wasm` generado para abrirlo en WasOS.
+1. Inspecciona el proyecto y sus instrucciones. En una aplicación existente, conserva la lógica y el funcionamiento original. Identifica qué depende del sistema operativo, del navegador o del motor gráfico y adapta esas partes para WasOS.
 
-La app debe hacer lo siguiente: [DESCRIBE AQUÍ QUÉ QUIERES QUE HAGA TU APP]
+2. Descarga solo los archivos necesarios del repositorio público https://github.com/theanibalos/wasos. No clones el repositorio ni uses una dependencia Git. Usa https://raw.githubusercontent.com/theanibalos/wasos/main/ como base para las rutas siguientes. Si puedes, sustituye main por el mismo SHA de commit en todas las descargas. Comprueba que cada descarga tuvo éxito.
+   - Lee primero sdk/AGENTS.md. Es la guía del contrato wasos_v0, las cuotas y las pruebas.
+   - Para Rust, copia estos archivos al proyecto conservando sus rutas relativas dentro de sdk/:
+     sdk/wasos-sdk/Cargo.toml
+     sdk/wasos-sdk/src/lib.rs
+     sdk/wasos-sdk/src/raw.rs
+     sdk/wasos-sdk/src/heap.rs
+     sdk/LICENSE-MIT
+     sdk/LICENSE-APACHE
+   - Descarga sdk/template/Cargo.toml y sdk/template/src/lib.rs como punto de partida. Si necesitas Vec, String o Box, usa los mismos dos archivos de sdk/template-alloc/ en su lugar. Consulta examples/README.md y descarga únicamente los ejemplos que necesites como referencia.
+   - Si el proyecto usa otro lenguaje compatible con WebAssembly, consulta docs/GUIA_APPS.md y adapta el código directamente al contrato wasos_v0 cuando sea viable.
+
+3. Para Rust, crea un destino WasOS separado en una carpeta libre, por ejemplo wasos/. Coloca allí los archivos del SDK y la plantilla elegida como carpetas hermanas wasos-sdk/ y app/. Así la dependencia local { path = "../wasos-sdk" } funciona sin descargar más código. Crea un Cargo.toml de workspace con esos dos miembros y copia el perfil release de sdk/Cargo.toml. Respeta el workspace existente y evita sobrescribir archivos. Reemplaza la lógica de la plantilla por la aplicación real.
+
+4. Implementa la función principal descrita al final. En Rust usa #![no_std], cdylib, wasos_sdk::App y export_app! sin unsafe ni extern "C" en la app. Usa solo imports wasos_v0, sin WASI. Gestiona permisos, espera y cancelación durante los frames. Respeta los límites de sdk/AGENTS.md.
+
+5. Instala el target Rust si falta con rustup target add wasm32-unknown-unknown. Para la estructura anterior ejecuta cargo build --manifest-path wasos/Cargo.toml --target wasm32-unknown-unknown --release. Comprueba el tamaño y, si dispones de herramientas de inspección Wasm, verifica imports y exports. Si WasOS está instalado, abre el módulo y prueba la función principal. Si hay un bloqueo, identifica la dependencia y la operación que impiden completar el port.
+
+6. Entrega la ruta absoluta del .wasm, las pruebas realizadas y lo que quede pendiente. Para una app autocontenida, indica cómo arrastrar el archivo a la ventana de WasOS. Si requiere carga progresiva, entrega también el manifiesto .wasman y sus recursos con las instrucciones para servirlos y abrir la URL.
+
+Objetivo de la aplicación o función que quiero portar: [DESCRIBE AQUÍ EL OBJETIVO]
 ```
 
 ### Crear tu primera app en 4 pasos (Rust `wasos-sdk`)
@@ -53,17 +66,13 @@ La app debe hacer lo siguiente: [DESCRIBE AQUÍ QUÉ QUIERES QUE HAGA TU APP]
    ```sh
    cargo build --manifest-path sdk/Cargo.toml --target wasm32-unknown-unknown --release
    ```
-   Genera `sdk/target/wasm32-unknown-unknown/release/wasos_template.wasm` (`<= 1 MiB` y `<= 8 MiB` de memoria lineal en el perfil por defecto).
-4. **Probar o publicar:**
-   ```sh
-   cp sdk/target/wasm32-unknown-unknown/release/wasos_template.wasm www/app.wasm
-   ./dev run http://localhost:8080/app.wasm
-   ```
+   Genera `sdk/target/wasm32-unknown-unknown/release/wasos_template.wasm`.
+4. **Probar o publicar:** arrastra el archivo `.wasm` a la ventana de WasOS. Para probar la carga progresiva, sirve el módulo, su manifiesto y los recursos asociados y abre la URL del módulo.
    Para publicar, sube el archivo `.wasm` a cualquier servidor HTTPS estático con `Content-Type: application/wasm` (opcionalmente acompañado de un `.wasman` para recursos grandes verificados por SHA-256).
 
 ## Laboratorio local
 
-Desde la raíz, inicia Nginx y abre el directorio de aplicaciones en WasOS.
+Desde la raíz, compila y abre WasOS (por defecto abre `https://wasos.app/index.wasm` y levanta Nginx; pasa `http://localhost:8080/index.wasm` para abrir el directorio local).
 
 ```sh
 ./dev up
