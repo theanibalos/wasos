@@ -1762,6 +1762,8 @@ pub extern "C" fn wasos_frame(_dt_ms: i32) {
         host.dispatch_input(InputEvent::Key {
             action: KeyAction::Down,
             code: 32,
+            scancode: 0,
+            mods: 0,
         })
         .unwrap();
         host.step_interactive_session(sid, loaded.instance, surf, 16, 116)

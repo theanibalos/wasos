@@ -65,6 +65,8 @@ fn input_limits() {
         router.dispatch(InputEvent::Key {
             code: 0,
             action: KeyAction::Down,
+            scancode: 0,
+            mods: 0,
         }),
         Err(InputError::InvalidEvent)
     );

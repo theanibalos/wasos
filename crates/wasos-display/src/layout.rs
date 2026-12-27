@@ -1,37 +1,91 @@
-use wasos_protocol::{DisplayConfig, DisplayError, DisplayEvent, InputEvent, KeyAction};
+use wasos_protocol::{
+    DisplayConfig, DisplayError, DisplayEvent, InputEvent, KEY_MOD_ALT, KEY_MOD_CTRL,
+    KEY_MOD_SHIFT, KeyAction, MOUSE_BUTTON_LEFT, MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_RIGHT,
+    MOUSE_BUTTON_X1, MOUSE_BUTTON_X2,
+};
 
 pub const SCANCODE_A: u32 = 4;
 pub const SCANCODE_B: u32 = 5;
 pub const SCANCODE_C: u32 = 6;
 pub const SCANCODE_D: u32 = 7;
 pub const SCANCODE_E: u32 = 8;
+pub const SCANCODE_F: u32 = 9;
+pub const SCANCODE_G: u32 = 10;
 pub const SCANCODE_H: u32 = 11;
+pub const SCANCODE_I: u32 = 12;
+pub const SCANCODE_J: u32 = 13;
+pub const SCANCODE_K: u32 = 14;
 pub const SCANCODE_L: u32 = 15;
 pub const SCANCODE_M: u32 = 16;
+pub const SCANCODE_N: u32 = 17;
 pub const SCANCODE_O: u32 = 18;
 pub const SCANCODE_P: u32 = 19;
+pub const SCANCODE_Q: u32 = 20;
 pub const SCANCODE_R: u32 = 21;
 pub const SCANCODE_S: u32 = 22;
 pub const SCANCODE_T: u32 = 23;
+pub const SCANCODE_U: u32 = 24;
 pub const SCANCODE_V: u32 = 25;
 pub const SCANCODE_W: u32 = 26;
 pub const SCANCODE_X: u32 = 27;
+pub const SCANCODE_Y: u32 = 28;
+pub const SCANCODE_Z: u32 = 29;
 pub const SCANCODE_1: u32 = 30;
 pub const SCANCODE_2: u32 = 31;
 pub const SCANCODE_3: u32 = 32;
+pub const SCANCODE_4: u32 = 33;
+pub const SCANCODE_5: u32 = 34;
+pub const SCANCODE_6: u32 = 35;
+pub const SCANCODE_7: u32 = 36;
+pub const SCANCODE_8: u32 = 37;
+pub const SCANCODE_9: u32 = 38;
+pub const SCANCODE_0: u32 = 39;
 pub const SCANCODE_RETURN: u32 = 40;
 pub const SCANCODE_ESCAPE: u32 = 41;
 pub const SCANCODE_BACKSPACE: u32 = 42;
 pub const SCANCODE_TAB: u32 = 43;
 pub const SCANCODE_SPACE: u32 = 44;
+pub const SCANCODE_MINUS: u32 = 45;
+pub const SCANCODE_EQUALS: u32 = 46;
+pub const SCANCODE_LEFTBRACKET: u32 = 47;
+pub const SCANCODE_RIGHTBRACKET: u32 = 48;
+pub const SCANCODE_BACKSLASH: u32 = 49;
+pub const SCANCODE_SEMICOLON: u32 = 51;
+pub const SCANCODE_APOSTROPHE: u32 = 52;
+pub const SCANCODE_GRAVE: u32 = 53;
+pub const SCANCODE_COMMA: u32 = 54;
+pub const SCANCODE_PERIOD: u32 = 55;
+pub const SCANCODE_SLASH: u32 = 56;
+pub const SCANCODE_F1: u32 = 58;
+pub const SCANCODE_F2: u32 = 59;
+pub const SCANCODE_F3: u32 = 60;
+pub const SCANCODE_F4: u32 = 61;
+pub const SCANCODE_F5: u32 = 62;
+pub const SCANCODE_F6: u32 = 63;
+pub const SCANCODE_F7: u32 = 64;
+pub const SCANCODE_F8: u32 = 65;
+pub const SCANCODE_F9: u32 = 66;
+pub const SCANCODE_F10: u32 = 67;
 pub const SCANCODE_F11: u32 = 68;
+pub const SCANCODE_F12: u32 = 69;
+pub const SCANCODE_INSERT: u32 = 73;
 pub const SCANCODE_HOME: u32 = 74;
+pub const SCANCODE_PAGEUP: u32 = 75;
 pub const SCANCODE_DELETE: u32 = 76;
 pub const SCANCODE_END: u32 = 77;
+pub const SCANCODE_PAGEDOWN: u32 = 78;
 pub const SCANCODE_RIGHT: u32 = 79;
 pub const SCANCODE_LEFT: u32 = 80;
 pub const SCANCODE_DOWN: u32 = 81;
 pub const SCANCODE_UP: u32 = 82;
+pub const SCANCODE_LCTRL: u32 = 224;
+pub const SCANCODE_LSHIFT: u32 = 225;
+pub const SCANCODE_LALT: u32 = 226;
+pub const SCANCODE_RCTRL: u32 = 228;
+pub const SCANCODE_RSHIFT: u32 = 229;
+pub const SCANCODE_RALT: u32 = 230;
+
+const SDLK_SCANCODE_MASK: u32 = 0x4000_0000;
 
 pub const TAB_MAX_SLOT_WIDTH: u32 = 220;
 pub const CHROME_TABS_START_X: u32 = 92;
@@ -444,6 +498,17 @@ pub fn hit_test_tab(cfg: DisplayConfig, tab_count: usize, win_x: f32, win_y: f32
     hit_test_tab_in_window(cfg, cfg.window_width(), tab_count, win_x, win_y)
 }
 
+pub fn map_mouse_button(sdl_button: u8) -> Option<u8> {
+    match sdl_button {
+        1 => Some(MOUSE_BUTTON_LEFT),
+        2 => Some(MOUSE_BUTTON_MIDDLE),
+        3 => Some(MOUSE_BUTTON_RIGHT),
+        4 => Some(MOUSE_BUTTON_X1),
+        5 => Some(MOUSE_BUTTON_X2),
+        _ => None,
+    }
+}
+
 pub fn map_shortcut_scancode(scancode: u32, down: bool, ctrl_held: bool) -> Option<DisplayEvent> {
     map_shortcut_scancode_with_mods(scancode, down, ctrl_held, false, false)
 }
@@ -455,11 +520,11 @@ pub fn map_shortcut_scancode_with_mods(
     shift_held: bool,
     alt_held: bool,
 ) -> Option<DisplayEvent> {
+    let mods = (if shift_held { KEY_MOD_SHIFT } else { 0 })
+        | (if ctrl_held { KEY_MOD_CTRL } else { 0 })
+        | (if alt_held { KEY_MOD_ALT } else { 0 });
     if ctrl_held {
-        if !down {
-            return None;
-        }
-        return match scancode {
+        let shortcut = match scancode {
             SCANCODE_TAB => Some(if shift_held {
                 DisplayEvent::SwitchTabPrev
             } else {
@@ -478,37 +543,125 @@ pub fn map_shortcut_scancode_with_mods(
             SCANCODE_3 => Some(DisplayEvent::SwitchTab(2)),
             _ => None,
         };
+        if let Some(ev) = shortcut {
+            return down.then_some(ev);
+        }
     }
-    if alt_held && down && scancode == SCANCODE_D {
-        return Some(DisplayEvent::FocusAddressBar);
+    if alt_held && scancode == SCANCODE_D {
+        return down.then_some(DisplayEvent::FocusAddressBar);
     }
-    map_scancode(scancode, down)
+    map_scancode_with_meta(scancode, down, mods)
 }
 
 pub fn map_scancode(scancode: u32, down: bool) -> Option<DisplayEvent> {
+    map_scancode_with_meta(scancode, down, 0)
+}
+
+pub fn map_scancode_with_meta(scancode: u32, down: bool, mods: u32) -> Option<DisplayEvent> {
     let action = if down { KeyAction::Down } else { KeyAction::Up };
     let key_code = match scancode {
-        SCANCODE_ESCAPE => return down.then_some(DisplayEvent::Quit),
+        SCANCODE_ESCAPE => 27,
+        // Compatibilidad con apps previas: `a` conserva 1..=4, `b` distingue scancode físico.
         SCANCODE_LEFT | SCANCODE_A => 1,
         SCANCODE_RIGHT | SCANCODE_D => 2,
         SCANCODE_UP | SCANCODE_W => 3,
         SCANCODE_DOWN | SCANCODE_S => 4,
-        SCANCODE_SPACE => 32,
-        SCANCODE_BACKSPACE => 8,
-        SCANCODE_RETURN => 13,
+        SCANCODE_B => b'b' as u32,
         SCANCODE_C => b'c' as u32,
         SCANCODE_E => b'e' as u32,
+        SCANCODE_F => b'f' as u32,
+        SCANCODE_G => b'g' as u32,
+        SCANCODE_H => b'h' as u32,
+        SCANCODE_I => b'i' as u32,
+        SCANCODE_J => b'j' as u32,
+        SCANCODE_K => b'k' as u32,
+        SCANCODE_L => b'l' as u32,
+        SCANCODE_M => b'm' as u32,
+        SCANCODE_N => b'n' as u32,
         SCANCODE_O => b'o' as u32,
         SCANCODE_P => b'p' as u32,
-        SCANCODE_M => b'm' as u32,
+        SCANCODE_Q => b'q' as u32,
+        SCANCODE_R => b'r' as u32,
         SCANCODE_T => b't' as u32,
+        SCANCODE_U => b'u' as u32,
         SCANCODE_V => b'v' as u32,
-        SCANCODE_F11 => 0x4000_0044,
+        SCANCODE_X => b'x' as u32,
+        SCANCODE_Y => b'y' as u32,
+        SCANCODE_Z => b'z' as u32,
+        SCANCODE_1..=SCANCODE_9 => b'1' as u32 + (scancode - SCANCODE_1),
+        SCANCODE_0 => b'0' as u32,
+        SCANCODE_SPACE => 32,
+        SCANCODE_BACKSPACE => 8,
+        SCANCODE_TAB => 9,
+        SCANCODE_RETURN => 13,
+        SCANCODE_DELETE => 127,
+        SCANCODE_MINUS => b'-' as u32,
+        SCANCODE_EQUALS => b'=' as u32,
+        SCANCODE_LEFTBRACKET => b'[' as u32,
+        SCANCODE_RIGHTBRACKET => b']' as u32,
+        SCANCODE_BACKSLASH => b'\\' as u32,
+        SCANCODE_SEMICOLON => b';' as u32,
+        SCANCODE_APOSTROPHE => b'\'' as u32,
+        SCANCODE_GRAVE => b'`' as u32,
+        SCANCODE_COMMA => b',' as u32,
+        SCANCODE_PERIOD => b'.' as u32,
+        SCANCODE_SLASH => b'/' as u32,
+        SCANCODE_F1..=SCANCODE_F12
+        | SCANCODE_INSERT
+        | SCANCODE_HOME
+        | SCANCODE_PAGEUP
+        | SCANCODE_END
+        | SCANCODE_PAGEDOWN
+        | SCANCODE_LCTRL
+        | SCANCODE_LSHIFT
+        | SCANCODE_LALT
+        | SCANCODE_RCTRL
+        | SCANCODE_RSHIFT
+        | SCANCODE_RALT => SDLK_SCANCODE_MASK | scancode,
         _ => return None,
     };
-    InputEvent::key(key_code, action)
+    InputEvent::key_with_meta(key_code, action, scancode, mods)
         .ok()
         .map(DisplayEvent::Input)
+}
+
+pub const MAX_DROPPED_PATH_BYTES: usize = 4096;
+
+/// Valida una ruta recibida por arrastrar y soltar (`SDL_EVENT_DROP_FILE`):
+/// absoluta, sin `..`, sin bytes de control/bidi, y con extensión `.wasm`.
+pub fn validate_dropped_wasm_path(raw: &str) -> Result<String, DisplayError> {
+    if raw.is_empty() || raw.len() > MAX_DROPPED_PATH_BYTES {
+        return Err(DisplayError::InvalidConfig);
+    }
+    if raw.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{061C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+    }) {
+        return Err(DisplayError::InvalidConfig);
+    }
+    let path = std::path::Path::new(raw);
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|comp| matches!(comp, std::path::Component::ParentDir))
+    {
+        return Err(DisplayError::InvalidConfig);
+    }
+    let is_wasm = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wasm"));
+    if !is_wasm {
+        return Err(DisplayError::InvalidConfig);
+    }
+    Ok(raw.to_owned())
 }
 
 pub fn validate_present_buffer(cfg: DisplayConfig, byte_len: usize) -> Result<(), DisplayError> {

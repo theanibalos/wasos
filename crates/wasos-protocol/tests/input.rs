@@ -50,6 +50,8 @@ fn malformed_input() {
         InputEvent::Key {
             code: 0,
             action: KeyAction::Up,
+            scancode: 0,
+            mods: 0,
         }
         .validate(MAX_INPUT_TEXT),
         Err(InputError::InvalidEvent)

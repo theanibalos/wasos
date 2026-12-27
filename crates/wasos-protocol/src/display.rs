@@ -146,6 +146,7 @@ pub enum DisplayEvent {
     ImeCancel,
     GamepadConnected(u8),
     GamepadDisconnected(u8),
+    FileDropped(String),
     Input(InputEvent),
 }
 

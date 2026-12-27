@@ -137,6 +137,7 @@ fn abi_types() {
         logs: vec!["ok".to_owned()],
         nav_request: None,
         gpu_submitted: false,
+        pointer_capture: None,
         on_demand: false,
     };
     assert_eq!(report.events_consumed, 1);
@@ -198,7 +199,7 @@ fn abi_types() {
 
 #[test]
 fn malformed_abi() {
-    for raw_kind in [0u32, 13u32, u32::MAX] {
+    for raw_kind in [0u32, 14u32, u32::MAX] {
         let mut bytes = [0u8; ABI_EVENT_BYTES];
         bytes[..4].copy_from_slice(&raw_kind.to_le_bytes());
         assert_eq!(AbiEvent::decode(&bytes), Err(AbiError::InvalidEvent));
@@ -371,7 +372,7 @@ fn malformed_wheel_event() {
         );
     }
     let mut bytes = [0u8; ABI_EVENT_BYTES];
-    bytes[..4].copy_from_slice(&13u32.to_le_bytes());
+    bytes[..4].copy_from_slice(&14u32.to_le_bytes());
     assert_eq!(AbiEvent::decode(&bytes), Err(AbiError::InvalidEvent));
 }
 
@@ -420,6 +421,7 @@ fn nav_request_types() {
         logs: Vec::new(),
         nav_request: Some(same),
         gpu_submitted: false,
+        pointer_capture: None,
         on_demand: false,
     };
     assert!(report.nav_request.is_some());
@@ -460,4 +462,56 @@ fn malformed_nav_request() {
         );
     }
     assert_ne!(AbiError::InvalidNavTarget, AbiError::UserActivationRequired);
+}
+
+#[test]
+fn input_key_meta_and_mouse_buttons() {
+    use wasos_protocol::{KEY_MOD_CTRL, KEY_MOD_SHIFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_X2};
+
+    let key = InputEvent::key_with_meta(1, KeyAction::Down, 4, KEY_MOD_SHIFT | KEY_MOD_CTRL)
+        .expect("tecla con scancode y mods válida");
+    assert_eq!(
+        AbiEvent::from_input_event(&key),
+        vec![AbiEvent {
+            kind: AbiEventKind::KeyDown,
+            a: 1,
+            b: 4,
+            c: KEY_MOD_SHIFT | KEY_MOD_CTRL,
+        }]
+    );
+    assert_eq!(
+        InputEvent::key_with_meta(1, KeyAction::Down, 4, 1 << 7),
+        Err(InputError::InvalidEvent)
+    );
+
+    let rclick = InputEvent::pointer_button(32, 64, PointerAction::Down, MOUSE_BUTTON_RIGHT)
+        .expect("botón derecho válido");
+    assert_eq!(
+        AbiEvent::from_input_event(&rclick),
+        vec![AbiEvent {
+            kind: AbiEventKind::MouseDown,
+            a: 32,
+            b: 64,
+            c: MOUSE_BUTTON_RIGHT as u32,
+        }]
+    );
+    assert_eq!(
+        InputEvent::pointer_button(32, 64, PointerAction::Down, MOUSE_BUTTON_X2 + 1),
+        Err(InputError::InvalidEvent)
+    );
+
+    let delta = InputEvent::pointer_delta(-12, 7);
+    assert_eq!(
+        AbiEvent::from_input_event(&delta),
+        vec![AbiEvent {
+            kind: AbiEventKind::MouseDelta,
+            a: (-12i32) as u32,
+            b: 7,
+            c: 0,
+        }]
+    );
+    assert_eq!(
+        AbiEvent::decode(&AbiEvent::from_input_event(&delta)[0].encode()),
+        Ok(AbiEvent::from_input_event(&delta)[0])
+    );
 }

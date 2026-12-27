@@ -322,6 +322,7 @@ fn desktop_late_frame_attack() {
                 mode: wasos_protocol::NavMode::Push,
             }),
             gpu_submitted: false,
+            pointer_capture: None,
             on_demand: false,
         }))
         .unwrap();
@@ -750,4 +751,137 @@ fn desktop_pacing_stall_attack() {
         assert_eq!(clock.wait_ns(hz, 0, 0), 16_666_667);
     }
     assert_eq!(clock.wait_ns(60.0, u64::MAX, u64::MAX), 0);
+}
+
+#[test]
+fn ux04_drag_and_drop_local_wasm_opens_isolated_tab() {
+    let host = boot().unwrap();
+    let cfg = wasos_protocol::DisplayConfig::new(160, 100, 56, 4).unwrap();
+    let base_origin = VerifiedOrigin::local("index.wasm").unwrap();
+    let mut base_tab = super::loader::open_desktop_tab(
+        &host,
+        cfg,
+        base_origin,
+        "Inicio".to_owned(),
+        String::new(),
+    )
+    .unwrap();
+    let loaded_base = host
+        .load_local_wasm(
+            base_tab.session,
+            base_tab.origin.clone(),
+            include_bytes!("../../../../www/index.wasm"),
+            160,
+            100,
+            None,
+        )
+        .unwrap();
+    base_tab.instance = Some(loaded_base.instance);
+    let base_id = base_tab.tab;
+    let base_session = base_tab.session;
+    let mut tabs = vec![base_tab];
+    let mut active_idx = 0usize;
+
+    let tmp_dir = std::env::temp_dir().join(format!("wasos-ux04-ok-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let wasm_path = tmp_dir.join("dropped_app.wasm");
+    std::fs::write(&wasm_path, include_bytes!("../../../../www/index.wasm")).unwrap();
+    // Archivo hermano que el módulo soltado NO debe poder leer.
+    std::fs::write(tmp_dir.join("secret.txt"), b"top-secret").unwrap();
+
+    let res = super::loader::open_dropped_wasm_tab(
+        &host,
+        cfg,
+        (320, 200),
+        &mut tabs,
+        &mut active_idx,
+        wasm_path.to_str().unwrap(),
+    );
+    assert_eq!(res, Ok(1));
+    assert_eq!(tabs.len(), 2);
+    assert_eq!(active_idx, 1);
+    assert_eq!(tabs[0].tab, base_id);
+    assert_ne!(tabs[1].tab, base_id);
+    assert_ne!(tabs[1].session, base_session);
+    assert!(tabs[1].instance.is_some());
+    assert_eq!(tabs[1].origin.as_str(), "local:dropped_app.wasm");
+    assert_eq!(host.active_tab_id(), Ok(Some(tabs[1].tab)));
+    // Ninguna concesión de carpeta o archivo otorgada.
+    assert_eq!(host.fs_active_dir_grants(), Ok(0));
+    assert_eq!(host.fs_stats().map(|s| s.active_grants), Ok(0));
+
+    let _ = host.close_tab(tabs[1].tab);
+    let _ = host.close_tab(tabs[0].tab);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn ux04_drag_and_drop_non_wasm_and_dir_isolation_attack() {
+    let host = boot().unwrap();
+    let cfg = wasos_protocol::DisplayConfig::new(160, 100, 56, 4).unwrap();
+    let base_origin = VerifiedOrigin::local("index.wasm").unwrap();
+    let base_tab = super::loader::open_desktop_tab(
+        &host,
+        cfg,
+        base_origin,
+        "Inicio".to_owned(),
+        String::new(),
+    )
+    .unwrap();
+    let base_id = base_tab.tab;
+    let mut tabs = vec![base_tab];
+    let mut active_idx = 0usize;
+
+    let tmp_dir = std::env::temp_dir().join(format!("wasos-ux04-atk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let real_wasm = tmp_dir.join("real.wasm");
+    std::fs::write(&real_wasm, include_bytes!("../../../../www/index.wasm")).unwrap();
+    let txt_file = tmp_dir.join("notes.txt");
+    std::fs::write(&txt_file, b"hello").unwrap();
+    let dir_as_wasm = tmp_dir.join("evil.wasm");
+    std::fs::create_dir_all(&dir_as_wasm).unwrap();
+    let corrupt_wasm = tmp_dir.join("corrupt.wasm");
+    std::fs::write(&corrupt_wasm, b"not-a-valid-wasm").unwrap();
+    let symlink_wasm = tmp_dir.join("link.wasm");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real_wasm, &symlink_wasm).unwrap();
+
+    let traversal = format!("{}/../real.wasm", tmp_dir.display());
+    let injected_nl = format!("{}\n", real_wasm.display());
+    let injected_bidi = format!("{}\u{202E}", real_wasm.display());
+    let mut bad_paths = vec![
+        "",
+        "relative.wasm",
+        traversal.as_str(),
+        injected_nl.as_str(),
+        injected_bidi.as_str(),
+        txt_file.to_str().unwrap(),
+        dir_as_wasm.to_str().unwrap(),
+        corrupt_wasm.to_str().unwrap(),
+    ];
+    #[cfg(unix)]
+    bad_paths.push(symlink_wasm.to_str().unwrap());
+
+    for bad in bad_paths {
+        let res = super::loader::open_dropped_wasm_tab(
+            &host,
+            cfg,
+            (320, 200),
+            &mut tabs,
+            &mut active_idx,
+            bad,
+        );
+        assert!(res.is_err(), "debía rechazarse: {bad:?}");
+        assert_eq!(tabs.len(), 1, "no debe abrir pestaña para {bad:?}");
+        assert_eq!(active_idx, 0);
+        assert_eq!(tabs[0].tab, base_id);
+        assert_eq!(host.fs_active_dir_grants(), Ok(0));
+        assert_eq!(host.fs_stats().map(|s| s.active_grants), Ok(0));
+    }
+
+    let _ = host.close_tab(tabs[0].tab);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

@@ -4,7 +4,8 @@ mod tests;
 
 use loader::{
     DEFAULT_DOCKER_INDEX, EMBEDDED_WELCOME_WASM, clamp_content_size, format_entry_url, is_web_url,
-    load_local_into_tab, load_url_into_tab, open_desktop_tab, poll_active_native_pick,
+    load_local_into_tab, load_url_into_tab, open_desktop_tab, open_dropped_wasm_tab,
+    poll_active_native_pick,
 };
 
 use crate::Host;
@@ -706,6 +707,7 @@ pub(super) fn run_desktop_window(
                               host_dialog: bool,
                               pick_active: bool| {
         let mut had_modal = false;
+        window.set_mouse_captured(false);
         if *address_editing {
             *address_editing = false;
             window.set_address_editing(false);
@@ -803,6 +805,7 @@ pub(super) fn run_desktop_window(
                 }
                 DisplayEvent::SwitchTab(idx) => {
                     if idx < tabs.len() && idx != active_idx {
+                        window.set_mouse_captured(false);
                         active_ime_composing = false;
                         reset_transient_ui(
                             &mut window,
@@ -939,6 +942,7 @@ pub(super) fn run_desktop_window(
                     }
                     host_dialog = !host_dialog;
                     if host_dialog {
+                        window.set_mouse_captured(false);
                         let _ = host.enter_host_dialog();
                     } else {
                         let _ = host.leave_host_dialog();
@@ -1468,10 +1472,43 @@ pub(super) fn run_desktop_window(
                     tabs[active_idx].alert = Some(format!("MANDO DESCONECTADO (PAD {})", slot + 1));
                     continue;
                 }
+                DisplayEvent::FileDropped(raw_path) => {
+                    if pending_confirm.is_some() || host_dialog {
+                        continue;
+                    }
+                    active_ime_composing = false;
+                    reset_transient_ui(
+                        &mut window,
+                        &host,
+                        &mut address_editing,
+                        &mut pending_confirm,
+                        host_dialog,
+                        active_pick.is_some(),
+                    );
+                    let csize = window.content_size();
+                    match open_dropped_wasm_tab(
+                        &host,
+                        cfg,
+                        csize,
+                        &mut tabs,
+                        &mut active_idx,
+                        &raw_path,
+                    ) {
+                        Ok(idx) => {
+                            let ram = tab_budget_ram_bytes(&host, &tabs[idx]);
+                            mem_budget.record(tabs[idx].tab, ram, 0);
+                        }
+                        Err(msg) => {
+                            tabs[active_idx].alert = Some(msg);
+                        }
+                    }
+                    continue;
+                }
                 DisplayEvent::Input(input_ev) => {
                     if let wasos_protocol::InputEvent::Key {
                         action: wasos_protocol::KeyAction::Down,
                         code: 0x4000_0044, // SDLK_F11
+                        ..
                     } = input_ev
                     {
                         let fs = window.toggle_fullscreen();
@@ -1487,6 +1524,7 @@ pub(super) fn run_desktop_window(
                         wasos_protocol::InputEvent::Key {
                             action: wasos_protocol::KeyAction::Down,
                             code: 109, // 'm'
+                            ..
                         }
                     ) && (host_dialog
                         || host.media_has_active_gpu_playback(tabs[active_idx].session))
@@ -1646,6 +1684,13 @@ pub(super) fn run_desktop_window(
                     active_stepped = true;
                     if let Some(dirty_text) = host.take_clipboard_dirty() {
                         let _ = window.set_clipboard_text(&dirty_text);
+                    }
+                    if let Some(capture) = report.pointer_capture {
+                        if !capture
+                            || (!host_dialog && !address_editing && pending_confirm.is_none())
+                        {
+                            window.set_mouse_captured(capture);
+                        }
                     }
                     submitted = report.gpu_submitted;
                     if submitted {

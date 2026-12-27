@@ -64,6 +64,20 @@ pub(super) fn register_core_hostcalls(linker: &mut Linker<AbiHostState>) -> Resu
     linker
         .func_wrap(
             ABI_MODULE,
+            "input_capture",
+            |mut caller: Caller<'_, AbiHostState>, enable: i32| -> i32 {
+                if enable != 0 && enable != 1 {
+                    return -1;
+                }
+                caller.data_mut().pending_pointer_capture = Some(enable == 1);
+                0
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
+    linker
+        .func_wrap(
+            ABI_MODULE,
             "gamepad_state",
             |mut caller: Caller<'_, AbiHostState>, pad: i32, out_ptr: i32| -> i32 {
                 if !(0..4).contains(&pad) {

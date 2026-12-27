@@ -77,7 +77,10 @@ impl ValidatedAbiModule {
                 return Err(AbiError::ForbiddenImport);
             };
             let sig = types[func_id].unwrap_func();
-            event_only &= matches!(name, "surface_present" | "input_poll" | "nav_request");
+            event_only &= matches!(
+                name,
+                "surface_present" | "input_poll" | "input_capture" | "nav_request"
+            );
             let valid_sig = match name {
                 "thread_spawn" => {
                     threads_enabled
@@ -94,6 +97,9 @@ impl ValidatedAbiModule {
                         && sig.results() == [ValType::I32]
                 }
                 "input_poll" => sig.params() == [ValType::I32] && sig.results() == [ValType::I32],
+                "input_capture" => {
+                    sig.params() == [ValType::I32] && sig.results() == [ValType::I32]
+                }
                 "gamepad_state" => {
                     sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
                 }

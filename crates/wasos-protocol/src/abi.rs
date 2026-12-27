@@ -55,6 +55,7 @@ pub enum AbiEventKind {
     ImeCancel = 10,
     GamepadButton = 11,
     GamepadAxis = 12,
+    MouseDelta = 13,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +93,7 @@ impl AbiEvent {
             10 => AbiEventKind::ImeCancel,
             11 => AbiEventKind::GamepadButton,
             12 => AbiEventKind::GamepadAxis,
+            13 => AbiEventKind::MouseDelta,
             _ => return Err(AbiError::InvalidEvent),
         };
         let a = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
@@ -102,16 +104,26 @@ impl AbiEvent {
 
     pub fn from_input_event(event: &InputEvent) -> Vec<Self> {
         match event {
-            InputEvent::Key { code, action } => vec![Self {
+            InputEvent::Key {
+                code,
+                action,
+                scancode,
+                mods,
+            } => vec![Self {
                 kind: match action {
                     KeyAction::Down => AbiEventKind::KeyDown,
                     KeyAction::Up => AbiEventKind::KeyUp,
                 },
                 a: *code,
-                b: 0,
-                c: 0,
+                b: *scancode,
+                c: *mods,
             }],
-            InputEvent::Pointer { x, y, action } => vec![Self {
+            InputEvent::Pointer {
+                x,
+                y,
+                action,
+                button,
+            } => vec![Self {
                 kind: match action {
                     PointerAction::Move => AbiEventKind::MouseMove,
                     PointerAction::Down => AbiEventKind::MouseDown,
@@ -119,6 +131,15 @@ impl AbiEvent {
                 },
                 a: *x,
                 b: *y,
+                c: match action {
+                    PointerAction::Move => 0,
+                    PointerAction::Down | PointerAction::Up => *button as u32,
+                },
+            }],
+            InputEvent::PointerDelta { dx, dy } => vec![Self {
+                kind: AbiEventKind::MouseDelta,
+                a: *dx as u32,
+                b: *dy as u32,
                 c: 0,
             }],
             InputEvent::Text(text) => text
@@ -615,6 +636,7 @@ pub struct AbiFrameReport {
     pub logs: Vec<String>,
     pub nav_request: Option<AbiNavRequest>,
     pub gpu_submitted: bool,
+    pub pointer_capture: Option<bool>,
     /// El módulo declara que puede esperar entrada y solo importa superficie, entrada o navegación.
     /// El host decide si hay trabajo pendiente antes de esperar.
     pub on_demand: bool,

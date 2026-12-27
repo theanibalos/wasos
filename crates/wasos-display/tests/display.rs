@@ -26,12 +26,34 @@ fn display_mapping() {
 
     assert_eq!(
         map_scancode(SCANCODE_ESCAPE, true),
-        Some(DisplayEvent::Quit)
+        Some(DisplayEvent::Input(
+            InputEvent::key_with_meta(27, KeyAction::Down, SCANCODE_ESCAPE, 0).unwrap()
+        ))
     );
-    assert_eq!(map_scancode(SCANCODE_ESCAPE, false), None);
-    assert_eq!(map_scancode(SCANCODE_1, true), None);
-    assert_eq!(map_scancode(SCANCODE_2, true), None);
-    assert_eq!(map_scancode(SCANCODE_H, true), None);
+    assert_eq!(
+        map_scancode(SCANCODE_ESCAPE, false),
+        Some(DisplayEvent::Input(
+            InputEvent::key_with_meta(27, KeyAction::Up, SCANCODE_ESCAPE, 0).unwrap()
+        ))
+    );
+    assert_eq!(
+        map_scancode(SCANCODE_1, true),
+        Some(DisplayEvent::Input(
+            InputEvent::key_with_meta(b'1' as u32, KeyAction::Down, SCANCODE_1, 0).unwrap()
+        ))
+    );
+    assert_eq!(
+        map_scancode(SCANCODE_2, true),
+        Some(DisplayEvent::Input(
+            InputEvent::key_with_meta(b'2' as u32, KeyAction::Down, SCANCODE_2, 0).unwrap()
+        ))
+    );
+    assert_eq!(
+        map_scancode(SCANCODE_H, true),
+        Some(DisplayEvent::Input(
+            InputEvent::key_with_meta(b'h' as u32, KeyAction::Down, SCANCODE_H, 0).unwrap()
+        ))
+    );
     assert_eq!(
         wasos_display::map_shortcut_scancode(SCANCODE_1, true, true),
         Some(DisplayEvent::SwitchTab(0))
@@ -47,37 +69,37 @@ fn display_mapping() {
     assert_eq!(
         map_scancode(SCANCODE_LEFT, true),
         Some(DisplayEvent::Input(
-            InputEvent::key(1, KeyAction::Down).unwrap()
+            InputEvent::key_with_meta(1, KeyAction::Down, SCANCODE_LEFT, 0).unwrap()
         ))
     );
     assert_eq!(
         map_scancode(SCANCODE_A, false),
         Some(DisplayEvent::Input(
-            InputEvent::key(1, KeyAction::Up).unwrap()
+            InputEvent::key_with_meta(1, KeyAction::Up, SCANCODE_A, 0).unwrap()
         ))
     );
     assert_eq!(
         map_scancode(SCANCODE_RIGHT, true),
         Some(DisplayEvent::Input(
-            InputEvent::key(2, KeyAction::Down).unwrap()
+            InputEvent::key_with_meta(2, KeyAction::Down, SCANCODE_RIGHT, 0).unwrap()
         ))
     );
     assert_eq!(
         map_scancode(SCANCODE_UP, true),
         Some(DisplayEvent::Input(
-            InputEvent::key(3, KeyAction::Down).unwrap()
+            InputEvent::key_with_meta(3, KeyAction::Down, SCANCODE_UP, 0).unwrap()
         ))
     );
     assert_eq!(
         map_scancode(SCANCODE_W, true),
         Some(DisplayEvent::Input(
-            InputEvent::key(3, KeyAction::Down).unwrap()
+            InputEvent::key_with_meta(3, KeyAction::Down, SCANCODE_W, 0).unwrap()
         ))
     );
     assert_eq!(
         map_scancode(SCANCODE_DOWN, true),
         Some(DisplayEvent::Input(
-            InputEvent::key(4, KeyAction::Down).unwrap()
+            InputEvent::key_with_meta(4, KeyAction::Down, SCANCODE_DOWN, 0).unwrap()
         ))
     );
 
@@ -222,7 +244,12 @@ fn display_browser_chrome() {
         Some(ChromeHit::AddressBar)
     );
 
-    assert_eq!(map_scancode(SCANCODE_L, true), None);
+    assert_eq!(
+        map_scancode(SCANCODE_L, true),
+        Some(DisplayEvent::Input(
+            InputEvent::key_with_meta(b'l' as u32, KeyAction::Down, SCANCODE_L, 0).unwrap()
+        ))
+    );
     assert_eq!(
         wasos_display::map_shortcut_scancode(SCANCODE_L, true, true),
         Some(DisplayEvent::FocusAddressBar)
@@ -231,7 +258,12 @@ fn display_browser_chrome() {
         wasos_display::map_shortcut_scancode(SCANCODE_L, false, true),
         None
     );
-    assert_eq!(map_scancode(SCANCODE_R, true), None);
+    assert_eq!(
+        map_scancode(SCANCODE_R, true),
+        Some(DisplayEvent::Input(
+            InputEvent::key_with_meta(b'r' as u32, KeyAction::Down, SCANCODE_R, 0).unwrap()
+        ))
+    );
     assert_eq!(
         wasos_display::map_shortcut_scancode(SCANCODE_R, true, true),
         Some(DisplayEvent::NavReload)
@@ -277,7 +309,12 @@ fn display_address_guard() {
 
 #[test]
 fn display_cursor_and_wheel() {
-    assert_eq!(map_scancode(SCANCODE_3, true), None);
+    assert_eq!(
+        map_scancode(SCANCODE_3, true),
+        Some(DisplayEvent::Input(
+            InputEvent::key_with_meta(b'3' as u32, KeyAction::Down, SCANCODE_3, 0).unwrap()
+        ))
+    );
     assert_eq!(
         wasos_display::map_shortcut_scancode(SCANCODE_3, true, true),
         Some(DisplayEvent::SwitchTab(2))
@@ -470,13 +507,13 @@ fn display_tab_controls() {
     assert_eq!(
         map_shortcut_scancode(SCANCODE_W, true, false),
         Some(DisplayEvent::Input(
-            InputEvent::key(3, KeyAction::Down).unwrap()
+            InputEvent::key_with_meta(3, KeyAction::Down, SCANCODE_W, 0).unwrap()
         ))
     );
     assert_eq!(
         map_shortcut_scancode(SCANCODE_T, true, false),
         Some(DisplayEvent::Input(
-            InputEvent::key(b't' as u32, KeyAction::Down).unwrap()
+            InputEvent::key_with_meta(b't' as u32, KeyAction::Down, SCANCODE_T, 0).unwrap()
         ))
     );
 
@@ -651,7 +688,7 @@ fn display_airgap_switch_chrome() {
     assert_eq!(
         map_shortcut_scancode(SCANCODE_E, true, false),
         Some(DisplayEvent::Input(
-            InputEvent::key(b'e' as u32, KeyAction::Down).unwrap()
+            InputEvent::key_with_meta(b'e' as u32, KeyAction::Down, SCANCODE_E, 0).unwrap()
         ))
     );
 
@@ -1042,4 +1079,119 @@ fn ux03_antialiased_font_icons_and_error_card_hits() {
         ),
         Some(ErrorCardHit::AllowNetwork)
     );
+}
+
+#[test]
+fn display_full_keyboard_and_mouse_buttons() {
+    use wasos_display::{
+        SCANCODE_0, SCANCODE_4, SCANCODE_9, SCANCODE_F1, SCANCODE_F12, SCANCODE_INSERT,
+        SCANCODE_LALT, SCANCODE_LCTRL, SCANCODE_LSHIFT, SCANCODE_MINUS, SCANCODE_PAGEDOWN,
+        SCANCODE_PAGEUP, SCANCODE_RALT, SCANCODE_RCTRL, SCANCODE_RSHIFT, SCANCODE_S,
+        SCANCODE_SLASH, SCANCODE_SPACE, SCANCODE_TAB, SCANCODE_Y, SCANCODE_Z, map_mouse_button,
+        map_scancode_with_meta, map_shortcut_scancode_with_mods,
+    };
+    use wasos_protocol::{
+        KEY_MOD_ALT, KEY_MOD_CTRL, KEY_MOD_SHIFT, MOUSE_BUTTON_LEFT, MOUSE_BUTTON_MIDDLE,
+        MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_X1, MOUSE_BUTTON_X2,
+    };
+
+    // A y Flecha izquierda conservan `a=1`, pero `b` distingue el scancode físico.
+    let left_ev = map_scancode(SCANCODE_LEFT, true).unwrap();
+    let a_ev = map_scancode(SCANCODE_A, true).unwrap();
+    assert_ne!(left_ev, a_ev);
+    assert_eq!(
+        map_scancode(SCANCODE_S, true),
+        Some(DisplayEvent::Input(
+            InputEvent::key_with_meta(4, KeyAction::Down, SCANCODE_S, 0).unwrap()
+        ))
+    );
+
+    // Dígitos, letras faltantes, puntuación, navegación y teclas de función.
+    for (sc, expected) in [
+        (SCANCODE_0, b'0' as u32),
+        (SCANCODE_4, b'4' as u32),
+        (SCANCODE_9, b'9' as u32),
+        (SCANCODE_Y, b'y' as u32),
+        (SCANCODE_Z, b'z' as u32),
+        (SCANCODE_TAB, 9),
+        (SCANCODE_DELETE, 127),
+        (SCANCODE_MINUS, b'-' as u32),
+        (SCANCODE_SLASH, b'/' as u32),
+        (SCANCODE_F1, 0x4000_0000 | SCANCODE_F1),
+        (SCANCODE_F12, 0x4000_0000 | SCANCODE_F12),
+        (SCANCODE_INSERT, 0x4000_0000 | SCANCODE_INSERT),
+        (SCANCODE_PAGEUP, 0x4000_0000 | SCANCODE_PAGEUP),
+        (SCANCODE_PAGEDOWN, 0x4000_0000 | SCANCODE_PAGEDOWN),
+    ] {
+        assert_eq!(
+            map_scancode_with_meta(sc, true, KEY_MOD_SHIFT),
+            Some(DisplayEvent::Input(
+                InputEvent::key_with_meta(expected, KeyAction::Down, sc, KEY_MOD_SHIFT).unwrap()
+            ))
+        );
+    }
+
+    // Modificadores y teclas no reservadas con Ctrl llegan al guest (ej. Doom: Ctrl=disparar).
+    for sc in [
+        SCANCODE_LCTRL,
+        SCANCODE_RCTRL,
+        SCANCODE_LSHIFT,
+        SCANCODE_RSHIFT,
+        SCANCODE_LALT,
+        SCANCODE_RALT,
+    ] {
+        let mods = match sc {
+            SCANCODE_LCTRL | SCANCODE_RCTRL => KEY_MOD_CTRL,
+            SCANCODE_LSHIFT | SCANCODE_RSHIFT => KEY_MOD_SHIFT,
+            _ => KEY_MOD_ALT,
+        };
+        assert_eq!(
+            map_shortcut_scancode_with_mods(
+                sc,
+                true,
+                mods == KEY_MOD_CTRL,
+                mods == KEY_MOD_SHIFT,
+                mods == KEY_MOD_ALT,
+            ),
+            Some(DisplayEvent::Input(
+                InputEvent::key_with_meta(0x4000_0000 | sc, KeyAction::Down, sc, mods).unwrap()
+            ))
+        );
+    }
+    assert_eq!(
+        map_shortcut_scancode_with_mods(SCANCODE_SPACE, true, true, false, false),
+        Some(DisplayEvent::Input(
+            InputEvent::key_with_meta(32, KeyAction::Down, SCANCODE_SPACE, KEY_MOD_CTRL).unwrap()
+        ))
+    );
+    assert_eq!(
+        map_shortcut_scancode_with_mods(SCANCODE_LEFT, true, true, true, false),
+        Some(DisplayEvent::Input(
+            InputEvent::key_with_meta(
+                1,
+                KeyAction::Down,
+                SCANCODE_LEFT,
+                KEY_MOD_CTRL | KEY_MOD_SHIFT
+            )
+            .unwrap()
+        ))
+    );
+    // Atajos reservados siguen capturados por el host.
+    assert_eq!(
+        map_shortcut_scancode_with_mods(SCANCODE_W, true, true, false, false),
+        Some(DisplayEvent::CloseActiveTab)
+    );
+    assert_eq!(
+        map_shortcut_scancode_with_mods(SCANCODE_W, false, true, false, false),
+        None
+    );
+
+    // Mapeo completo de botones de ratón SDL3 -> protocolo WasOS.
+    assert_eq!(map_mouse_button(1), Some(MOUSE_BUTTON_LEFT));
+    assert_eq!(map_mouse_button(2), Some(MOUSE_BUTTON_MIDDLE));
+    assert_eq!(map_mouse_button(3), Some(MOUSE_BUTTON_RIGHT));
+    assert_eq!(map_mouse_button(4), Some(MOUSE_BUTTON_X1));
+    assert_eq!(map_mouse_button(5), Some(MOUSE_BUTTON_X2));
+    assert_eq!(map_mouse_button(0), None);
+    assert_eq!(map_mouse_button(6), None);
 }

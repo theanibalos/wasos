@@ -76,6 +76,7 @@ pub(super) struct AbiHostState {
     pub(super) user_activated: bool,
     pub(super) activation_used_in_frame: bool,
     pub(super) pending_nav: Option<AbiNavRequest>,
+    pub(super) pending_pointer_capture: Option<bool>,
     pub(super) gpu_bridge: Option<*mut dyn GpuBridge>,
     pub(super) gpu_submitted: bool,
     // Al destruir un plano el servicio también retira sus pipelines dependientes.
@@ -273,6 +274,7 @@ impl AbiInstance {
             user_activated: false,
             activation_used_in_frame: false,
             pending_nav: None,
+            pending_pointer_capture: None,
             gpu_bridge: None,
             gpu_submitted: false,
             owned_gpu_handles: Vec::new(),
@@ -465,6 +467,7 @@ impl AbiInstance {
             user_activated: false,
             activation_used_in_frame: false,
             pending_nav: None,
+            pending_pointer_capture: None,
             gpu_bridge: None,
             gpu_submitted: false,
             owned_gpu_handles: Vec::new(),
@@ -712,6 +715,7 @@ impl AbiInstance {
         st.logs.clear();
         st.user_activated = false;
         st.pending_nav = None;
+        st.pending_pointer_capture = None;
         st.gpu_submitted = false;
 
         Ok(Self {
@@ -964,6 +968,7 @@ impl AbiInstance {
             logs: std::mem::take(&mut st.logs),
             nav_request: st.pending_nav.take(),
             gpu_submitted: st.gpu_submitted,
+            pointer_capture: st.pending_pointer_capture.take(),
             on_demand: self.on_demand,
         })
     }

@@ -5,8 +5,9 @@ use crate::chrome_rgba::{
 };
 use crate::layout::{
     ChromeHit, content_viewport, hit_test_chrome_with_alert, map_address_scancode_full,
-    map_confirm_scancode, map_pointer_in_window, map_shortcut_scancode_with_mods, map_wheel,
-    sanitize_address_text, sanitize_ime_commit, sanitize_ime_preedit, validate_sized_buffer,
+    map_confirm_scancode, map_mouse_button, map_pointer_in_window, map_shortcut_scancode_with_mods,
+    map_wheel, sanitize_address_text, sanitize_ime_commit, sanitize_ime_preedit,
+    validate_sized_buffer,
 };
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::PathBuf;
@@ -89,6 +90,7 @@ const SDL_BLENDMODE_BLEND: u32 = 0x0000_0001;
 
 const SDL_EVENT_CLIPBOARD_UPDATE: u32 = 0x900;
 const SDL_EVENT_WINDOW_FOCUS_GAINED: u32 = 0x20f;
+const SDL_EVENT_WINDOW_FOCUS_LOST: u32 = 0x210;
 const SDL_EVENT_QUIT: u32 = 0x100;
 const SDL_EVENT_KEY_DOWN: u32 = 0x300;
 const SDL_EVENT_KEY_UP: u32 = 0x301;
@@ -103,6 +105,7 @@ const SDL_EVENT_GAMEPAD_BUTTON_DOWN: u32 = 0x651;
 const SDL_EVENT_GAMEPAD_BUTTON_UP: u32 = 0x652;
 const SDL_EVENT_GAMEPAD_ADDED: u32 = 0x653;
 const SDL_EVENT_GAMEPAD_REMOVED: u32 = 0x654;
+const SDL_EVENT_DROP_FILE: u32 = 0x1000;
 const SDL_BUTTON_LEFT: u8 = 1;
 const SDL_BUTTON_MIDDLE: u8 = 2;
 const SDL_KMOD_SHIFT: u16 = 0x0003;
@@ -249,6 +252,19 @@ struct SdlGamepadAxisEvent {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+struct SdlDropEvent {
+    kind: u32,
+    reserved: u32,
+    timestamp: u64,
+    window_id: u32,
+    x: f32,
+    y: f32,
+    source: *const c_char,
+    data: *const c_char,
+}
+
+#[repr(C)]
 struct SdlGamepadRaw {
     _private: [u8; 0],
 }
@@ -265,6 +281,7 @@ union SdlEvent {
     gamepad_device: SdlGamepadDeviceEvent,
     gamepad_button: SdlGamepadButtonEvent,
     gamepad_axis: SdlGamepadAxisEvent,
+    drop: SdlDropEvent,
     padding: [u8; 128],
 }
 
@@ -307,6 +324,7 @@ unsafe extern "C" {
     fn SDL_GetNumberProperty(props: u32, name: *const c_char, default_value: i64) -> i64;
     fn SDL_SetWindowMinimumSize(window: *mut SdlWindowRaw, min_w: c_int, min_h: c_int) -> bool;
     fn SDL_SetWindowFullscreen(window: *mut SdlWindowRaw, fullscreen: bool) -> bool;
+    fn SDL_SetWindowRelativeMouseMode(window: *mut SdlWindowRaw, enabled: bool) -> bool;
     fn SDL_GetRenderVSync(renderer: *mut SdlRendererRaw, vsync: *mut c_int) -> bool;
     fn SDL_SetRenderVSync(renderer: *mut SdlRendererRaw, vsync: c_int) -> bool;
     fn SDL_CreateTexture(
@@ -452,6 +470,7 @@ pub struct SdlWindow {
     modal_enter_ms: Option<u64>,
     modal_nudge_ms: Option<u64>,
     fullscreen: bool,
+    mouse_captured: bool,
     gamepads: [Option<(u32, *mut SdlGamepadRaw)>; 4],
     last_gamepad_axes: [[i16; 8]; 4],
 }
@@ -671,6 +690,7 @@ impl SdlWindow {
             modal_enter_ms: None,
             modal_nudge_ms: None,
             fullscreen: false,
+            mouse_captured: false,
             gamepads,
             last_gamepad_axes: [[0; 8]; 4],
         })
@@ -758,9 +778,24 @@ impl SdlWindow {
             modal_enter_ms: None,
             modal_nudge_ms: None,
             fullscreen: false,
+            mouse_captured: false,
             gamepads,
             last_gamepad_axes: [[0; 8]; 4],
         })
+    }
+
+    pub fn set_mouse_captured(&mut self, captured: bool) {
+        if self.mouse_captured == captured {
+            return;
+        }
+        // SAFETY: `self.window` es una ventana SDL3 válida propiedad de `SdlWindow`.
+        if unsafe { SDL_SetWindowRelativeMouseMode(self.window, captured) } {
+            self.mouse_captured = captured;
+        }
+    }
+
+    pub fn is_mouse_captured(&self) -> bool {
+        self.mouse_captured
     }
 
     pub fn connected_gamepads(&self) -> usize {
@@ -1012,7 +1047,27 @@ impl SdlWindow {
                 SDL_EVENT_CLIPBOARD_UPDATE | SDL_EVENT_WINDOW_FOCUS_GAINED => {
                     self.clipboard_update = true;
                 }
+                SDL_EVENT_WINDOW_FOCUS_LOST => {
+                    self.set_mouse_captured(false);
+                }
                 SDL_EVENT_QUIT => out.push(DisplayEvent::Quit),
+                SDL_EVENT_DROP_FILE => {
+                    if self.confirm_pending {
+                        continue;
+                    }
+                    // SAFETY: Variante activa comprobada por `SDL_EVENT_DROP_FILE`.
+                    let data = unsafe { ev.drop.data };
+                    if data.is_null() {
+                        continue;
+                    }
+                    // SAFETY: Cadena UTF-8 NUL-terminated propiedad de SDL durante `SDL_PollEvent`.
+                    if let Ok(path) = unsafe { CStr::from_ptr(data) }.to_str()
+                        && !path.is_empty()
+                        && path.len() <= crate::layout::MAX_DROPPED_PATH_BYTES
+                    {
+                        out.push(DisplayEvent::FileDropped(path.to_owned()));
+                    }
+                }
                 SDL_EVENT_TEXT_EDITING => {
                     if self.confirm_pending || self.address_editing {
                         continue;
@@ -1053,6 +1108,10 @@ impl SdlWindow {
                 SDL_EVENT_KEY_DOWN | SDL_EVENT_KEY_UP => {
                     // SAFETY: Variante activa comprobada por `SDL_EVENT_KEY_*`.
                     let k = unsafe { ev.key };
+                    if k.scancode == crate::SCANCODE_ESCAPE && k.down && self.mouse_captured {
+                        self.set_mouse_captured(false);
+                        continue;
+                    }
                     if self.confirm_pending {
                         if let Some(mapped) = map_confirm_scancode(k.scancode, k.down) {
                             out.push(mapped);
@@ -1070,7 +1129,9 @@ impl SdlWindow {
                     } else if (!k.repeat
                         || matches!(
                             k.scancode,
-                            crate::SCANCODE_BACKSPACE | crate::SCANCODE_RETURN
+                            crate::SCANCODE_BACKSPACE
+                                | crate::SCANCODE_RETURN
+                                | crate::SCANCODE_DELETE
                         ))
                         && let Some(mapped) = map_shortcut_scancode_with_mods(
                             k.scancode,
@@ -1086,6 +1147,14 @@ impl SdlWindow {
                 SDL_EVENT_MOUSE_MOTION => {
                     // SAFETY: Variante activa comprobada por `SDL_EVENT_MOUSE_MOTION`.
                     let m = unsafe { ev.motion };
+                    if self.mouse_captured {
+                        let dx = m.xrel.round() as i32;
+                        let dy = m.yrel.round() as i32;
+                        if dx != 0 || dy != 0 {
+                            out.push(DisplayEvent::Input(InputEvent::pointer_delta(dx, dy)));
+                        }
+                        continue;
+                    }
                     let hit_ch = hit_test_chrome_with_alert(
                         self.cfg,
                         win_w,
@@ -1161,6 +1230,25 @@ impl SdlWindow {
                 SDL_EVENT_MOUSE_BUTTON_DOWN | SDL_EVENT_MOUSE_BUTTON_UP => {
                     // SAFETY: Variante activa comprobada por `SDL_EVENT_MOUSE_BUTTON_*`.
                     let b = unsafe { ev.button };
+                    let Some(mapped_button) = map_mouse_button(b.button) else {
+                        continue;
+                    };
+                    if self.mouse_captured && !self.confirm_pending && !self.address_editing {
+                        let action = if b.down {
+                            PointerAction::Down
+                        } else {
+                            PointerAction::Up
+                        };
+                        if let Ok(input_ev) = InputEvent::pointer_button(
+                            active_cfg.width / 2,
+                            active_cfg.height / 2,
+                            action,
+                            mapped_button,
+                        ) {
+                            out.push(DisplayEvent::Input(input_ev));
+                        }
+                        continue;
+                    }
                     if b.button == SDL_BUTTON_MIDDLE {
                         if b.down
                             && let Some(ChromeHit::Tab(idx)) = hit_test_chrome_with_alert(
@@ -1173,10 +1261,43 @@ impl SdlWindow {
                             )
                         {
                             out.push(DisplayEvent::CloseTab(idx));
+                            continue;
+                        }
+                        if !self.confirm_pending
+                            && !self.address_editing
+                            && let Some((gx, gy)) =
+                                map_pointer_in_window(active_cfg, win_w, win_h, b.x, b.y)
+                        {
+                            let action = if b.down {
+                                PointerAction::Down
+                            } else {
+                                PointerAction::Up
+                            };
+                            if let Ok(input_ev) =
+                                InputEvent::pointer_button(gx, gy, action, mapped_button)
+                            {
+                                out.push(DisplayEvent::Input(input_ev));
+                            }
                         }
                         continue;
                     }
                     if b.button != SDL_BUTTON_LEFT {
+                        if !self.confirm_pending
+                            && !self.address_editing
+                            && let Some((gx, gy)) =
+                                map_pointer_in_window(active_cfg, win_w, win_h, b.x, b.y)
+                        {
+                            let action = if b.down {
+                                PointerAction::Down
+                            } else {
+                                PointerAction::Up
+                            };
+                            if let Ok(input_ev) =
+                                InputEvent::pointer_button(gx, gy, action, mapped_button)
+                            {
+                                out.push(DisplayEvent::Input(input_ev));
+                            }
+                        }
                         continue;
                     }
 
@@ -1296,10 +1417,10 @@ impl SdlWindow {
                     }
                     // SAFETY: Variante activa comprobada por `SDL_EVENT_MOUSE_WHEEL`.
                     let w = unsafe { ev.wheel };
-                    if map_pointer_in_window(active_cfg, win_w, win_h, w.mouse_x, w.mouse_y)
-                        .is_some()
-                        && let Some(input_ev) = map_wheel(w.y, w.direction)
-                    {
+                    let in_content = self.mouse_captured
+                        || map_pointer_in_window(active_cfg, win_w, win_h, w.mouse_x, w.mouse_y)
+                            .is_some();
+                    if in_content && let Some(input_ev) = map_wheel(w.y, w.direction) {
                         out.push(DisplayEvent::Input(input_ev));
                     }
                 }

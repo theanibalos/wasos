@@ -35,6 +35,7 @@ Export opcional:
 | --- | --- | --- |
 | `surface_present` | `(ptr: i32, width: i32, height: i32) -> i32` | Envía un framebuffer RGBA |
 | `input_poll` | `(out_ptr: i32) -> i32` | Escribe 16 bytes (`[kind, a, b, c]` `u32` LE). Devuelve `1` si hubo evento, `0` si no |
+| `input_capture` | `(enable: i32) -> i32` | `1` activa modo relativo de ratón (`MouseDelta`), `0` libera. `Esc` o cambiar de pestaña/foco libera la captura |
 | `gamepad_state` | `(pad: i32, out_ptr: i32) -> i32` | Escribe el estado instantáneo (24 bytes) del mando `0..=3`. Devuelve `1` si está conectado |
 | `time_now_ms` | `() -> i64` | Reloj monotónico en ms |
 | `log` | `(ptr: i32, len: i32) -> i32` | Log de diagnóstico UTF-8 |
@@ -43,11 +44,11 @@ Export opcional:
 #### Eventos de `input_poll` (`[kind, a, b, c]`)
 | `kind` | Nombre | `a` | `b` | `c` |
 | --- | --- | --- | --- | --- |
-| `1` | `KeyDown` | código de tecla (`1`=Izq/A, `2`=Der/D, `3`=Arriba/W, `4`=Abajo/S, `8`=Backspace, `13`=Enter, `32`=Espacio, ASCII minúscula para `c/e/m/o/p/t/v`) | `0` | `0` |
-| `2` | `KeyUp` | igual que `KeyDown` | `0` | `0` |
+| `1` | `KeyDown` | código lógico (`1`=Izq/A, `2`=Der/D, `3`=Arriba/W, `4`=Abajo/S, `8`=Backspace, `9`=Tab, `13`=Enter, `27`=Esc, `32`=Espacio, `127`=Delete, ASCII para `a–z`/`0–9`/puntuación, `0x4000_0000 \| scancode` para `F1–F12`, `Insert/Home/End/PgUp/PgDn` y modificadores) | scancode físico USB HID/SDL (distingue p. ej. `A=4` de `Izq=80`) | máscara de modificadores (`1`=Shift, `2`=Ctrl, `4`=Alt) |
+| `2` | `KeyUp` | igual que `KeyDown` | scancode físico | máscara de modificadores |
 | `3` | `MouseMove` | `x` | `y` | `0` |
-| `4` | `MouseDown` | `x` | `y` | `0` |
-| `5` | `MouseUp` | `x` | `y` | `0` |
+| `4` | `MouseDown` | `x` | `y` | botón (`0`=izq, `1`=medio, `2`=der, `3`=X1, `4`=X2) |
+| `5` | `MouseUp` | `x` | `y` | botón (`0`=izq, `1`=medio, `2`=der, `3`=X1, `4`=X2) |
 | `6` | `Text` | `0` | `0` | codepoint Unicode (`char`) |
 | `7` | `Wheel` | delta (`i32`) | `0` | `0` |
 | `8` | `Resize` | `width` | `height` | `0` |
@@ -55,6 +56,7 @@ Export opcional:
 | `10` | `ImeCancel` | `0` | `0` | `0` |
 | `11` | `GamepadButton` | índice mando | botón | estado |
 | `12` | `GamepadAxis` | índice mando | eje | valor `-1000..=1000` |
+| `13` | `MouseDelta` | `dx` (`i32`) | `dy` (`i32`) | `0` |
 
 ### Archivos y portapapeles (con gesto del usuario)
 | Función | Firma | Notas |

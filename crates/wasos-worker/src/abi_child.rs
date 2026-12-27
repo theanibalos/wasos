@@ -740,6 +740,11 @@ fn encode_frame_report_with_shm(
             push_bytes(&mut out, format_net_url(url).as_bytes())?;
         }
     }
+    out.push(match report.pointer_capture {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    });
     if out.len() > MAX_ABI_IPC_BYTES {
         return Err(invalid_data("reporte de frame excede límite IPC"));
     }
@@ -869,6 +874,12 @@ fn decode_frame_report_with_shm(
         }
         _ => return Err(invalid_data("bandera nav_request inválida")),
     };
+    let pointer_capture = match c.read_u8()? {
+        0 => None,
+        1 => Some(false),
+        2 => Some(true),
+        _ => return Err(invalid_data("bandera pointer_capture inválida")),
+    };
     c.finish()?;
     Ok(AbiFrameReport {
         presented,
@@ -876,6 +887,7 @@ fn decode_frame_report_with_shm(
         logs,
         nav_request,
         gpu_submitted,
+        pointer_capture,
         on_demand,
     })
 }

@@ -400,3 +400,45 @@ pub(super) fn open_desktop_tab(
         suspended: false,
     })
 }
+
+/// Abre un archivo `.wasm` soltado en la ventana en una pestaña nueva aislada,
+/// sin conceder acceso a la carpeta de origen ni aceptar enlaces, carpetas o no-`.wasm`.
+pub(super) fn open_dropped_wasm_tab(
+    host: &Host,
+    cfg: DisplayConfig,
+    content_size: (u32, u32),
+    tabs: &mut Vec<DesktopTab>,
+    active_idx: &mut usize,
+    raw_path: &str,
+) -> Result<usize, String> {
+    let validated = wasos_display::validate_dropped_wasm_path(raw_path)
+        .map_err(|_| "DROP RECHAZADO: solo se admiten archivos .wasm locales".to_owned())?;
+    let path = std::path::Path::new(&validated);
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|_| format!("DROP RECHAZADO: no se pudo acceder a {}", path.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(
+            "DROP RECHAZADO: debe ser un archivo regular (sin enlaces ni carpetas)".to_owned(),
+        );
+    }
+    let origin = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| VerifiedOrigin::local(n).ok())
+        .unwrap_or_else(|| VerifiedOrigin::local("app.wasm").unwrap());
+    let mut new_tab = open_desktop_tab(host, cfg, origin, "Local".to_owned(), String::new())?;
+    load_local_into_tab(host, content_size, &mut new_tab, &validated);
+    if new_tab.instance.is_none() {
+        let err = new_tab
+            .alert
+            .take()
+            .unwrap_or_else(|| "DROP RECHAZADO: modulo .wasm invalido".to_owned());
+        let _ = host.close_tab(new_tab.tab);
+        return Err(err);
+    }
+    tabs.push(new_tab);
+    let idx = tabs.len() - 1;
+    *active_idx = idx;
+    let _ = host.activate_tab(tabs[idx].tab);
+    Ok(idx)
+}

@@ -10,6 +10,19 @@ pub const MAX_GAMEPAD_BUTTON: u32 = 31;
 pub const MAX_GAMEPAD_AXIS: u32 = 7;
 pub const MAX_GAMEPAD_AXIS_MILLI: i32 = 1_000;
 
+/// Máscara de modificadores en `InputEvent::Key.mods` y `AbiEvent.c` para `KeyDown`/`KeyUp`.
+pub const KEY_MOD_SHIFT: u32 = 1 << 0;
+pub const KEY_MOD_CTRL: u32 = 1 << 1;
+pub const KEY_MOD_ALT: u32 = 1 << 2;
+pub const KEY_MOD_ALL: u32 = KEY_MOD_SHIFT | KEY_MOD_CTRL | KEY_MOD_ALT;
+
+/// Botones de ratón en `InputEvent::Pointer.button` y `AbiEvent.c` para `MouseDown`/`MouseUp`.
+pub const MOUSE_BUTTON_LEFT: u8 = 0;
+pub const MOUSE_BUTTON_MIDDLE: u8 = 1;
+pub const MOUSE_BUTTON_RIGHT: u8 = 2;
+pub const MOUSE_BUTTON_X1: u8 = 3;
+pub const MOUSE_BUTTON_X2: u8 = 4;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GamepadEvent {
     Button { pad: u8, button: u8, pressed: bool },
@@ -41,11 +54,21 @@ pub enum InputEvent {
     Key {
         code: u32,
         action: KeyAction,
+        /// Scancode físico USB HID/SDL (0 si el evento no aporta scancode).
+        scancode: u32,
+        /// Máscara de modificadores `KEY_MOD_*` activa al emitir el evento.
+        mods: u32,
     },
     Pointer {
         x: u32,
         y: u32,
         action: PointerAction,
+        /// Botón de ratón `MOUSE_BUTTON_*` (0=izquierdo para compatibilidad con apps previas).
+        button: u8,
+    },
+    PointerDelta {
+        dx: i32,
+        dy: i32,
     },
     Text(String),
     Ime(ImeEvent),
@@ -57,13 +80,52 @@ pub enum InputEvent {
 
 impl InputEvent {
     pub fn key(code: u32, action: KeyAction) -> Result<Self, InputError> {
-        let ev = Self::Key { code, action };
+        Self::key_with_meta(code, action, 0, 0)
+    }
+
+    pub fn key_with_meta(
+        code: u32,
+        action: KeyAction,
+        scancode: u32,
+        mods: u32,
+    ) -> Result<Self, InputError> {
+        let ev = Self::Key {
+            code,
+            action,
+            scancode,
+            mods,
+        };
         ev.validate(MAX_INPUT_TEXT)?;
         Ok(ev)
     }
 
     pub const fn pointer(x: u32, y: u32, action: PointerAction) -> Self {
-        Self::Pointer { x, y, action }
+        Self::Pointer {
+            x,
+            y,
+            action,
+            button: MOUSE_BUTTON_LEFT,
+        }
+    }
+
+    pub fn pointer_button(
+        x: u32,
+        y: u32,
+        action: PointerAction,
+        button: u8,
+    ) -> Result<Self, InputError> {
+        let ev = Self::Pointer {
+            x,
+            y,
+            action,
+            button,
+        };
+        ev.validate(MAX_INPUT_TEXT)?;
+        Ok(ev)
+    }
+
+    pub const fn pointer_delta(dx: i32, dy: i32) -> Self {
+        Self::PointerDelta { dx, dy }
     }
 
     pub fn text(raw: &str) -> Result<Self, InputError> {
@@ -115,12 +177,17 @@ impl InputEvent {
 
     pub fn validate(&self, max_text_chars: usize) -> Result<(), InputError> {
         match self {
-            Self::Key { code, .. } => {
-                if *code == 0 {
+            Self::Key { code, mods, .. } => {
+                if *code == 0 || (*mods & !KEY_MOD_ALL) != 0 {
                     return Err(InputError::InvalidEvent);
                 }
             }
-            Self::Pointer { .. } => {}
+            Self::Pointer { button, .. } => {
+                if *button > MOUSE_BUTTON_X2 {
+                    return Err(InputError::InvalidEvent);
+                }
+            }
+            Self::PointerDelta { .. } => {}
             Self::Text(text) => {
                 let mut count = 0usize;
                 for c in text.chars() {

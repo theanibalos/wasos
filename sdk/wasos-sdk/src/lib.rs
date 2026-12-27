@@ -320,6 +320,49 @@ pub fn nav_request(url: &str, mode: i32) -> i32 {
 
 /// Eventos de entrada entregados por `input_poll`.
 pub mod input {
+    /// Máscaras de modificadores entregadas en `c` (`raw[3]`) para `KeyDown`/`KeyUp`.
+    pub mod key_mod {
+        pub const SHIFT: u32 = 1 << 0;
+        pub const CTRL: u32 = 1 << 1;
+        pub const ALT: u32 = 1 << 2;
+    }
+
+    /// Botones de ratón entregados en `c` (`raw[3]`) para `MouseDown`/`MouseUp`.
+    pub mod mouse_button {
+        pub const LEFT: u32 = 0;
+        pub const MIDDLE: u32 = 1;
+        pub const RIGHT: u32 = 2;
+        pub const X1: u32 = 3;
+        pub const X2: u32 = 4;
+    }
+
+    /// Solicita capturar (`true`) o liberar (`false`) el puntero en modo relativo (`MouseDelta`).
+    pub fn capture(enable: bool) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe { super::raw::input_capture(if enable { 1 } else { 0 }) == 0 }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = enable;
+            false
+        }
+    }
+
+    /// Lee el evento crudo `[kind, a, b, c]` (para acceder a `scancode`/`mods` en teclas o `button` en ratón).
+    pub fn poll_raw() -> Option<[u32; 4]> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut buf = [0u32; 4];
+            let got = unsafe { super::raw::input_poll(buf.as_mut_ptr() as i32) };
+            if got <= 0 { None } else { Some(buf) }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            None
+        }
+    }
+
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Event {
         KeyDown(u32),
@@ -357,6 +400,10 @@ pub mod input {
             index: u32,
             axis: u32,
             value: i32,
+        },
+        MouseDelta {
+            dx: i32,
+            dy: i32,
         },
         Unknown {
             kind: u32,
@@ -402,6 +449,10 @@ pub mod input {
                     index: a,
                     axis: b,
                     value: c as i32,
+                },
+                13 => Event::MouseDelta {
+                    dx: a as i32,
+                    dy: b as i32,
                 },
                 _ => Event::Unknown { kind, a, b, c },
             })
