@@ -331,10 +331,6 @@ def parse_wasos_v0(root: Path) -> tuple[list[tuple[str, str]], list[tuple[str, s
     return imports, exports
 
 
-def count_lines(path: Path) -> int:
-    return len(path.read_text(encoding="utf-8").splitlines())
-
-
 def infer_domain(crate_name: str, struct_name: str, is_fixture: bool) -> str | None:
     if is_fixture:
         return None
@@ -355,6 +351,42 @@ def features_for_provider(
             return ["abi"]
     dep_ref = f"dep:{crate_name}"
     return [f for f, vals in app_features.items() if dep_ref in vals]
+
+
+def domain_test_paths(root: Path, providers: list[dict], domains: set[str]) -> dict[str, list[str]]:
+    """Asocia rutas explícitas por dominio sin inferirlas de nombres parecidos."""
+    found = {domain: [] for domain in domains}
+    for domain in domains:
+        # Contrato y fachada tienen nombres de prueba exactos.
+        for crate in ("wasos-protocol", "wasos-app"):
+            tests_dir = root / "crates" / crate / "tests"
+            for path in tests_dir.glob(f"{domain}*.rs"):
+                # Exigir frontera de nombre para evitar, por ejemplo, `netx.rs`.
+                if path.stem == domain or path.stem.startswith(domain + "_"):
+                    found[domain].append(path.relative_to(root).as_posix())
+                    modules = path.with_suffix("")
+                    if any(modules.glob("*.rs")):
+                        found[domain].append(modules.relative_to(root).as_posix() + "/")
+
+        # Los tests del crate proveedor pueden cubrir varios archivos; el crate
+        # se obtiene del proveedor y la carpeta de tests se enlaza como unidad.
+        provider_crates = {
+            p["crate"]
+            for p in providers
+            if infer_domain(p["crate"], p["struct"], p["is_fixture"]) == domain
+        }
+        provider_crates.add(f"wasos-{domain}")
+        for crate in sorted(provider_crates):
+            test_dir = root / "crates" / crate / "tests"
+            if test_dir.is_dir() and any(test_dir.glob("*.rs")):
+                found[domain].append(test_dir.relative_to(root).as_posix() + "/")
+
+        # Algunos contratos, como ABI, usan módulos de pruebas bajo src/.
+        if domain == "abi":
+            for path in sorted((root / "crates/wasos-worker/src/abi").rglob("tests.rs")):
+                found[domain].append(path.relative_to(root).as_posix())
+        found[domain] = sorted(set(found[domain]))
+    return found
 
 
 def render_context(root: Path, members: list[dict], providers: list[dict]) -> str:
@@ -424,6 +456,25 @@ def render_context(root: Path, members: list[dict], providers: list[dict]) -> st
         )
     lines.append("")
 
+    domains = {
+        dom
+        for p in providers
+        if (dom := infer_domain(p["crate"], p["struct"], p["is_fixture"]))
+    }
+    domains.update(path.stem for path in proto_dir.glob("*.rs") if path.name != "lib.rs")
+    tests_by_domain = domain_test_paths(root, providers, domains)
+    lines.append("## Pruebas por dominio")
+    lines.append("")
+    lines.append("Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del proveedor. Para casos transversales consultar la ficha del ID.")
+    lines.append("")
+    lines.append("| Dominio | Pruebas |")
+    lines.append("| --- | --- |")
+    for dom in sorted(domains):
+        paths = tests_by_domain[dom]
+        paths_cell = ", ".join(f"`{path}`" for path in paths) if paths else "—"
+        lines.append(f"| `{dom}` | {paths_cell} |")
+    lines.append("")
+
     # Núcleo
     lines.append("## Núcleo (`wasos-kernel`)")
     lines.append("")
@@ -434,7 +485,7 @@ def render_context(root: Path, members: list[dict], providers: list[dict]) -> st
             fns = list(dict.fromkeys(PUB_FN_RE.findall(text)))
             rel = rs.relative_to(root).as_posix()
             lines.append(
-                f"- `{rel}` ({count_lines(rs)} líneas) — tipos: {', '.join(f'`{t}`' for t in types) or '—'}; métodos: {', '.join(f'`{f}`' for f in fns[:10]) or '—'}"
+                f"- `{rel}` — tipos: {', '.join(f'`{t}`' for t in types) or '—'}; métodos: {', '.join(f'`{f}`' for f in fns[:10]) or '—'}"
             )
     lines.append("")
 
@@ -450,7 +501,7 @@ def render_context(root: Path, members: list[dict], providers: list[dict]) -> st
             summary = ", ".join(f"`{t}`" for t in types[:8])
             if len(types) > 8:
                 summary += f" (+{len(types) - 8})"
-            lines.append(f"- `{rs.name}` ({count_lines(rs)} líneas): {summary or '—'}")
+            lines.append(f"- `{rs.name}`: {summary or '—'}")
     lines.append("")
 
     # Ensamblaje y fachada Host
@@ -458,10 +509,10 @@ def render_context(root: Path, members: list[dict], providers: list[dict]) -> st
     lines.append("")
     lib_rs = root / "crates/wasos-app/src/lib.rs"
     if lib_rs.is_file():
-        lines.append(f"- `crates/wasos-app/src/lib.rs` ({count_lines(lib_rs)} líneas): fachada pública y re-exportaciones.")
+        lines.append("- `crates/wasos-app/src/lib.rs`: fachada pública y re-exportaciones.")
     if wiring_dir.is_dir():
         w_items = [
-            f"`{rs.name}` ({count_lines(rs)})"
+            f"`{rs.name}`"
             for rs in sorted(wiring_dir.glob("*.rs"))
         ]
         lines.append(f"- `crates/wasos-app/src/wiring/`: {', '.join(w_items)}")
@@ -469,10 +520,9 @@ def render_context(root: Path, members: list[dict], providers: list[dict]) -> st
         ep_file = root / "crates/wasos-app/src" / f"{extra}.rs"
         ep_dir = root / "crates/wasos-app/src" / extra
         if ep_file.is_file():
-            lines.append(f"- `crates/wasos-app/src/{extra}.rs` ({count_lines(ep_file)} líneas)")
+            lines.append(f"- `crates/wasos-app/src/{extra}.rs`")
         elif (ep_dir / "mod.rs").is_file():
-            total = sum(count_lines(rs) for rs in sorted(ep_dir.rglob("*.rs")))
-            lines.append(f"- `crates/wasos-app/src/{extra}/` ({total} líneas)")
+            lines.append(f"- `crates/wasos-app/src/{extra}/`")
     if host_dir.is_dir():
         lines.append("- `crates/wasos-app/src/host/`:")
         entries: list[tuple[str, list[Path], str]] = []
@@ -482,7 +532,6 @@ def render_context(root: Path, members: list[dict], providers: list[dict]) -> st
             entries.append((sub.name, sorted(sub.rglob("*.rs")), f"{sub.name}/"))
         entries.sort(key=lambda item: item[0])
         for _key, rs_files, label in entries:
-            total_lines = sum(count_lines(rs) for rs in rs_files)
             combined = "\n".join(rs.read_text(encoding="utf-8") for rs in rs_files)
             traits = list(dict.fromkeys(PUB_CRATE_TRAIT_RE.findall(combined)))
             fns = list(dict.fromkeys(PUB_HOST_FN_RE.findall(combined)))
@@ -491,7 +540,7 @@ def render_context(root: Path, members: list[dict], providers: list[dict]) -> st
             if len(fns) > 6:
                 fn_part += f" (+{len(fns) - 6})"
             lines.append(
-                f"  - `{label}` ({total_lines} líneas): {trait_part}pub fn {fn_part or '—'}"
+                f"  - `{label}`: {trait_part}pub fn {fn_part or '—'}"
             )
     lines.append("")
 

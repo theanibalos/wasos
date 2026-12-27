@@ -98,6 +98,22 @@ fn ai_context_up_to_date_and_boundaries() {
         "AI_CONTEXT.md debe mantenerse compacto (< 450 líneas), tiene {line_count}"
     );
 
+    for (domain, path) in [
+        ("kernel", "crates/wasos-kernel/tests/"),
+        ("net", "crates/wasos-net/tests/"),
+        ("media", "crates/wasos-protocol/tests/media.rs"),
+        ("abi", "crates/wasos-app/tests/abi_process/"),
+        ("abi", "crates/wasos-worker/src/abi/tests.rs"),
+    ] {
+        assert!(root.join(path).exists());
+        assert!(
+            content.lines().any(|line| {
+                line.starts_with(&format!("| `{domain}` |")) && line.contains(&format!("`{path}`"))
+            }),
+            "falta {path} en el dominio {domain}"
+        );
+    }
+
     for feature in [
         "worker-local",
         "worker-process",
@@ -202,6 +218,20 @@ fn ai_context_detects_drift_and_coupling() {
         "la copia limpia debe pasar --check:\n{}",
         String::from_utf8_lossy(&baseline.stderr)
     );
+
+    // Un cambio interno debe dejar el mapa estable, perder una ruta de prueba debe invalidarlo.
+    let kernel = root.join("crates/wasos-kernel/src/lib.rs");
+    let original = fs::read_to_string(&kernel).unwrap();
+    fs::write(&kernel, format!("{original}\n// detalle privado\n")).unwrap();
+    assert!(run_check(root).status.success());
+    fs::write(&kernel, original).unwrap();
+    let suite = root.join("crates/wasos-app/tests/abi_process.rs");
+    let moved = suite.with_extension("bak");
+    fs::rename(&suite, &moved).unwrap();
+    let missing = run_check(root);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("abi_process.rs"));
+    fs::rename(moved, suite).unwrap();
 
     // Ataque 1: deriva documental en AI_CONTEXT.md.
     let ai_path = root.join("AI_CONTEXT.md");

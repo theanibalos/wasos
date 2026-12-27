@@ -1,6 +1,6 @@
 # Desarrollo de WasOS
 
-Desde la raíz, ejecuta `./dev --help`. La compilación local es el camino principal. El destino se elige para cada orden y no queda guardado entre sesiones.
+Desde la raíz, ejecuta `./dev --help`. Sin bandera, `./dev` usa el equipo local. Los agentes siguen el destino de [AGENTS.md](../AGENTS.md). El destino se elige para cada orden y no queda guardado entre sesiones.
 
 | Objetivo | En este equipo | En Debian por SSH |
 |---|---|---|
@@ -48,7 +48,7 @@ Para ejecutar un caso por nombre se usa el paquete, un filtro y después las opc
 ./dev --remote case wasos-app hyperlink_silent_redirect_attack --test browser --all-features
 ```
 
-Antes de cerrar un ID, ejecuta sus casos y la puerta del checklist en el mismo destino. `gate` ejecuta `check`, `browser` y `test` en orden. Añade las pruebas específicas y la evidencia del ID. Si cambió la estructura, regenera el mapa localmente con `python3 scripts/gen-ai-context.py` antes de sincronizar. El mapa se verifica también en la VM.
+Antes de cerrar un ID, ejecuta sus casos y la puerta del checklist en el mismo destino. `gate` ejecuta `check`, `browser`, las suites `abi_process` y `release` con todas las features y la regresión del workspace y del SDK. Los módulos de [abi_process](../crates/wasos-app/tests/abi_process/) comparten un solo ejecutable. Usa `--test abi_process --all-features` y el filtro del caso o módulo. Añade las pruebas específicas y la evidencia del ID. Si cambió la estructura, regenera el mapa localmente con `python3 scripts/gen-ai-context.py` antes de sincronizar. El mapa se verifica también en la VM.
 
 El script local usa dos trabajos de compilación y un hilo de pruebas por defecto. Puedes reducirlo con `CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=1 ./dev test`. La regresión incluye reconstrucciones completas por servicio y puede mantener la CPU ocupada varios minutos. Si el equipo se apaga por temperatura, evita repetir la carga hasta revisar la refrigeración. Elige explícitamente `--remote` para descargar el trabajo.
 

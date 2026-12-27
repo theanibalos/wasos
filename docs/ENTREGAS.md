@@ -4,10 +4,6 @@ El [checklist](../ROADMAP_CHECKLIST.md) es la única fuente de orden, alcance y 
 
 [Vídeo y música](#m27) · [Aplicaciones locales](#m28) · [Juegos](#m29) · [Publicación](#m30) · [Verificación y relevo](#verificacion)
 
-Para Helium (Antigravity) o Luna (OpenAI), empezar en la raíz con esta instrucción reproducible en una sesión nueva.
-
-> Lee AGENTS.md y los documentos que indica. Toma únicamente el primer ID habilitado, lee su ficha aquí y comprueba sus dependencias. Ejecuta las pruebas indicadas y registra la evidencia. Si no puedes verificar algún requisito, deja la fila abierta e indica qué falta. Termina con el relevo.
-
 ## M27
 
 ### LAB02
@@ -186,7 +182,7 @@ En `A/tests/media.rs` ejecutar el mismo módulo con auxiliar presente, ausente e
 
 **Otros paquetes** · Para MED01 usar `./dev case wasos-protocol NOMBRE --test media`. Para FSR01 usar `--test fs_abi` en la app. Para MED00 ejecutar el arnés Python además de gate. Si cambia un contrato, crate, feature, wiring o host, regenerar el mapa y ejecutar su comprobación antes de gate. Si cambian las demos, ejecutar `./dev wasm` y revisar el diff de www para preservar cambios ajenos. El [manual](DESARROLLO.md) manda sobre destino y pruebas. Si se pidió remoto, mantenerlo en todas las órdenes de compilación y casos.
 
-**Relevo** · Escribir en `docs/evidence/ID.md` el fallo inicial, archivos, entorno, comandos, resultados por nombre, qué se observó en la ventana si procede, contadores tras cerrar, limitación y siguiente ID. Enlazar la evidencia en la fila y actualizar [SECURITY.md](../SECURITY.md#registro-por-componente). Ante la discrepancia local de filtros seccomp, consultar [la revisión](REVISION_M25_M26.md). No reducir aserciones, omitir pruebas ni cambiar de máquina. Si falla la puerta, el ID queda abierto.
+**Relevo** · Aplicar [verificación y cierre](../AGENTS.md#verificación-y-cierre). Registrar observaciones físicas y contadores tras cerrar cuando corresponda. Ante la discrepancia local de filtros seccomp, consultar [la revisión](REVISION_M25_M26.md). No reducir aserciones, omitir pruebas ni cambiar de máquina. Si falla la puerta, el ID queda abierto.
 
 M31–M34 son fases posteriores. Antes de activarlas, concretar solo la siguiente ficha con la plantilla del checklist y los resultados de uso obtenidos hasta entonces.
 

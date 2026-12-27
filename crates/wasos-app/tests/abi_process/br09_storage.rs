@@ -1,0 +1,175 @@
+use super::*;
+use wasos_protocol::StorageLimits;
+
+fn storage_probe_wasm() -> Vec<u8> {
+    wat::parse_str(
+            r#"(module
+                (import "wasos_v0" "storage_get" (func $get (param i32 i32 i32 i32) (result i32)))
+                (import "wasos_v0" "storage_set" (func $set (param i32 i32 i32 i32) (result i32)))
+                (import "wasos_v0" "storage_delete" (func $del (param i32 i32) (result i32)))
+                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+
+                (memory (export "memory") 1)
+                (data (i32.const 1024) "clave")
+                (data (i32.const 1040) "valor")
+                (data (i32.const 1060) "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01")
+
+                (func $log_i32 (param $v i32)
+                    (local $neg i32)
+                    (local $n i32)
+                    (local $pos i32)
+                    (local.set $pos (i32.const 4096))
+                    (if (i32.lt_s (local.get $v) (i32.const 0))
+                        (then
+                            (local.set $neg (i32.const 1))
+                            (local.set $n (i32.sub (i32.const 0) (local.get $v)))
+                        )
+                        (else (local.set $n (local.get $v)))
+                    )
+                    (if (i32.eqz (local.get $n))
+                        (then
+                            (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
+                            (i32.store8 (local.get $pos) (i32.const 48))
+                        )
+                        (else
+                            (block $done
+                                (loop $lp
+                                    (br_if $done (i32.eqz (local.get $n)))
+                                    (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
+                                    (i32.store8 (local.get $pos) (i32.add (i32.const 48) (i32.rem_u (local.get $n) (i32.const 10))))
+                                    (local.set $n (i32.div_u (local.get $n) (i32.const 10)))
+                                    (br $lp)
+                                )
+                            )
+                        )
+                    )
+                    (if (local.get $neg)
+                        (then
+                            (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
+                            (i32.store8 (local.get $pos) (i32.const 45))
+                        )
+                    )
+                    (drop (call $log (local.get $pos) (i32.sub (i32.const 4096) (local.get $pos))))
+                )
+
+                (func (export "wasos_init") (param i32 i32))
+
+                (func (export "wasos_frame") (param $dt i32)
+                    ;; dt=1: roundtrip ausente(-1) -> set vacío(0) -> get(0) -> set "valor"(0) -> get(5) -> del(1) -> get(-1)
+                    (if (i32.eq (local.get $dt) (i32.const 1))
+                        (then
+                            (call $log_i32 (call $get (i32.const 1024) (i32.const 5) (i32.const 2048) (i32.const 32)))
+                            (call $log_i32 (call $set (i32.const 1024) (i32.const 5) (i32.const 1040) (i32.const 0)))
+                            (call $log_i32 (call $get (i32.const 1024) (i32.const 5) (i32.const 2048) (i32.const 32)))
+                            (call $log_i32 (call $set (i32.const 1024) (i32.const 5) (i32.const 1040) (i32.const 5)))
+                            (call $log_i32 (call $get (i32.const 1024) (i32.const 5) (i32.const 2048) (i32.const 32)))
+                            (call $log_i32 (call $del (i32.const 1024) (i32.const 5)))
+                            (call $log_i32 (call $get (i32.const 1024) (i32.const 5) (i32.const 2048) (i32.const 32)))
+                        )
+                    )
+                    ;; dt=2: OOB ptr (-3) + exceso de cuota (-4)
+                    (if (i32.eq (local.get $dt) (i32.const 2))
+                        (then
+                            (call $log_i32 (call $get (i32.const 65530) (i32.const 16) (i32.const 2048) (i32.const 32)))
+                            (call $log_i32 (call $set (i32.const 1024) (i32.const 5) (i32.const 1060) (i32.const 64)))
+                        )
+                    )
+                    ;; dt=3: solo get (para verificar aislamiento de origen)
+                    (if (i32.eq (local.get $dt) (i32.const 3))
+                        (then
+                            (call $log_i32 (call $get (i32.const 1024) (i32.const 5) (i32.const 2048) (i32.const 32)))
+                        )
+                    )
+                    ;; dt=4: set "valor"
+                    (if (i32.eq (local.get $dt) (i32.const 4))
+                        (then
+                            (call $log_i32 (call $set (i32.const 1024) (i32.const 5) (i32.const 1040) (i32.const 5)))
+                        )
+                    )
+                )
+            )"#,
+        )
+        .unwrap()
+}
+
+fn run_storage_roundtrip(use_process: bool) -> (Vec<String>, Vec<String>) {
+    let host = wasos_app::boot().unwrap();
+    if use_process {
+        assert!(host.remove_abi());
+        host.install_abi_process().unwrap();
+    }
+    let origin = VerifiedOrigin::https("store.example", None).unwrap();
+    let tab = host.open_tab(origin.clone()).unwrap();
+    let s = host.tab_session(tab).unwrap();
+    host.host_navigate(s, origin, AppRoute::parse("/").unwrap())
+        .unwrap();
+    let inst = host.spawn_abi_app(s, &storage_probe_wasm(), 4, 4).unwrap();
+    let r1 = host.step_abi_app(s, inst, 1, 10, vec![]).unwrap().logs;
+    assert_eq!(r1, vec!["-1", "0", "0", "0", "5", "1", "-1"]);
+
+    assert!(host.remove_storage());
+    let r2 = host.step_abi_app(s, inst, 3, 20, vec![]).unwrap().logs;
+    assert_eq!(r2, vec!["-5"]);
+
+    host.shutdown();
+    assert!(live_children().is_empty());
+    (r1, r2)
+}
+
+#[test]
+fn child_storage_roundtrip() {
+    supervised("br09_storage::child_storage_roundtrip", || {
+        let local = run_storage_roundtrip(false);
+        let child = run_storage_roundtrip(true);
+        assert_eq!(child, local, "paridad local (15) vs hijo (20) en storage");
+    });
+}
+
+#[test]
+fn child_storage_origin_oob_attack() {
+    supervised("br09_storage::child_storage_origin_oob_attack", || {
+        let wasm = storage_probe_wasm();
+        for use_process in [false, true] {
+            let host = wasos_app::boot().unwrap();
+            if use_process {
+                assert!(host.remove_abi());
+                host.install_abi_process().unwrap();
+            }
+            assert!(host.remove_storage());
+            host.install_storage_with_limits(StorageLimits::new(8, 8, 32, 64, 128).unwrap())
+                .unwrap();
+
+            let origin_a = VerifiedOrigin::https("a.store.example", None).unwrap();
+            let tab_a = host.open_tab(origin_a.clone()).unwrap();
+            let s_a = host.tab_session(tab_a).unwrap();
+            host.host_navigate(s_a, origin_a, AppRoute::parse("/").unwrap())
+                .unwrap();
+            let i_a = host.spawn_abi_app(s_a, &wasm, 4, 4).unwrap();
+
+            let origin_b = VerifiedOrigin::https("b.store.example", None).unwrap();
+            let tab_b = host.open_tab(origin_b.clone()).unwrap();
+            let s_b = host.tab_session(tab_b).unwrap();
+            host.host_navigate(s_b, origin_b, AppRoute::parse("/").unwrap())
+                .unwrap();
+            let i_b = host.spawn_abi_app(s_b, &wasm, 4, 4).unwrap();
+
+            assert_eq!(
+                host.step_abi_app(s_a, i_a, 4, 10, vec![]).unwrap().logs,
+                vec!["0"]
+            );
+            // Origen B no ve la clave escrita por A
+            assert_eq!(
+                host.step_abi_app(s_b, i_b, 3, 20, vec![]).unwrap().logs,
+                vec!["-1"]
+            );
+            // Puntero fuera de rango (-3) y exceso de cuota (-4)
+            assert_eq!(
+                host.step_abi_app(s_a, i_a, 2, 30, vec![]).unwrap().logs,
+                vec!["-3", "-4"]
+            );
+
+            host.shutdown();
+            assert!(live_children().is_empty());
+        }
+    });
+}

@@ -27,6 +27,12 @@ test_workspace() {
     ./scripts/test-cached.sh --workspace --locked --no-fail-fast
     cargo test --manifest-path sdk/Cargo.toml -p wasos-sdk --locked
 }
+# El host de pruebas prefiere el hijo del perfil de Cargo. Un test de
+# wasos-app por sí solo no recompila los binarios de wasos-worker.
+case "$1:${2:-}" in
+    browser:*|test:*|gate:*|case:wasos-app)
+        cargo build --locked -p wasos-worker --bin wasos-abi-child ;;
+esac
 case "$1" in
     build)
         cargo build --locked -p wasos-app --all-features
@@ -52,7 +58,12 @@ case "$1" in
     check) check_workspace ;;
     browser) test_browser ;;
     test) test_workspace ;;
-    gate) check_workspace; test_browser; cargo test --locked -p wasos-app --all-features --test abi_process abi_child_forged_gesture_attack; cargo test --locked -p wasos-app --all-features --test release; test_workspace ;;
+    gate)
+        check_workspace
+        test_browser
+        cargo test --locked -p wasos-app --all-features --test abi_process -- --test-threads=1
+        cargo test --locked -p wasos-app --all-features --test release
+        test_workspace ;;
     case)
         shift
         [[ $# -ge 2 && -n "$1" && -n "$2" && $2 != -* ]] || { echo "Faltan paquete y caso" >&2; exit 2; }

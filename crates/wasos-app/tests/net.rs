@@ -2328,19 +2328,46 @@ mod loopback_only_tests {
         )
         .unwrap();
 
-        // Levantar servicio local + fetch real lento, luego cortar con ESTANCO.
+        // Transición 1: LOCAL -> ESTANCO con servidor local activo debe cerrar el socket directamente.
         let wasm = local_server_echo_wasm("127.0.0.1", port);
         let inst = host
-            .load_local_wasm(victim, victim_origin, &wasm, 64, 64, None)
+            .load_local_wasm(victim, victim_origin.clone(), &wasm, 64, 64, None)
             .unwrap()
             .instance;
         host.set_session_egress_mode(victim, EgressMode::LoopbackOnly);
         host.allow_local_port(victim, port).unwrap();
         let _ = host.step_abi_app(victim, inst, 16, 16, Vec::new()).unwrap();
         assert_eq!(host.local_server_stats().unwrap().active_listeners, 1);
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
 
-        // Conceder brevemente en Standard, iniciar conexión TCP real pendiente y pasar a ESTANCO.
-        host.set_session_egress_mode(victim, EgressMode::Standard);
+        assert_eq!(
+            host.set_session_egress_mode(victim, EgressMode::Airgap),
+            EgressMode::Airgap
+        );
+        assert_eq!(host.local_server_stats().unwrap().active_listeners, 0);
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+
+        // Transición 2: LOCAL -> STANDARD con servidor local activo también debe cerrarlo.
+        let port_std = free_loopback_port();
+        let wasm_std = local_server_echo_wasm("127.0.0.1", port_std);
+        let inst_std = host
+            .load_local_wasm(victim, victim_origin, &wasm_std, 64, 64, None)
+            .unwrap()
+            .instance;
+        host.set_session_egress_mode(victim, EgressMode::LoopbackOnly);
+        host.allow_local_port(victim, port_std).unwrap();
+        let _ = host
+            .step_abi_app(victim, inst_std, 16, 32, Vec::new())
+            .unwrap();
+        assert_eq!(host.local_server_stats().unwrap().active_listeners, 1);
+        assert_eq!(
+            host.set_session_egress_mode(victim, EgressMode::Standard),
+            EgressMode::Standard
+        );
+        assert_eq!(host.local_server_stats().unwrap().active_listeners, 0);
+        assert!(TcpStream::connect(("127.0.0.1", port_std)).is_err());
+
+        // Transición 3: STANDARD -> ESTANCO con conexión TCP real externa pendiente.
         host.allow_net_destination(victim, "evil.example", 443)
             .unwrap();
         let _slow = host
@@ -2366,7 +2393,6 @@ mod loopback_only_tests {
         );
         assert_eq!(host.fetch_stats().unwrap().inflight_requests, 0);
         assert_eq!(host.local_server_stats().unwrap().active_listeners, 0);
-        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
 
         // Línea base independiente tras entrar en ESTANCO.
         let dns_base = dns_packets.load(Ordering::SeqCst);

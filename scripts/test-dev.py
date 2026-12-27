@@ -33,7 +33,23 @@ class Workflow(unittest.TestCase):
         return result.returncode, (self.root / "calls").read_text().splitlines()
 
     def test_local_default(self):
-        self.assertEqual(self.invoke("browser"), (0, ["cargo test --locked -p wasos-app --all-features --test browser"]))
+        self.assertEqual(self.invoke("browser"), (0, [
+            "cargo build --locked -p wasos-worker --bin wasos-abi-child",
+            "cargo test --locked -p wasos-app --all-features --test browser",
+        ]))
+
+    def test_stale_abi_child_build_failure_stops_tests(self):
+        stale = self.root / "target/debug/wasos-abi-child"
+        stale.parent.mkdir(parents=True)
+        stale.write_text("obsolete")
+        cargo = self.root / "cargo"
+        cargo.write_text('#!/bin/sh\necho "cargo $*" >> calls\nexit 42\n')
+        for args in (["browser"], ["test"], ["gate"], ["case", "wasos-app", "release_supported_profile"]):
+            with self.subTest(args=args):
+                (self.root / "calls").unlink(missing_ok=True)
+                self.assertEqual(self.invoke(*args), (42, [
+                    "cargo build --locked -p wasos-worker --bin wasos-abi-child",
+                ]))
 
     def test_remote_failure_stays_remote(self):
         code, calls = self.invoke("--remote", "case", "wasos-app", "hyperlink_same_and_cross_origin", "--test", "browser")
