@@ -80,7 +80,7 @@ struct AppCard {
     kind: CardKind,
 }
 
-const CARDS: [AppCard; 15] = [
+const CARDS: [AppCard; 16] = [
     AppCard {
         title: "Blog WasOS",
         desc: "Lectura responsive #![no_std] con scroll y enlaces",
@@ -184,6 +184,13 @@ const CARDS: [AppCard; 15] = [
         desc: "Almacen KV HTTP efimero 127.0.0.1:7788 (M36)",
         target: "/devserver.wasm",
         tag: "DEV LOCAL",
+        kind: CardKind::SameOrigin,
+    },
+    AppCard {
+        title: "SQLite",
+        desc: "Base de datos SQLite en WebAssembly (no_std)",
+        target: "/sqlite.wasm",
+        tag: "DATOS",
         kind: CardKind::SameOrigin,
     },
 ];

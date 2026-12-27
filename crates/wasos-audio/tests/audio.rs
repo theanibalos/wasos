@@ -224,6 +224,21 @@ fn audio_system_sink_fallback_or_open() {
     let pcm = pattern_pcm(1_920, 17);
     assert_eq!(service.write_pcm(session, stream, &pcm), Ok(480));
     assert_eq!(service.drain_stream(stream, 480), Ok(480));
+    // La salida real consume la cola desde el callback. La salida nula
+    // completa la entrega de inmediato. Ambas deben alcanzar los 480 frames.
+    assert_eq!(service.frames_played(session, stream), Ok(480));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    let mut previous = 0;
+    loop {
+        let clock = service.clock_ms(session, stream).unwrap();
+        assert!((previous..=10).contains(&clock));
+        if clock == 10 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "audio detenido");
+        previous = clock;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     assert_eq!(service.clock_ms(session, stream), Ok(10));
     assert_eq!(service.buffered_bytes_for_stream(session, stream), Ok(0));
 

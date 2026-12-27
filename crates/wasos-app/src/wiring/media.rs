@@ -34,6 +34,64 @@ struct MediaAdapter {
 }
 
 impl MediaBackend for MediaAdapter {
+    fn poll_frames(
+        &mut self,
+        session: SessionId,
+        handle: u64,
+        video_slots: usize,
+        video_bytes: usize,
+        audio_bytes: usize,
+        file: &std::fs::File,
+        file_len: u64,
+    ) -> Result<(Option<VideoFramePoll>, Vec<AudioFramePoll>), MediaError> {
+        use std::io::{Read, Seek, SeekFrom};
+        let batch = self.inner.poll_frames(
+            session,
+            handle,
+            video_slots,
+            video_bytes,
+            audio_bytes,
+            || {
+                let mut source = file.try_clone().map_err(|_| MediaError::Unavailable)?;
+                Ok(move |offset: u64, len: usize| {
+                    if offset
+                        .checked_add(len as u64)
+                        .is_none_or(|end| end > file_len)
+                    {
+                        return Err(MediaError::InvalidRange);
+                    }
+                    source
+                        .seek(SeekFrom::Start(offset))
+                        .map_err(|_| MediaError::Crashed)?;
+                    let mut data = vec![0; len];
+                    source
+                        .read_exact(&mut data)
+                        .map_err(|_| MediaError::Crashed)?;
+                    Ok(data)
+                })
+            },
+        )?;
+        let video = batch.video.map(|v| match v {
+            wasos_media::VideoFramePoll::Frame(f) => VideoFramePoll::Frame(DecodedVideoFrame {
+                meta: f.meta,
+                data: f.data,
+            }),
+            wasos_media::VideoFramePoll::Eof => VideoFramePoll::Eof,
+        });
+        let audio = batch
+            .audio
+            .into_iter()
+            .map(|a| match a {
+                wasos_media::AudioFramePoll::Frame(f) => AudioFramePoll::Frame(DecodedAudioFrame {
+                    meta: f.meta,
+                    data: f.data,
+                }),
+                wasos_media::AudioFramePoll::Eof => AudioFramePoll::Eof,
+            })
+            .collect();
+        Ok((video, audio))
+    }
+
     fn stats(&self) -> MediaStats {
         let s = self.inner.stats();
         MediaStats {

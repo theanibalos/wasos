@@ -112,6 +112,12 @@ impl GpuChildProcess {
     fn spawn(program: &PathBuf, args: &[String]) -> Result<Self, GpuError> {
         let mut cmd = Command::new(program);
         cmd.args(args).env_clear().stderr(Stdio::null());
+        // El proceso recibe solo la preferencia binaria del anfitrión.
+        if let Some(value) = std::env::var_os("WASOS_GPU_HIGH_PERF")
+            && (value == "0" || value == "1")
+        {
+            cmd.env("WASOS_GPU_HIGH_PERF", value);
+        }
         for key in ALLOWED_ENV_VARS {
             if let Some(val) = std::env::var_os(key) {
                 cmd.env(key, val);

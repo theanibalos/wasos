@@ -407,6 +407,46 @@ impl Host {
             return;
         }
 
+        let concurrent = self.media_playback.borrow().async_media_open;
+        let (mut video_ready, audio_ready) = if concurrent {
+            if video_eof && audio_eof {
+                return;
+            }
+            let mut backend = self.media.borrow_mut();
+            let Some((_, backend)) = backend.as_mut() else {
+                return;
+            };
+            match backend.poll_frames(
+                session,
+                helper_handle,
+                if video_eof {
+                    0
+                } else {
+                    MEDIA_PLAYBACK_MAX_PENDING_VIDEO.saturating_sub(pending_v)
+                },
+                MEDIA_PLAYBACK_MAX_PENDING_VIDEO_BYTES.saturating_sub(pending_vb),
+                if audio_eof {
+                    0
+                } else {
+                    MEDIA_PLAYBACK_MAX_PENDING_AUDIO_BYTES.saturating_sub(pending_ab)
+                },
+                &file.borrow(),
+                file_len,
+            ) {
+                Ok(batch) => batch,
+                Err(_) => {
+                    let _ = backend.close_helper_session(session, helper_handle);
+                    if let Some(slot) = self.media_playback.borrow_mut().slots.get_mut(&pb_id) {
+                        slot.state = MediaStreamState::Failed;
+                        slot.paused = true;
+                    }
+                    return;
+                }
+            }
+        } else {
+            (None, Vec::new())
+        };
+        let mut audio_ready = audio_ready.into_iter();
         // Vídeo primero: tras un seek a keyframe rápido, el primer frame fija el reloj
         // real del keyframe y alinea skip_audio_until_ms antes de bombear audio.
         if has_video && !video_eof {
@@ -424,17 +464,27 @@ impl Host {
                     <= MEDIA_PLAYBACK_MAX_PENDING_VIDEO_BYTES
             {
                 steps_v += 1;
-                match self.media_next_video_frame(session, helper_handle, &mut |o, l| {
-                    read_fixture_range(&file, file_len, o, l)
-                }) {
+                let result = if concurrent {
+                    let Some(item) = video_ready.take() else {
+                        break;
+                    };
+                    Ok(item)
+                } else {
+                    self.media_next_video_frame(session, helper_handle, &mut |o, l| {
+                        read_fixture_range(&file, file_len, o, l)
+                    })
+                };
+                match result {
                     Ok(VideoFramePoll::Frame(mut frame)) => {
-                        let lease = frame.meta.lease;
-                        let _ = self.media_release_video_frame(
-                            session,
-                            helper_handle,
-                            lease.id,
-                            lease.generation,
-                        );
+                        if !concurrent {
+                            let lease = frame.meta.lease;
+                            let _ = self.media_release_video_frame(
+                                session,
+                                helper_handle,
+                                lease.id,
+                                lease.generation,
+                            );
+                        }
                         if let Some(target_ms) = skip_video_until_ms {
                             if frame.meta.pts_ms < target_ms {
                                 continue;
@@ -481,17 +531,27 @@ impl Host {
                 && pending_ab.saturating_add(16 * 1024) <= MEDIA_PLAYBACK_MAX_PENDING_AUDIO_BYTES
             {
                 steps_a += 1;
-                match self.media_next_audio_frame(session, helper_handle, &mut |o, l| {
-                    read_fixture_range(&file, file_len, o, l)
-                }) {
+                let result = if concurrent {
+                    let Some(item) = audio_ready.next() else {
+                        break;
+                    };
+                    Ok(item)
+                } else {
+                    self.media_next_audio_frame(session, helper_handle, &mut |o, l| {
+                        read_fixture_range(&file, file_len, o, l)
+                    })
+                };
+                match result {
                     Ok(AudioFramePoll::Frame(mut chunk)) => {
-                        let lease = chunk.meta.lease;
-                        let _ = self.media_release_audio_frame(
-                            session,
-                            helper_handle,
-                            lease.id,
-                            lease.generation,
-                        );
+                        if !concurrent {
+                            let lease = chunk.meta.lease;
+                            let _ = self.media_release_audio_frame(
+                                session,
+                                helper_handle,
+                                lease.id,
+                                lease.generation,
+                            );
+                        }
                         if let Some(target_ms) = skip_audio_until_ms {
                             if chunk.meta.pts_ms < target_ms {
                                 continue;
@@ -526,7 +586,7 @@ impl Host {
         }
     }
 
-    fn update_fixture_eof_state(&self, _session: SessionId, pb_id: u64) {
+    fn update_fixture_eof_state(&self, session: SessionId, pb_id: u64) {
         let mut pb = self.media_playback.borrow_mut();
         if let Some(slot) = pb.slots.get_mut(&pb_id)
             && let Some(fx) = slot.fixture.as_mut()
@@ -535,6 +595,13 @@ impl Host {
             && slot.pending_video.is_empty()
             && slot.pending_audio.is_empty()
             && !fx.ended_notified
+            && !slot.paused
+            && !slot.audio_stream.is_some_and(|stream| {
+                self.audio
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|(_, audio)| audio.stream_pending(session, stream))
+            })
         {
             slot.state = MediaStreamState::Ended;
             fx.ended_notified = true;

@@ -1,6 +1,6 @@
 # Checklist activo de WasOS
 
-**Fase activa: M42–M46 completadas (`THR01` cerrado).** Sin IDs abiertos en el checklist activo; la próxima fase se seleccionará desde [Piezas en espera](#piezas-en-espera). Fases anteriores completadas: M46 (`THR01` cerrado), M45 (`SDK01` cerrado), M44 (`GP06` cerrado), M43 (`AOT01` cerrado), M42 (`RT01`, `RT02` cerrados), M41 (`PLY01` cerrado), M40 (`DIR01` cerrado), M39 (`AUD01` cerrado), M38 (`GP05` cerrado), M37 (`BG02` cerrado) y M36 (`KV03`, `AIR01`, `SRV01`, `DEV01`, `AIR02` cerrados). Los **212 cierres acumulados (Fase 0–M35)** están archivados en [ROADMAP_DONE.md](ROADMAP_DONE.md) con su evidencia y límites. `UX01` (segundo equipo limpio) ya está cerrado. Decisión humana de publicación separada en [docs/DECISION_PUBLICACION.md](docs/DECISION_PUBLICACION.md).
+**M46.1 y M46.2 cerradas (PERF03 y PERF04). M46.3 en curso por petición de rendimiento. Después M47, pendiente UX04.** Fases anteriores completadas: M46 (`THR01` cerrado), M45 (`SDK01` cerrado), M44 (`GP06` cerrado), M43 (`AOT01` cerrado), M42 (`RT01`, `RT02` cerrados), M41 (`PLY01` cerrado), M40 (`DIR01` cerrado), M39 (`AUD01` cerrado), M38 (`GP05` cerrado), M37 (`BG02` cerrado) y M36 (`KV03`, `AIR01`, `SRV01`, `DEV01`, `AIR02` cerrados). Los **212 cierres acumulados (Fase 0–M35)** están archivados en [ROADMAP_DONE.md](ROADMAP_DONE.md) con su evidencia y límites. `UX01` (segundo equipo limpio) ya está cerrado. Decisión humana de publicación separada en [docs/DECISION_PUBLICACION.md](docs/DECISION_PUBLICACION.md).
 
 **Un ID por encargo.** Leer la fila y [su ficha de ejecución](docs/ENTREGAS.md) antes de editar. Solo se habilita el ID siguiente al registrar un cierre completo. Al terminar una fase, actualizar la fase activa y el siguiente ID en la cabecera y detenerse.
 
@@ -77,6 +77,18 @@ Actualizar en cada ID el [registro por componente](SECURITY.md#registro-por-comp
 
 - [x] **THR01 · P/src/abi.rs, W/src/{abi,abi_child}.rs, A/tests/abi_process.rs** Habilitar opcionalmente `wasm-threads` (`shared memory` + `atomics`) únicamente bajo el perfil pesado consentido, confinado dentro del subproceso `wasos-abi-child` con tope estricto de hilos por pestaña (`MAX_GUEST_THREADS`, `RLIMIT_NPROC`), pausa automática en segundo plano (salvo `[FONDO]`) y terminación limpia ante timeout, cierre o crash. `abi_wasm_threads_parallel_work_and_shutdown` verifica ejecución paralela real en memoria compartida y cierre sin hilos huérfanos. `abi_wasm_threads_fork_bomb_and_deadlock_attack` contiene intentos de crear hilos infinitos, deadlocks o fugas tras `SIGKILL`/timeout sin afectar al host ni a otras pestañas. Retirar `abi` y `worker-process`. [Evidencia](docs/evidence/THR01.md)
 
+## M46.1 · Fluidez del escritorio
+
+- [x] **PERF03 · A/src/desktop/{mod,tests}.rs, D/src/sdl.rs** Acotar la pausa tras dibujar al tiempo restante del refresco. Casos `desktop_refresh_budget` y `desktop_refresh_invalid_attack`. [Ficha](docs/ENTREGAS.md#perf03) · [Evidencia](docs/evidence/PERF03.md)
+
+## M46.2 · Rendimiento concurrente
+
+- [x] **PERF04 · A/src/{host,desktop,wiring}, A/tests/player.rs, wasos-{media,audio,gpu}/src** Desacoplar entrega de A/V, repartir trabajo de fondo y seleccionar GPU al inicializar. Casos `concurrent_playback_progress`, `concurrent_playback_revocation_attack` y `concurrent_egui_two_movies_and_music`. [Ficha](docs/ENTREGAS.md#perf04) · [Evidencia](docs/evidence/PERF04.md)
+
+## M46.3 · Cadencia física
+
+- [ ] **PERF05 en curso** · Medir índice solo, egui 3D sola y egui con dos películas 1080p y lista en FONDO a 60 Hz. Comparar FPS, tiempo p95 y máximo, cortes y RAM base antes y tras cerrar con el mismo perfil de compilación. Objetivo 60 FPS sin cortes. Evaluar apertura, búsquedas y almacenamiento lento, además del tiempo de un turno guest individual. Casos `desktop_pacing_deadlines`, `desktop_pacing_stall_attack` y `clipboard_update_coalesces_attack`. [Ficha](docs/ENTREGAS.md#perf05) · [Evidencia](docs/evidence/PERF05.md)
+
 ## M47 · Experiencia de escritorio, popups modales y barra de direcciones
 
 - [x] **UX01 · P/src/display.rs, D/src/{chrome_rgba,sdl}.rs, A/src/desktop/mod.rs** Sustituir la barra amarilla de confirmaciones por un popup modal confiable centrado con backdrop oscurecido, botones clicables `[Aceptar]`/`[Cancelar]`, animación de entrada/micro-nudge y bloqueo estricto de input al guest. `ux01_confirm_modal_render_and_hit_test` y `ux01_confirm_modal_blocks_guest_and_preserves_chrome_attack`. [Evidencia](docs/evidence/UX01_UX03.md)
@@ -84,9 +96,26 @@ Actualizar en cada ID el [registro por componente](SECURITY.md#registro-por-comp
 - [x] **UX03 · D/src/{font,chrome_rgba,sdl}.rs, A/src/desktop/mod.rs** Rediseño visual del cromo sin dependencias externas nuevas: tipografía vectorial proporcional con antialiasing SDF y jerarquía de tamaños, botones redondeados con iconos vectoriales, estados hover/pressed/disabled, cursores SDL3, destello AOT `HIT`, alerta descartable `×` y tarjeta de error con botones clicables `[Reintentar]` / `[Cambiar a RED OK]`. `ux03_antialiased_font_icons_and_error_card_hits`. [Evidencia](docs/evidence/UX01_UX03.md)
 - [ ] **UX04 · P/src/display.rs, D/src/sdl.rs, A/src/desktop/{mod,loader}.rs** Arrastrar y soltar archivos `.wasm` desde el gestor de archivos del sistema a la ventana de WasOS (`SDL_EVENT_DROP_FILE` -> `DisplayEvent::FileDropped`) para abrirlos en una pestaña aislada mediante `load_local_wasm` sin otorgar acceso a la carpeta de origen ni permitir rutas inválidas o no-`.wasm`. `ux04_drag_and_drop_local_wasm_opens_isolated_tab` y `ux04_drag_and_drop_non_wasm_and_dir_isolation_attack`.
 
+## M48 · Portabilidad Windows sin mezclar código ni relajar fronteras
+
+- [ ] **WIN01 · docs/SECURITY.md, docs/FRONTERAS_PLATAFORMA.md** Mapear las **fronteras de ataque** de cada crate con código dependiente del SO (`wasos-worker`, `wasos-media`, `wasos-gpu`, `wasos-fs`, `wasos-storage`, `wasos-cache`, `wasos-blocks`, `wasos-display`) y fijar la matriz de paridad Linux ↔ Windows (`seccomp-bpf`/namespaces ↔ Job Objects/Restricted Token/AppContainer, `memfd` sellado ↔ `CreateFileMapping`, `openat`/`O_NOFOLLOW`/`st_nlink` ↔ `CreateFileW`/reparse points/enlaces duros, `DMA-BUF` ↔ handle compartido o fallback). Prohibir cualquier reducción de garantías en Linux para encajar con Windows. `win01_platform_boundary_matrix_complete` y `win01_no_weakened_linux_guarantee_audit`.
+- [ ] **WIN02 · wasos-{worker,media,gpu,fs,storage,cache,blocks}/src/sys/, wasos-media/helper/linux/** Separar el código dependiente del SO en módulos `src/sys/{mod,linux|unix}.rs` (y `wasos-media/helper/linux/`) detrás de contratos `pub(crate)` idénticos usando solo `#[cfg(...)]` en tiempo de compilación (sin `dyn Trait` ni ramas runtime), dejando la lógica común libre de syscalls y manteniendo el rendimiento y la superficie de ataque intactos en Linux. `win02_linux_sys_split_parity_and_perf` y `win02_no_cross_os_symbols_in_linux_build_attack`.
+- [ ] **WIN03 · wasos-{worker,media,gpu,fs,storage,cache,blocks}/src/sys/windows.rs, Cargo.toml, wasos-media/helper/windows/** Implementar los backends `windows.rs` (y helper de vídeo de Windows) con `[target.'cfg(windows)'.dependencies]` estrictamente acotado y compilación verificada para Windows, sin añadir dependencias ni syscalls al binario de Linux. `win03_windows_target_build_and_smoke` y `win03_windows_sandbox_and_fs_boundary_enforcement`.
+- [ ] **WIN04 · A/tests/, crates/*/tests/ (Linux y Windows)** Verificar paridad funcional y de seguridad con **múltiples pruebas en ambas plataformas** (válidas y adversariales): aislamiento de procesos worker, bloqueo de red/Airgap, escape de rutas (symlinks, *reparse points*, *hardlinks*, archivos especiales), cuotas de RAM/VRAM/hilos, aislamiento entre pestañas, cierre/crash limpio y reproducción multimedia. Ningún ID de soporte Windows se considera cerrado si falla o se omite alguna frontera en cualquiera de los dos SO. `win04_dual_platform_security_suite_linux` y `win04_dual_platform_security_suite_windows`.
+
+## M49 · Inferencia LLM local (BYOM) mediante helper nativo confinado
+
+- [ ] **LLM01 · P/src/llm.rs, P/src/abi.rs, wasos-llm (contrato y stub)** Definir el contrato mínimo `llm_*` en `wasos-protocol` (`llm_load_model`, `llm_generate_start`, `llm_generate_poll`, `llm_cancel`, `llm_close`) desacoplado de `llama.cpp`, operando exclusivamente sobre un `FileHandle` read-only elegido por el usuario (sin rutas crudas desde el guest), con cuotas de contexto/tokens/tiempo y retirada limpia cuando no existe el proveedor `llm`. `llm01_contract_roundtrip_and_streaming` y `llm01_missing_owner_raw_path_and_quota_attack`. Retirar `llm`.
+- [ ] **LLM02 · crates/wasos-llm/, crates/wasos-llm/helper/ (proceso auxiliar `llama.cpp` CPU/Vulkan)** Implementar `wasos-llm-helper` como subproceso nativo desechable (mismo patrón que `wasos-media-helper`), recibiendo únicamente el descriptor read-only del `.gguf` (`O_NOFOLLOW`), ejecutando en namespace sin red (`CLONE_NEWNET` en Linux; equivalente en Windows bajo M48), con `mmap`/offload nativo (sin límite de 4 GiB de `wasm32`), streaming de tokens por IPC, cancelación y liberación garantizada de RAM/VRAM al cerrar la pestaña o ante crash. Mantener CUDA/ROCm como backend opcional bajo demanda para no inflar el instalador base. `llm02_helper_loads_gguf_and_streams_tokens` y `llm02_helper_no_network_no_fs_escape_and_crash_cleanup_attack`. Retirar `llm`.
+- [ ] **LLM03 · examples/chat/, www/chat.wasm, A/tests/** App `chat.wasm` minimalista (~30–50 KB) que permita elegir un `.gguf` local (descargado de Hugging Face o propio) con el selector nativo, conversar con streaming de tokens y funcionar íntegramente en modo **`ESTANCO`** (`AIR01`) con 0 bytes salientes y cero instalación de Python/Ollama/llama.cpp. `llm03_chat_wasm_pick_gguf_and_stream_in_airgap` y `llm03_chat_wasm_exfiltration_and_unconsented_file_attack`.
+
 ## Piezas en espera
 
 Estas propuestas no son IDs habilitados. Al activarlas, convertir cada paso en una fila con ficha, casos y retirada. No se resuelven aquí las [preguntas de diseño](OPEN_QUESTIONS.md).
+
+### Rendimiento después de PERF04
+
+- **PERF06** · Evaluar VAAPI y NVDEC en un servicio aislado. No otorgar acceso al controlador al lector multimedia. Antes de habilitar, probar perfiles incompatibles, cuotas, cancelación, cambio de generación, identidad DRM y retorno al software ante fallo. La selección de adaptador de PERF04 solo afecta al dibujo y se realiza al crear el dispositivo.
 
 ### Caché · ampliar solo ante una necesidad observada
 

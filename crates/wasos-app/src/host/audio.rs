@@ -8,6 +8,7 @@ use wasos_protocol::{
 pub(crate) trait AudioBackend: AudioBridge {
     fn as_bridge_mut(&mut self) -> &mut dyn AudioBridge;
     fn stats(&self) -> AudioStats;
+    fn stream_pending(&self, owner: SessionId, stream: AudioStreamId) -> bool;
     fn drain_stream(
         &mut self,
         stream: AudioStreamId,

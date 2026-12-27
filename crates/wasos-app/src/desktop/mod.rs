@@ -404,6 +404,93 @@ fn record_tab_gpu_fault(tab: &mut DesktopTab, fallback_msg: Option<String>) -> b
     }
 }
 
+// Después de un turno garantizado, ceder al primer plano al consumir 3 ms.
+// El siguiente recorrido empieza por la primera pestaña aplazada.
+fn defer_background(stepped: bool, elapsed: std::time::Duration) -> bool {
+    stepped && elapsed >= std::time::Duration::from_millis(3)
+}
+
+// Descontar del periodo tanto el trabajo de fondo como la espera de presentación.
+fn frame_delay_ms(hz: f32, elapsed_us: u64) -> u32 {
+    if !(1.0..=1000.0).contains(&hz) {
+        return 4;
+    }
+    let period_us = (1_000_000.0 / f64::from(hz)) as u64;
+    (period_us.saturating_sub(elapsed_us) / 1000).min(4) as u32
+}
+
+#[derive(Default)]
+struct FrameClock {
+    deadline: u64,
+    period: u64,
+}
+
+impl FrameClock {
+    fn wait_ns(&mut self, hz: f32, start: u64, now: u64) -> u64 {
+        let hz = if (20.0..=500.0).contains(&hz) {
+            hz
+        } else {
+            60.0
+        };
+        let period = (1e9 / f64::from(hz)).round() as u64;
+        // Conservar la fase al despertar tarde, sin acumular deuda tras una pausa.
+        if self.period != period || start.abs_diff(self.deadline) >= period {
+            self.deadline = start;
+            self.period = period;
+        }
+        self.deadline = self.deadline.saturating_add(period);
+        let wait = self.deadline.saturating_sub(now);
+        if wait == 0 {
+            self.deadline = now;
+        }
+        wait.min(period)
+    }
+}
+
+#[derive(Default)]
+struct FrameStats {
+    last: Option<std::time::Instant>,
+    intervals: Vec<u64>,
+    present_us: u64,
+    guest_us: u64,
+    input_us: u64,
+    before_gpu_us: u64,
+    render_us: u64,
+}
+
+impl FrameStats {
+    fn sample(&mut self, start: std::time::Instant, guest: u64, present: u64, dmabuf: bool) {
+        let Some(last) = self.last.replace(start) else {
+            return;
+        };
+        self.intervals
+            .push(start.duration_since(last).as_micros() as u64);
+        self.present_us += present;
+        self.guest_us += guest;
+        if self.intervals.len() == 120 {
+            self.intervals.sort_unstable();
+            let elapsed = self.intervals.iter().sum::<u64>().max(1);
+            eprintln!(
+                "wasos-frame fps={:.2} p95_us={} max_us={} guest_avg_us={} present_avg_us={} input_avg_us={} before_gpu_avg_us={} render_avg_us={} dmabuf={dmabuf}",
+                120e6 / elapsed as f64,
+                self.intervals[113],
+                self.intervals[119],
+                self.guest_us / 120,
+                self.present_us / 120,
+                self.input_us / 120,
+                self.before_gpu_us / 120,
+                self.render_us / 120
+            );
+            self.intervals.clear();
+            self.present_us = 0;
+            self.guest_us = 0;
+            self.input_us = 0;
+            self.before_gpu_us = 0;
+            self.render_us = 0;
+        }
+    }
+}
+
 fn can_wait_for_input(
     host: &Host,
     on_demand: bool,
@@ -656,9 +743,38 @@ pub(super) fn run_desktop_window(
         ),
     )> = None;
     let mut last_media_frames: Option<(wasos_protocol::SessionId, u64)> = None;
+    let measure = std::env::var("WASOS_FRAME_STATS").as_deref() == Ok("1");
+    // Wayland compone la ventana. Evitar bloquear la siguiente vuelta en el
+    // refresco de SDL cuando el compositor ya está regulando la presentación.
+    let paced = !gpu_local
+        && match std::env::var("WASOS_FRAME_CLOCK").as_deref() {
+            Ok("sdl") => false,
+            Ok("host") => true,
+            _ => matches!(
+                window.native_handle(),
+                Some(wasos_protocol::NativeWindowHandle::Wayland { .. })
+            ),
+        };
+    let mut vsync = window.configure_vsync(!paced, measure);
+    if paced && vsync != Some(0) {
+        vsync = window.configure_vsync(true, measure);
+    }
+    let paced = paced && vsync == Some(0);
+    if measure {
+        eprintln!(
+            "wasos-frame hz={} vsync={vsync:?} host={paced}",
+            window.refresh_hz()
+        );
+    }
+    let epoch = std::time::Instant::now();
+    let mut clock = FrameClock::default();
+    let mut stats = FrameStats::default();
+    let mut bg_cursor = 0usize;
     'desktop: loop {
         let mut close_batch = wasos_display::TabCloseBatch::new();
         let events = if wait_for_input {
+            clock = FrameClock::default();
+            stats.last = None;
             let before = window.ticks_ms();
             match window.wait_events(tabs.len(), 250) {
                 Some(events) => events,
@@ -674,6 +790,7 @@ pub(super) fn run_desktop_window(
             window.poll_events(tabs.len())
         };
         // Una navegación que reinicia la vuelta necesita el primer frame sin esperar.
+        let frame_start = std::time::Instant::now();
         wait_for_input = false;
         for ev in events {
             match ev {
@@ -1454,14 +1571,28 @@ pub(super) fn run_desktop_window(
         // Solo avanzan las pestañas fijadas explícitamente ([Ctrl+B] / FONDO) o si el host
         // habilita Throttle, siempre sin entrada, portapapeles ni navegación.
         let mut bg_stepped = false;
-        for (i, bg_tab) in tabs.iter_mut().enumerate() {
+        let bg_start = std::time::Instant::now();
+        let count = tabs.len();
+        let start = bg_cursor;
+        let mut deferred = false;
+        for offset in 0..count {
+            let i = (start + offset) % count;
+            let bg_tab = &mut tabs[i];
             if i == active_idx || bg_tab.gpu_halted {
                 continue;
             }
-            if bg_tab.instance.is_none() {
+            let Some(instance) = bg_tab.instance else {
                 continue;
-            }
+            };
             if bg_scheduler.should_step(bg_tab.tab, false, now) {
+                if defer_background(bg_stepped, bg_start.elapsed()) {
+                    if !deferred {
+                        bg_cursor = i;
+                        deferred = true;
+                    }
+                    host.advance_pinned_media(bg_tab.session, instance, dt);
+                    continue;
+                }
                 let mut ignored_confirm = None;
                 match step_active_tab_frame(&host, bg_tab, dt, now, &mut ignored_confirm) {
                     TabFrameOutcome::Stepped { report, .. } => {
@@ -1480,6 +1611,8 @@ pub(super) fn run_desktop_window(
             }
         }
 
+        let mut input_us = 0;
+        let mut guest_us = 0;
         let mut submitted = false;
         let mut presented_2d = false;
         let mut active_stepped = false;
@@ -1489,12 +1622,25 @@ pub(super) fn run_desktop_window(
         if tabs[active_idx].gpu_halted {
             tabs[active_idx].pending_resize = None;
         } else if bg_scheduler.should_step(active_tab_id, true, now) {
+            let input_start = measure.then(std::time::Instant::now);
             host.set_gamepad_states(window.gamepad_states());
-            if let Some(os_text) = window.clipboard_text() {
-                let _ = host.host_set_clipboard(&os_text);
+            if window.take_clipboard_update() {
+                // No reutilizar texto anterior si el contenido nuevo es inválido.
+                if !window
+                    .clipboard_text()
+                    .is_some_and(|text| host.host_set_clipboard(&text).is_ok())
+                {
+                    let _ = host.host_clear_clipboard();
+                }
             }
-            match step_active_tab_frame(&host, &mut tabs[active_idx], dt, now, &mut pending_confirm)
-            {
+            if let Some(t) = input_start {
+                input_us = t.elapsed().as_micros() as u64;
+            }
+            let before = measure.then(std::time::Instant::now);
+            let outcome =
+                step_active_tab_frame(&host, &mut tabs[active_idx], dt, now, &mut pending_confirm);
+            guest_us = before.map_or(0, |t| t.elapsed().as_micros() as u64);
+            match outcome {
                 TabFrameOutcome::Idle => {}
                 TabFrameOutcome::Stepped { inst, report } => {
                     active_stepped = true;
@@ -1817,7 +1963,9 @@ pub(super) fn run_desktop_window(
             let spec = modal_spec.as_ref().unwrap();
             wasos_display::render_confirm_modal_rgba(w, h - chrome_h, spec, &modal_ui)
         });
+        let render_start = measure.then(std::time::Instant::now);
         let mut composited_process = false;
+        let mut rendered = !gpu_local;
         let mut gpu_fallback_alert: Option<String> = None;
         let mut gpu_frame_failed = false;
         if gpu_process
@@ -2013,6 +2161,7 @@ pub(super) fn run_desktop_window(
             && !active.gpu_halted
             && last_gpu_frame.as_ref() == Some(&gpu_frame_key)
         {
+            rendered = false;
             // Conserva el último frame GPU/vídeo sin sobrescribirlo con la superficie 2D.
         } else if active.instance.is_some() && !active.gpu_halted {
             last_gpu_frame = None;
@@ -2180,11 +2329,51 @@ pub(super) fn run_desktop_window(
                 active_pick.is_some(),
                 has_bg_pinned,
             );
-        if !wait_for_input {
+
+        if measure && rendered {
+            if let Some(t) = render_start
+                && stats.last.is_some()
+            {
+                stats.input_us += input_us;
+                stats.before_gpu_us += t.duration_since(frame_start).as_micros() as u64;
+                stats.render_us += t.elapsed().as_micros() as u64;
+            }
+            stats.sample(
+                frame_start,
+                guest_us,
+                window.present_us().unwrap_or_default(),
+                composited_process && dmabuf_enabled,
+            );
+        } else {
+            stats.last = None;
+        }
+        if paced && rendered && !wait_for_input && !gpu_frame_failed {
+            let wait = clock.wait_ns(
+                window.refresh_hz(),
+                frame_start.duration_since(epoch).as_nanos() as u64,
+                epoch.elapsed().as_nanos() as u64,
+            );
+            if wait > 0 {
+                std::thread::sleep(std::time::Duration::from_nanos(wait));
+            }
+        } else if !wait_for_input {
+            clock = FrameClock::default();
             let idle_media = !need_gpu_render
                 && !presented_2d
                 && host.media_has_active_playback(tabs[active_idx].session);
-            window.delay_ms(if idle_media { 10 } else { 4 });
+            let delay = if idle_media {
+                10
+            } else if need_gpu_render && !gpu_frame_failed {
+                frame_delay_ms(
+                    window.refresh_hz(),
+                    frame_start.elapsed().as_micros() as u64,
+                )
+            } else {
+                4
+            };
+            if delay > 0 {
+                window.delay_ms(delay);
+            }
         }
     }
 

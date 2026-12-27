@@ -22,6 +22,7 @@ use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use wasos_protocol::{
     AudioFormat, MediaDecoderId, MediaError, MediaFrameLeaseId, MediaGeneration, MediaLimits,
@@ -37,6 +38,11 @@ struct ShmRegion {
     ptr: *mut libc::c_void,
     len: usize,
 }
+
+// SAFETY: el mapeo de lectura y su fd se transfieren juntos a un único propietario.
+// No hay afinidad de hilo en mmap/munmap ni se comparte el puntero entre lectores.
+#[cfg(target_os = "linux")]
+unsafe impl Send for ShmRegion {}
 
 #[cfg(target_os = "linux")]
 impl ShmRegion {
@@ -142,7 +148,7 @@ impl TransportError {
 }
 
 pub(crate) struct HelperProcess {
-    child: Option<Child>,
+    pub(crate) child: Option<Arc<Mutex<Child>>>,
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
     #[cfg(target_os = "linux")]
@@ -227,7 +233,7 @@ impl HelperProcess {
         }
 
         let mut proc = Self {
-            child: Some(child),
+            child: Some(Arc::new(Mutex::new(child))),
             stdin: Some(stdin),
             stdout: Some(stdout),
             #[cfg(target_os = "linux")]
@@ -735,7 +741,8 @@ impl HelperProcess {
         }
         drop(self.stdin.take());
         drop(self.stdout.take());
-        if let Some(mut child) = self.child.take() {
+        if let Some(child) = self.child.take() {
+            let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
             while Instant::now() < deadline {
                 match child.try_wait() {
                     Ok(Some(_)) => {
@@ -757,7 +764,8 @@ impl HelperProcess {
     fn kill_and_reap(&mut self) {
         drop(self.stdin.take());
         drop(self.stdout.take());
-        if let Some(mut child) = self.child.take() {
+        if let Some(child) = self.child.take() {
+            let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
             let _ = child.kill();
             let _ = child.wait();
         }

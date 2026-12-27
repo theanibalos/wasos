@@ -201,11 +201,6 @@ pub(in crate::host) struct MediaPlaybackState {
     pub(super) dirty_pauses: Vec<(u64, bool)>,
     pub(super) dirty_preview_releases: Vec<(SessionId, [GpuHandle; 3])>,
     pub(super) async_media_open: bool,
-    pub(super) pending_async_opens: Vec<(
-        u64,
-        SessionId,
-        std::sync::mpsc::Receiver<Result<(), MediaError>>,
-    )>,
 }
 
 impl Default for MediaPlaybackState {
@@ -223,7 +218,6 @@ impl Default for MediaPlaybackState {
             dirty_pauses: Vec::new(),
             dirty_preview_releases: Vec::new(),
             async_media_open: false,
-            pending_async_opens: Vec::new(),
         }
     }
 }
@@ -270,6 +264,16 @@ pub struct MediaStats {
 
 #[allow(dead_code)]
 pub(crate) trait MediaBackend {
+    fn poll_frames(
+        &mut self,
+        session: SessionId,
+        handle: u64,
+        video_slots: usize,
+        video_bytes: usize,
+        audio_bytes: usize,
+        file: &std::fs::File,
+        file_len: u64,
+    ) -> Result<(Option<VideoFramePoll>, Vec<AudioFramePoll>), MediaError>;
     fn stats(&self) -> MediaStats;
     fn configure_helper(
         &mut self,

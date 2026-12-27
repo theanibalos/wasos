@@ -24,6 +24,18 @@ pub trait AudioOutputSink: Send {
         pcm_bytes: &[u8],
     ) -> Result<usize, AudioError>;
 
+    /// Muestras de entrada aún pendientes en la salida física, por canal.
+    fn queued_frames(
+        &self,
+        _session: SessionId,
+        _stream: AudioStreamId,
+        _format: AudioFormat,
+    ) -> Option<u64> {
+        None
+    }
+
+    fn discard_queued(&mut self, _session: Option<SessionId>) {}
+
     fn on_stream_closed(&mut self, _session: SessionId, _stream: AudioStreamId) {}
 
     fn on_session_closed(&mut self, _session: SessionId) {}
@@ -215,6 +227,7 @@ struct StreamRecord {
     ring: PcmRingBuffer,
     frames_written: u64,
     frames_played: u64,
+    fractional_samples: u64,
 }
 
 /// Servicio de audio PCM con ring buffers aislados por sesión, reloj monotónico y cuotas.
@@ -349,6 +362,20 @@ impl AudioService {
             .sum()
     }
 
+    pub fn stream_pending(
+        &self,
+        session: SessionId,
+        stream: AudioStreamId,
+    ) -> Result<bool, AudioError> {
+        let rec = self.record_for_owner(session, stream)?;
+        Ok(rec.ring.len() != 0
+            || self
+                .sink
+                .queued_frames(session, stream, rec.format)
+                .unwrap_or(0)
+                > 0)
+    }
+
     pub fn buffered_bytes_for_stream(
         &self,
         session: SessionId,
@@ -370,6 +397,7 @@ impl AudioService {
     pub fn set_session_muted(&mut self, session: SessionId, muted: bool) {
         if muted {
             self.muted_sessions.insert(session.0);
+            self.sink.discard_queued(Some(session));
         } else {
             self.muted_sessions.remove(&session.0);
         }
@@ -381,6 +409,9 @@ impl AudioService {
 
     pub fn set_global_muted(&mut self, muted: bool) {
         self.global_muted = muted;
+        if muted {
+            self.sink.discard_queued(None);
+        }
     }
 
     pub fn is_global_muted(&self) -> bool {
@@ -439,6 +470,31 @@ impl AudioService {
             .total_frames_played
             .saturating_add(accepted_frames as u64);
         Ok(accepted_frames)
+    }
+
+    /// Reloj de salida por formato. Una pausa larga no acumula deuda ilimitada.
+    pub fn drain_elapsed(&mut self, elapsed: std::time::Duration) {
+        let nanos = elapsed.as_nanos().min(100_000_000) as u64;
+        let mut next = 0;
+        while let Some((&id, rec)) = self.streams.range_mut(next..).next() {
+            let samples = rec.fractional_samples + nanos * u64::from(rec.format.sample_rate_hz);
+            rec.fractional_samples = samples % 1_000_000_000;
+            let stream = AudioStreamId(id);
+            let mut frames = samples / 1_000_000_000;
+            // Mantener hasta 20 ms en el mezclador existente. El dispositivo, no el
+            // ritmo de los fotogramas, indica cuántas muestras necesita reponer.
+            if !self.global_muted
+                && !self.muted_sessions.contains(&rec.owner.0)
+                && let Some(queued) = self.sink.queued_frames(rec.owner, stream, rec.format)
+            {
+                frames = (u64::from(rec.format.sample_rate_hz) / 50).saturating_sub(queued);
+            }
+            let _ = self.drain_stream(stream, frames as usize);
+            let Some(after) = id.checked_add(1) else {
+                break;
+            };
+            next = after;
+        }
     }
 
     pub fn drain_all(&mut self, max_frames_per_stream: usize) -> Result<usize, AudioError> {
@@ -590,6 +646,7 @@ impl AudioBridge for AudioService {
                 ring: PcmRingBuffer::new(ring_buffer_bytes),
                 frames_written: 0,
                 frames_played: 0,
+                fractional_samples: 0,
             },
         );
         self.session_streams.insert(session.0, session_count + 1);
@@ -620,8 +677,12 @@ impl AudioBridge for AudioService {
 
     fn clock_ms(&self, session: SessionId, stream: AudioStreamId) -> Result<u64, AudioError> {
         let rec = self.record_for_owner(session, stream)?;
+        let queued = self
+            .sink
+            .queued_frames(session, stream, rec.format)
+            .unwrap_or(0);
         rec.format
-            .frames_to_ms(rec.frames_played)
+            .frames_to_ms(rec.frames_played.saturating_sub(queued))
             .ok_or(AudioError::InvalidFormat)
     }
 

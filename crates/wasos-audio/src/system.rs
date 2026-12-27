@@ -316,6 +316,33 @@ impl AudioOutputSink for SystemAudioSink {
         )
     }
 
+    fn queued_frames(
+        &self,
+        session: SessionId,
+        stream: AudioStreamId,
+        format: AudioFormat,
+    ) -> Option<u64> {
+        let mixer = self.mixer.lock().ok()?;
+        let samples = mixer
+            .streams
+            .get(&(session.0, stream.0))
+            .map_or(0, VecDeque::len);
+        Some(
+            (samples / self.out_channels) as u64 * u64::from(format.sample_rate_hz)
+                / u64::from(self.out_sample_rate),
+        )
+    }
+
+    fn discard_queued(&mut self, session: Option<SessionId>) {
+        if let Ok(mut mixer) = self.mixer.lock() {
+            if let Some(owner) = session {
+                mixer.remove_session(owner);
+            } else {
+                mixer.clear();
+            }
+        }
+    }
+
     fn on_stream_closed(&mut self, session: SessionId, stream: AudioStreamId) {
         if let Ok(mut guard) = self.mixer.lock() {
             guard.remove_stream(session, stream);
@@ -332,6 +359,39 @@ impl AudioOutputSink for SystemAudioSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_mixer_clock_and_mute_attack() {
+        use wasos_protocol::{AudioBridge, AudioLimits};
+        let mixer = Arc::new(Mutex::new(AudioMixer::default()));
+        let sink = SystemAudioSink {
+            mixer: mixer.clone(),
+            out_sample_rate: 48_000,
+            out_channels: 2,
+            stop_tx: None,
+            worker: None,
+        };
+        let mut audio =
+            crate::AudioService::with_sink(AudioLimits::default(), Box::new(sink)).unwrap();
+        let fmt = AudioFormat::new(48_000, 2, AudioSampleFormat::PcmI16).unwrap();
+        let a = SessionId(1);
+        let b = SessionId(2);
+        let one = audio.open_stream(a, fmt, 16384).unwrap();
+        let two = audio.open_stream(b, fmt, 16384).unwrap();
+        for (s, id) in [(a, one), (b, two)] {
+            audio.write_pcm(s, id, &[1; 8192]).unwrap();
+        }
+        audio.drain_elapsed(std::time::Duration::from_secs(5));
+        assert_eq!(audio.clock_ms(a, one).unwrap(), 0);
+        assert_eq!(mixer.lock().unwrap().streams[&(a.0, one.0)].len(), 1920);
+        mixer.lock().unwrap().mix_into_f32(&mut [0.0; 960]);
+        assert_eq!(audio.clock_ms(a, one).unwrap(), 10);
+        audio.set_session_muted(a, true);
+        assert!(!mixer.lock().unwrap().streams.contains_key(&(a.0, one.0)));
+        assert_eq!(mixer.lock().unwrap().streams[&(b.0, two.0)].len(), 960);
+        audio.set_global_muted(true);
+        assert!(mixer.lock().unwrap().streams.is_empty());
+    }
 
     fn f32_stereo_bytes(frames: &[(f32, f32)]) -> Vec<u8> {
         let mut out = Vec::with_capacity(frames.len() * 8);

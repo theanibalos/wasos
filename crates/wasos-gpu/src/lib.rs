@@ -382,7 +382,8 @@ impl GpuService {
         let instance = create_vulkan_instance();
         // SAFETY: El caller de ventana nativa mantiene viva la ventana mientras exista `WindowPresenter`.
         let surface = unsafe { create_surface_from_native(&instance, handle)? };
-        let (adapter, device, queue) = request_adapter_and_device(&instance, Some(&surface))?;
+        let (adapter, device, queue) =
+            request_adapter_and_device(&instance, Some(&surface), false)?;
         let presenter = WindowPresenter::new(surface, &adapter, &device, width, height)?;
         let state = build_device_state(instance, device, queue);
         self.state = Some(state);
@@ -801,7 +802,13 @@ impl GpuService {
             return Ok(());
         }
         let instance = create_vulkan_instance();
-        let (_adapter, device, queue) = request_adapter_and_device(&instance, None)?;
+        let (_adapter, device, queue) = request_adapter_and_device(
+            &instance,
+            None,
+            self.session_limits
+                .values()
+                .any(|limits| *limits == GpuLimits::heavy_app_profile()),
+        )?;
         self.state = Some(build_device_state(instance, device, queue));
         Ok(())
     }
@@ -823,11 +830,30 @@ fn create_vulkan_instance() -> wgpu::Instance {
     })
 }
 
+fn high_performance_preference(setting: Option<&str>, heavy: bool) -> bool {
+    match setting {
+        Some("1") => true,
+        Some("0") => false,
+        _ => heavy,
+    }
+}
+
+#[test]
+fn concurrent_gpu_host_preference() {
+    assert!(!high_performance_preference(None, false));
+    assert!(high_performance_preference(None, true));
+    assert!(high_performance_preference(Some("1"), false));
+    assert!(!high_performance_preference(Some("0"), true));
+    assert!(!high_performance_preference(Some("1;untrusted"), false));
+}
+
 fn request_adapter_and_device(
     instance: &wgpu::Instance,
     surface: Option<&wgpu::Surface<'_>>,
+    heavy: bool,
 ) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), GpuError> {
-    let high_perf = std::env::var_os("WASOS_GPU_HIGH_PERF").is_some_and(|v| v == "1");
+    let high_perf =
+        high_performance_preference(std::env::var("WASOS_GPU_HIGH_PERF").ok().as_deref(), heavy);
     let primary = if high_perf {
         wgpu::PowerPreference::HighPerformance
     } else {
@@ -838,43 +864,35 @@ fn request_adapter_and_device(
     } else {
         wgpu::PowerPreference::HighPerformance
     };
-    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: primary,
-        compatible_surface: surface,
-        force_fallback_adapter: false,
-        apply_limit_buckets: false,
-    }))
-    .or_else(|_| {
-        block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: secondary,
+    for (power_preference, force_fallback_adapter) in [
+        (primary, false),
+        (secondary, false),
+        (wgpu::PowerPreference::LowPower, true),
+    ] {
+        let Ok(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference,
             compatible_surface: surface,
-            force_fallback_adapter: false,
+            force_fallback_adapter,
             apply_limit_buckets: false,
-        }))
-    })
-    .or_else(|_| {
-        block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            compatible_surface: surface,
-            force_fallback_adapter: true,
-            apply_limit_buckets: false,
-        }))
-    })
-    .map_err(|_| GpuError::DeviceUnavailable)?;
-
-    let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("wasos-gpu-device"),
-        required_features: wgpu::Features::empty(),
-        required_limits:
-            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
-        memory_hints: wgpu::MemoryHints::Performance,
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        trace: wgpu::Trace::Off,
-        default_queue: wgpu::QueueDescriptor::default(),
-    }))
-    .map_err(|_| GpuError::DeviceUnavailable)?;
-    device.on_uncaptured_error(Arc::new(|_| {}));
-    Ok((adapter, device, queue))
+        })) else {
+            continue;
+        };
+        let Ok((device, queue)) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("wasos-gpu-device"),
+            required_features: wgpu::Features::empty(),
+            required_limits:
+                wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+            memory_hints: wgpu::MemoryHints::Performance,
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            trace: wgpu::Trace::Off,
+            default_queue: wgpu::QueueDescriptor::default(),
+        })) else {
+            continue;
+        };
+        device.on_uncaptured_error(Arc::new(|_| {}));
+        return Ok((adapter, device, queue));
+    }
+    Err(GpuError::DeviceUnavailable)
 }
 
 fn build_device_state(

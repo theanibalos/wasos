@@ -706,3 +706,48 @@ fn desktop_open_tab_fits_default_shell_layout() {
     .expect("chrome_height(68) + height(532) == 600 debe caber en el layout por defecto");
     host.close_tab(tab.tab).unwrap();
 }
+
+#[test]
+fn desktop_refresh_budget() {
+    assert_eq!(frame_delay_ms(60.0, 17_000), 0);
+    assert_eq!(frame_delay_ms(60.0, 14_000), 2);
+    assert_eq!(frame_delay_ms(60.0, 2_000), 4);
+    assert_eq!(frame_delay_ms(120.0, 9_000), 0);
+    assert_eq!(frame_delay_ms(59.94, 15_000), 1);
+}
+
+#[test]
+fn desktop_refresh_invalid_attack() {
+    for hz in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::MAX] {
+        assert_eq!(frame_delay_ms(hz, 1), 4);
+    }
+    assert_eq!(frame_delay_ms(60.0, u64::MAX), 0);
+    assert_eq!(frame_delay_ms(24.0, 0), 4);
+}
+
+#[test]
+fn concurrent_background_budget() {
+    use std::time::Duration;
+    assert!(!defer_background(false, Duration::from_secs(5)));
+    assert!(!defer_background(true, Duration::from_micros(2999)));
+    assert!(defer_background(true, Duration::from_millis(3)));
+}
+
+#[test]
+fn desktop_pacing_deadlines() {
+    let mut clock = FrameClock::default();
+    assert_eq!(clock.wait_ns(60.0, 0, 8_000_000), 8_666_667);
+    assert_eq!(clock.wait_ns(60.0, 16_900_000, 24_000_000), 9_333_334);
+    assert_eq!(clock.wait_ns(120.0, 34_000_000, 36_000_000), 6_333_333);
+}
+
+#[test]
+fn desktop_pacing_stall_attack() {
+    let mut clock = FrameClock::default();
+    assert_eq!(clock.wait_ns(60.0, 0, 900_000_000), 0);
+    assert_eq!(clock.wait_ns(60.0, 900_000_000, 902_000_000), 14_666_667);
+    for hz in [0.0, f32::NAN, f32::INFINITY, 1.0, f32::MAX] {
+        assert_eq!(clock.wait_ns(hz, 0, 0), 16_666_667);
+    }
+    assert_eq!(clock.wait_ns(60.0, u64::MAX, u64::MAX), 0);
+}

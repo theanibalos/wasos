@@ -650,7 +650,8 @@ checksum = "0000000000000000000000000000000000000000000000000000000000000000"
     def test_accepts_clean_accredited_db_and_rel01(self):
         with tempfile.TemporaryDirectory() as tmp:
             out_rep = Path(tmp) / "rep.json"
-            res = self.run_audit("--as-of", "2026-12-26", "--out", str(out_rep))
+            # La base real se renueva. Las fechas fijas son solo para fixtures fechadas.
+            res = self.run_audit("--out", str(out_rep))
             self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
             rep = json.loads(out_rep.read_text(encoding="utf-8"))
             self.assertEqual(rep["status"], "OK")
@@ -659,7 +660,7 @@ checksum = "0000000000000000000000000000000000000000000000000000000000000000"
             self.assertEqual(cov["rust_packages_covered"], rep["cargo_lock"]["external_packages"])
             self.assertEqual(cov["native_packages_covered"], cov["native_packages_expected"])
 
-            gate = self.run_release_gate("--as-of", "2026-12-26")
+            gate = self.run_release_gate()
             self.assertEqual(gate.returncode, 0, f"stdout={gate.stdout}\nstderr={gate.stderr}")
             gate_rep = json.loads(gate.stdout)
             self.assertEqual(gate_rep["status"], "PASS")
@@ -684,8 +685,6 @@ checksum = "0000000000000000000000000000000000000000000000000000000000000000"
             res = self.run_audit(
                 "--advisories",
                 str(flagged_db),
-                "--as-of",
-                "2026-12-26",
                 "--out",
                 str(out_rep),
             )
@@ -697,8 +696,6 @@ checksum = "0000000000000000000000000000000000000000000000000000000000000000"
             gate = self.run_release_gate(
                 "--advisories",
                 str(flagged_db),
-                "--as-of",
-                "2026-12-26",
             )
             self.assertNotEqual(gate.returncode, 0)
             gate_rep = json.loads(gate.stdout)
@@ -724,8 +721,6 @@ checksum = "1111111111111111111111111111111111111111111111111111111111111111"
             res = self.run_audit(
                 "--lock",
                 str(drifted_lock),
-                "--as-of",
-                "2026-12-26",
                 "--out",
                 str(out_rep),
             )

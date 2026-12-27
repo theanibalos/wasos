@@ -325,7 +325,7 @@ fn release_missing_control_rejected() {
         &root,
         &root.join("scripts/release-profile.json"),
         Some(&flagged_adv),
-        Some("2026-12-26"),
+        None,
     );
     assert!(
         !st.success(),

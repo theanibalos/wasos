@@ -481,12 +481,14 @@ impl Host {
                         kept.push_back(pcm);
                         continue;
                     }
+                    let scaled;
                     let out = if volume_pct < 100 {
-                        scale_pcm_f32le(&pcm, volume_pct)
+                        scaled = scale_pcm_f32le(&pcm, volume_pct);
+                        scaled.as_slice()
                     } else {
-                        pcm.clone()
+                        pcm.as_slice()
                     };
-                    match bridge.write_pcm(session, stream, &out) {
+                    match bridge.write_pcm(session, stream, out) {
                         Ok(written_frames) => {
                             let written_bytes = written_frames.saturating_mul(bpf).min(pcm.len());
                             copied_audio = copied_audio.saturating_add(written_bytes as u64);
@@ -531,6 +533,15 @@ impl Host {
             }
         }
 
+        // Solo el escritorio oculta superficies. Mantener el último frame vencido en la
+        // propia cola para poder mostrarlo al volver, sin copiar planos ni enviar comandos.
+        let hidden = self.media_playback.borrow().async_media_open
+            && self
+                .active_tab_id()
+                .ok()
+                .flatten()
+                .and_then(|id| self.tab_session(id).ok())
+                .is_some_and(|visible| visible != session);
         // Elegir el último frame cuyo `pts_ms` ya llegó según el reloj PCM.
         let (due_frame, dropped) = {
             let mut pb = self.media_playback.borrow_mut();
@@ -550,6 +561,19 @@ impl Host {
                     dropped = dropped.saturating_add(1);
                 }
                 due = Some(next);
+            }
+            if hidden && (slot.audio_stream.is_some() || slot.last_presented_pts_ms.is_some()) {
+                if let Some(frame) = due
+                    && !slot
+                        .fixture
+                        .as_ref()
+                        .is_some_and(|fx| fx.video_eof && slot.pending_video.is_empty())
+                {
+                    slot.pending_video_bytes += frame.data.len();
+                    slot.pending_video.push_front(frame);
+                }
+                slot.frames_dropped_late = slot.frames_dropped_late.saturating_add(dropped);
+                return Ok(slot.snapshot());
             }
             slot.frames_dropped_late = slot.frames_dropped_late.saturating_add(dropped);
             (due, dropped)
@@ -813,66 +837,23 @@ impl Host {
         for slot in closes {
             self.release_playback_resources(slot);
         }
-        let async_open = self.media_playback.borrow().async_media_open;
-        if async_open && !opens.is_empty() {
-            for (pb_id, session, nav_gen, file_handle) in opens {
-                let still_opening = self
-                    .media_playback
-                    .borrow()
-                    .slots
-                    .get(&pb_id)
-                    .is_some_and(|s| s.owner == session && s.state == MediaStreamState::Opening);
-                if !still_opening {
-                    continue;
-                }
-                // Desacoplar el sondeo inicial del descriptor del hilo SDL (UI01):
-                // si el archivo no existe o el helper no responde, el fallo no bloquea la ventana.
-                let pinned = self
-                    .open_fs_pinned_read_for_nav(session, nav_gen, file_handle)
-                    .map_err(|_| MediaError::WrongOwner);
-                match pinned {
-                    Ok((file, file_len)) if file_len > 0 => {
-                        let (tx, rx) = std::sync::mpsc::channel();
-                        drop(file);
-                        let _ = std::thread::Builder::new()
-                            .name("wasos-media-open".to_owned())
-                            .spawn(move || {
-                                let _ = tx.send(Ok(()));
-                            });
-                        self.media_playback
-                            .borrow_mut()
-                            .pending_async_opens
-                            .push((pb_id, session, rx));
-                    }
-                    _ => {
-                        if let Some(slot) = self.media_playback.borrow_mut().slots.get_mut(&pb_id)
-                            && slot.owner == session
-                        {
-                            slot.state = MediaStreamState::Failed;
-                        }
-                    }
-                }
-                let _ = self.open_picked_file_into_slot(pb_id, session, nav_gen, file_handle);
+        for (pb_id, session, nav_gen, file_handle) in opens {
+            let still_opening = self
+                .media_playback
+                .borrow()
+                .slots
+                .get(&pb_id)
+                .is_some_and(|s| s.owner == session && s.state == MediaStreamState::Opening);
+            if !still_opening {
+                continue;
             }
-        } else {
-            for (pb_id, session, nav_gen, file_handle) in opens {
-                let still_opening = self
-                    .media_playback
-                    .borrow()
-                    .slots
-                    .get(&pb_id)
-                    .is_some_and(|s| s.owner == session && s.state == MediaStreamState::Opening);
-                if !still_opening {
-                    continue;
-                }
-                if self
-                    .open_picked_file_into_slot(pb_id, session, nav_gen, file_handle)
-                    .is_err()
-                    && let Some(slot) = self.media_playback.borrow_mut().slots.get_mut(&pb_id)
-                    && slot.owner == session
-                {
-                    slot.state = MediaStreamState::Failed;
-                }
+            if self
+                .open_picked_file_into_slot(pb_id, session, nav_gen, file_handle)
+                .is_err()
+                && let Some(slot) = self.media_playback.borrow_mut().slots.get_mut(&pb_id)
+                && slot.owner == session
+            {
+                slot.state = MediaStreamState::Failed;
             }
         }
         for (pb_id, paused) in pauses {

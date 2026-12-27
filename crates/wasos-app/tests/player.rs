@@ -805,6 +805,10 @@ mod mp4_fixture_tests {
     }
 
     fn generate_med00_mp4(dir: &Path) -> PathBuf {
+        generate_movie(dir, "testsrc2=size=1280x720:rate=30")
+    }
+
+    fn generate_movie(dir: &Path, source: &str) -> PathBuf {
         let out = dir.join("muestra_med00.mp4");
         let st = std::process::Command::new("ffmpeg")
             .args([
@@ -814,7 +818,7 @@ mod mp4_fixture_tests {
                 "-f",
                 "lavfi",
                 "-i",
-                "testsrc2=size=1280x720:rate=30",
+                source,
                 "-f",
                 "lavfi",
                 "-i",
@@ -855,6 +859,220 @@ mod mp4_fixture_tests {
             }
         }
         children
+    }
+
+    #[test]
+    fn concurrent_egui_two_movies_and_music() {
+        let _guard = CHILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = FIX_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("wasos-perf04-mix-{}-{n}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mp4 = generate_movie(&dir, "testsrc2=size=1920x1080:rate=30");
+        let music = generate_mus01_m4a(&dir);
+        let helper = helper_binary();
+        let host = wasos_app::boot().unwrap();
+        host.set_async_media_open(true);
+        let mut players = Vec::new();
+        for path in [&mp4, &mp4, &music] {
+            let origin = VerifiedOrigin::local("player.wasm").unwrap();
+            let tab = host.open_tab(origin.clone()).unwrap();
+            let session = host.tab_session(tab).unwrap();
+            let loaded = host
+                .load_local_wasm(session, origin, &player_wasm_bytes(), 320, 180, None)
+                .unwrap();
+            let nav = host.nav_current(session).unwrap().unwrap().generation;
+            let (pb, _) = host
+                .media_open_mp4_fixture(session, nav, path, &helper)
+                .unwrap();
+            players.push((session, loaded.instance, pb));
+        }
+        let tab = host
+            .open_tab(VerifiedOrigin::local("egui_demo.wasm").unwrap())
+            .unwrap();
+        host.activate_tab(tab).unwrap();
+        let active = host.tab_session(tab).unwrap();
+        let scene = host
+            .spawn_abi_app(
+                active,
+                include_bytes!("../../../www/egui_demo.wasm"),
+                320,
+                240,
+            )
+            .unwrap();
+        let mut first = None;
+        let mut changed = false;
+        let mut ended = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        for turn in 1..=600u64 {
+            assert!(std::time::Instant::now() < deadline);
+            for &(s, app, _) in &players {
+                host.step_abi_app(s, app, 16, turn * 16, Vec::new())
+                    .unwrap();
+                host.complete_gpu_session_inflight(s);
+            }
+            let report = host
+                .step_abi_app(active, scene, 16, turn * 16, Vec::new())
+                .unwrap();
+            assert!(report.gpu_submitted);
+            if turn % 10 == 1 {
+                let pixels = host.render_gpu_offscreen(active, 320, 240).unwrap();
+                changed |= first.get_or_insert_with(|| pixels.clone()) != &pixels;
+            }
+            host.complete_gpu_session_inflight(active);
+            host.audio_drain_all(768).unwrap();
+            let (s, _, pb) = players[2];
+            let track = host.media_playback_info(s, pb).unwrap();
+            if track.state == MediaStreamState::Ended {
+                assert!(
+                    track.clock_ms >= 1980,
+                    "pista cortada a {} ms",
+                    track.clock_ms
+                );
+                ended = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        assert!(ended && changed);
+        for &(s, _, pb) in &players[..2] {
+            let info = host.media_playback_info(s, pb).unwrap();
+            assert_eq!((info.width, info.height), (1920, 1080));
+            assert_eq!(info.video_bytes_copied, 0);
+            assert!(info.clock_ms >= 1500 && info.frames_dropped_late > 0);
+        }
+        assert!(host.remove_media());
+        assert_eq!(host.audio_stats().unwrap().active_streams, 0);
+        assert!(live_children().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn exercise_concurrent_playback(revoke: bool) {
+        let _guard = CHILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = FIX_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("wasos-perf04-{}-{n}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mp4 = generate_med00_mp4(&dir);
+        let helper = helper_binary();
+        let wasm = player_wasm_bytes();
+        let host = wasos_app::boot().unwrap();
+        assert!(host.remove_media());
+        host.install_media_with_limits(wasos_protocol::MediaLimits {
+            max_decoders_total: 2,
+            max_decoders_per_session: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        host.set_async_media_open(true);
+        let open = || {
+            let origin = VerifiedOrigin::local("player.wasm").unwrap();
+            let tab = host.open_tab(origin.clone()).unwrap();
+            let s = host.tab_session(tab).unwrap();
+            let app = host
+                .load_local_wasm(s, origin, &wasm, 320, 180, None)
+                .unwrap();
+            let nav = host.nav_current(s).unwrap().unwrap().generation;
+            let (id, token) = host.media_open_mp4_fixture(s, nav, &mp4, &helper).unwrap();
+            (s, app.instance, id, token, tab)
+        };
+        let a = open();
+        #[cfg(target_os = "linux")]
+        if revoke {
+            // Detener únicamente el auxiliar recién creado por este ensayo.
+            let children = live_children();
+            assert_eq!(children.len(), 1);
+            let pid = children[0];
+            assert_eq!(
+                fs::read_link(format!("/proc/{pid}/exe")).unwrap(),
+                helper.canonicalize().unwrap()
+            );
+            assert!(
+                std::process::Command::new("kill")
+                    .args(["-STOP", &pid.to_string()])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let b = open();
+        let started = std::time::Instant::now();
+        for (s, app, id, _, _) in [a, b] {
+            host.step_abi_app(s, app, 16, 16, Vec::new()).unwrap();
+            // El primer turno solo despacha. Nunca espera al auxiliar para consumir el lote.
+            assert_eq!(host.media_playback_info(s, id).unwrap().frames_presented, 0);
+        }
+        assert_eq!(host.media_stats().unwrap().active_helpers, 2);
+        assert_eq!(
+            host.media_open_helper_session(a.0),
+            Err(wasos_protocol::MediaError::QuotaExceeded)
+        );
+        if revoke {
+            assert!(!host.media_revoke_source(b.0, a.3));
+            assert!(host.media_revoke_source(a.0, a.3));
+            assert!(
+                started.elapsed() < Duration::from_secs(3),
+                "se esperó al timeout del auxiliar"
+            );
+            assert!(host.media_playback_info(a.0, a.2).is_err());
+            assert_eq!(host.media_stats().unwrap().active_helpers, 1);
+            assert_eq!(
+                host.media_open_helper_session(b.0),
+                Err(wasos_protocol::MediaError::QuotaExceeded)
+            );
+        } else {
+            host.media_playback_seek(a.0, a.2, 500).unwrap();
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let mut now = 16;
+        host.activate_tab(b.4).unwrap();
+        loop {
+            assert!(std::time::Instant::now() < deadline, "sin progreso A/V");
+            now += 16;
+            let mut ready = true;
+            for (s, app, id, _, _) in [a, b] {
+                if revoke && s == a.0 {
+                    continue;
+                }
+                host.step_abi_app(s, app, 16, now, Vec::new()).unwrap();
+                let info = host.media_playback_info(s, id).unwrap();
+                if s == a.0 {
+                    if now < 160 || host.media_playback_info(b.0, b.2).unwrap().frames_presented < 3
+                    {
+                        assert_eq!(info.video_bytes_copied, 0);
+                    } else {
+                        host.activate_tab(a.4).unwrap();
+                        if let Some(pts) = info.last_presented_pts_ms {
+                            assert!(pts >= 500);
+                        }
+                    }
+                }
+
+                assert!(info.pending_video_frames <= 4 && info.pending_audio_bytes <= 65536);
+                ready &= info.frames_presented >= 3 && info.audio_bytes_copied > 0;
+            }
+            host.audio_drain_all(768).unwrap();
+            if ready {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        if !revoke {
+            assert!(host.media_revoke_source(a.0, a.3));
+        }
+        assert!(host.media_revoke_source(b.0, b.3));
+        assert_eq!(host.media_stats().unwrap().active_helpers, 0);
+        assert_eq!(host.audio_stats().unwrap().active_streams, 0);
+        assert!(live_children().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_playback_progress() {
+        exercise_concurrent_playback(false);
+    }
+
+    #[test]
+    fn concurrent_playback_revocation_attack() {
+        exercise_concurrent_playback(true);
     }
 
     #[test]

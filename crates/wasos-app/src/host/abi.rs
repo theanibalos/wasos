@@ -799,6 +799,24 @@ impl Host {
         }
     }
 
+    /// Turno de fondo sin ejecutar código guest ni conceder activación.
+    #[allow(dead_code)]
+    pub(crate) fn advance_pinned_media(
+        &self,
+        session: SessionId,
+        instance: AbiInstanceId,
+        dt_ms: u32,
+    ) {
+        if self.media.borrow().is_some()
+            && self.sessions.borrow().contains_key(&session.0)
+            && self
+                .verified_nav_binding_for_instance(session, instance)
+                .is_ok()
+        {
+            self.sync_session_media_playbacks(session, dt_ms);
+        }
+    }
+
     pub fn step_interactive_session_with_events(
         &self,
         session: SessionId,

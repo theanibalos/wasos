@@ -1,5 +1,7 @@
 //! Proveedor opcional `wasos-media` (ID `21`) para ejecutar un auxiliar aislado sin códecs en host.
 
+mod prefetch;
+pub use prefetch::FrameBatch;
 mod protocol;
 mod transport;
 
@@ -79,6 +81,7 @@ pub struct MediaService {
     config: Option<HelperConfig>,
     next_handle: u64,
     helpers: BTreeMap<u64, HelperSlot>,
+    workers: BTreeMap<u64, prefetch::Worker>,
     total_requests: u64,
     timeouts: u64,
     protocol_errors: u64,
@@ -103,6 +106,7 @@ impl MediaService {
             config: None,
             next_handle: 1,
             helpers: BTreeMap::new(),
+            workers: BTreeMap::new(),
             total_requests: 0,
             timeouts: 0,
             protocol_errors: 0,
@@ -114,10 +118,11 @@ impl MediaService {
         for slot in self.helpers.values() {
             sessions.insert(slot.owner.0);
         }
+        sessions.extend(self.workers.values().map(|w| w.owner.0));
         MediaServiceStats {
             helper_configured: self.config.is_some(),
             active_sessions: sessions.len(),
-            active_helpers: self.helpers.len(),
+            active_helpers: self.helpers.len() + self.workers.len(),
             total_requests: self.total_requests,
             timeouts: self.timeouts,
             protocol_errors: self.protocol_errors,
@@ -155,10 +160,11 @@ impl MediaService {
         let Some(cfg) = self.config.clone() else {
             return Err(MediaError::Unavailable);
         };
-        if self.helpers.len() >= self.limits.max_decoders_total {
+        if self.helpers.len() + self.workers.len() >= self.limits.max_decoders_total {
             return Err(MediaError::QuotaExceeded);
         }
-        let session_count = self.helpers.values().filter(|s| s.owner == session).count();
+        let session_count = self.helpers.values().filter(|s| s.owner == session).count()
+            + self.workers.values().filter(|w| w.owner == session).count();
         if session_count >= self.limits.max_decoders_per_session {
             return Err(MediaError::QuotaExceeded);
         }
@@ -641,6 +647,7 @@ impl MediaService {
         position_ms: u64,
         read_range: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, MediaError>,
     ) -> Result<(), MediaError> {
+        self.finish_prefetch(session, handle, false)?;
         let Some(slot) = self.helpers.get_mut(&handle) else {
             return Err(MediaError::DecoderNotFound);
         };
@@ -693,6 +700,9 @@ impl MediaService {
         session: SessionId,
         handle: u64,
     ) -> Result<(), MediaError> {
+        if self.workers.contains_key(&handle) {
+            return self.finish_prefetch(session, handle, true);
+        }
         let Some(slot) = self.helpers.get(&handle) else {
             return Err(MediaError::DecoderNotFound);
         };
@@ -706,6 +716,7 @@ impl MediaService {
     }
 
     pub fn close_session(&mut self, session: SessionId) {
+        self.workers.retain(|_, w| w.owner != session);
         let handles: Vec<u64> = self
             .helpers
             .iter()
@@ -720,6 +731,7 @@ impl MediaService {
     }
 
     pub fn clear_all(&mut self) {
+        self.workers.clear();
         let helpers = std::mem::take(&mut self.helpers);
         for (_, slot) in helpers {
             slot.process.close_and_reap();

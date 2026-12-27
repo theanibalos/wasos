@@ -87,6 +87,8 @@ const SDL_TEXTUREACCESS_STREAMING: c_int = 1;
 const SDL_SCALEMODE_NEAREST: c_int = 0;
 const SDL_BLENDMODE_BLEND: u32 = 0x0000_0001;
 
+const SDL_EVENT_CLIPBOARD_UPDATE: u32 = 0x900;
+const SDL_EVENT_WINDOW_FOCUS_GAINED: u32 = 0x20f;
 const SDL_EVENT_QUIT: u32 = 0x100;
 const SDL_EVENT_KEY_DOWN: u32 = 0x300;
 const SDL_EVENT_KEY_UP: u32 = 0x301;
@@ -266,6 +268,20 @@ union SdlEvent {
     padding: [u8; 128],
 }
 
+// SDL3 SDL_DisplayMode. El modo pertenece a SDL y solo se consulta en el hilo de vídeo.
+#[repr(C)]
+struct SdlDisplayMode {
+    display_id: u32,
+    format: u32,
+    w: c_int,
+    h: c_int,
+    pixel_density: f32,
+    refresh_rate: f32,
+    refresh_rate_numerator: c_int,
+    refresh_rate_denominator: c_int,
+    internal: *mut c_void,
+}
+
 #[link(name = "SDL3")]
 unsafe extern "C" {
     fn SDL_Init(flags: u32) -> bool;
@@ -278,6 +294,8 @@ unsafe extern "C" {
     fn SDL_GetGamepadAxis(gamepad: *mut SdlGamepadRaw, axis: c_int) -> i16;
     fn SDL_CreateWindow(title: *const c_char, w: c_int, h: c_int, flags: u64) -> *mut SdlWindowRaw;
     fn SDL_CreateRenderer(window: *mut SdlWindowRaw, name: *const c_char) -> *mut SdlRendererRaw;
+    fn SDL_GetDisplayForWindow(window: *mut SdlWindowRaw) -> u32;
+    fn SDL_GetCurrentDisplayMode(display_id: u32) -> *const SdlDisplayMode;
     fn SDL_GetWindowSize(window: *mut SdlWindowRaw, w: *mut c_int, h: *mut c_int) -> bool;
     fn SDL_GetWindowSizeInPixels(window: *mut SdlWindowRaw, w: *mut c_int, h: *mut c_int) -> bool;
     fn SDL_GetWindowProperties(window: *mut SdlWindowRaw) -> u32;
@@ -289,6 +307,7 @@ unsafe extern "C" {
     fn SDL_GetNumberProperty(props: u32, name: *const c_char, default_value: i64) -> i64;
     fn SDL_SetWindowMinimumSize(window: *mut SdlWindowRaw, min_w: c_int, min_h: c_int) -> bool;
     fn SDL_SetWindowFullscreen(window: *mut SdlWindowRaw, fullscreen: bool) -> bool;
+    fn SDL_GetRenderVSync(renderer: *mut SdlRendererRaw, vsync: *mut c_int) -> bool;
     fn SDL_SetRenderVSync(renderer: *mut SdlRendererRaw, vsync: c_int) -> bool;
     fn SDL_CreateTexture(
         renderer: *mut SdlRendererRaw,
@@ -389,6 +408,8 @@ fn validate_content_rect(
 
 /// Ventana nativa SDL3 GPU con cromo confiable del host y textura streaming RGBA.
 pub struct SdlWindow {
+    clipboard_update: bool,
+    present_us: Option<u64>,
     cfg: DisplayConfig,
     window: *mut SdlWindowRaw,
     renderer: *mut SdlRendererRaw,
@@ -481,6 +502,11 @@ impl SdlWindow {
     }
 
     /// Lee el portapapeles del SO (OS03). No borra ni modifica el portapapeles al cerrar la ventana.
+    /// Agrupa notificaciones sin leer el portapapeles en cada vuelta.
+    pub fn take_clipboard_update(&mut self) -> bool {
+        std::mem::take(&mut self.clipboard_update)
+    }
+
     pub fn clipboard_text(&self) -> Option<String> {
         // SAFETY: SDL3 devuelve un puntero asignado por SDL que liberamos siempre con `SDL_free`.
         unsafe {
@@ -604,6 +630,8 @@ impl SdlWindow {
             cfg,
             window,
             renderer,
+            clipboard_update: true,
+            present_us: None,
             texture,
             overlay_texture: ptr::null_mut(),
             overlay_w: 0,
@@ -689,6 +717,8 @@ impl SdlWindow {
             cfg,
             window,
             renderer: ptr::null_mut(),
+            clipboard_update: true,
+            present_us: None,
             texture: ptr::null_mut(),
             overlay_texture: ptr::null_mut(),
             overlay_w: 0,
@@ -979,6 +1009,9 @@ impl SdlWindow {
             // SAFETY: Todos los miembros comparten el prefijo `kind: u32`.
             let kind = unsafe { ev.kind };
             match kind {
+                SDL_EVENT_CLIPBOARD_UPDATE | SDL_EVENT_WINDOW_FOCUS_GAINED => {
+                    self.clipboard_update = true;
+                }
                 SDL_EVENT_QUIT => out.push(DisplayEvent::Quit),
                 SDL_EVENT_TEXT_EDITING => {
                     if self.confirm_pending || self.address_editing {
@@ -1452,7 +1485,7 @@ impl SdlWindow {
             }
             ok &= self.render_chrome(win_w_u32, tabs, bar);
             ok &= self.render_modal_overlay(win_w_u32, win_h_u32);
-            ok &= SDL_RenderPresent(self.renderer);
+            ok &= self.present_frame();
             ok
         };
 
@@ -1588,7 +1621,7 @@ impl SdlWindow {
             }
             ok &= self.render_chrome(win_w_u32, tabs, bar);
             ok &= self.render_modal_overlay(win_w_u32, win_h_u32);
-            ok &= SDL_RenderPresent(self.renderer);
+            ok &= self.present_frame();
             ok
         };
 
@@ -1959,7 +1992,7 @@ impl SdlWindow {
             }
             ok &= self.render_chrome(win_w_u32, tabs, bar);
             ok &= self.render_modal_overlay(win_w_u32, win_h_u32);
-            ok &= SDL_RenderPresent(self.renderer);
+            ok &= self.present_frame();
             ok
         };
 
@@ -2031,7 +2064,7 @@ impl SdlWindow {
             ok &= SDL_RenderTexture(self.renderer, self.empty_texture, ptr::null(), &dst);
             ok &= self.render_chrome(win_w_u32, tabs, bar);
             ok &= self.render_modal_overlay(win_w_u32, win_h_u32);
-            ok &= SDL_RenderPresent(self.renderer);
+            ok &= self.present_frame();
             ok
         };
 
@@ -2207,6 +2240,47 @@ impl SdlWindow {
         NativeFileDialogHandle { result }
     }
 
+    /// Devuelve el intervalo confirmado por SDL.
+    pub fn configure_vsync(&mut self, enabled: bool, measure: bool) -> Option<i32> {
+        if self.renderer.is_null() {
+            return None;
+        }
+        self.present_us = measure.then_some(0);
+        let mut actual = 0;
+        // SAFETY: renderer vivo y salida de tipo int en el hilo propietario.
+        unsafe {
+            let set = SDL_SetRenderVSync(self.renderer, i32::from(enabled));
+            (SDL_GetRenderVSync(self.renderer, &mut actual) && set).then_some(actual)
+        }
+    }
+
+    fn present_frame(&mut self) -> bool {
+        let start = self.present_us.map(|_| std::time::Instant::now());
+        // SAFETY: el renderer pertenece a la ventana viva.
+        let ok = unsafe { SDL_RenderPresent(self.renderer) };
+        self.present_us = start.map(|t| t.elapsed().as_micros() as u64);
+        ok
+    }
+
+    /// Duración de la última presentación si se está midiendo.
+    pub fn present_us(&self) -> Option<u64> {
+        self.present_us
+    }
+
+    /// Frecuencia del monitor actual, o cero si SDL no la conoce.
+    pub fn refresh_hz(&self) -> f32 {
+        // SAFETY: ventana viva en el hilo de vídeo. Copiar el dato sin retener el modo.
+        unsafe {
+            let display = SDL_GetDisplayForWindow(self.window);
+            if display == 0 {
+                return 0.0;
+            }
+            SDL_GetCurrentDisplayMode(display)
+                .as_ref()
+                .map_or(0.0, |mode| mode.refresh_rate)
+        }
+    }
+
     pub fn ticks_ms(&self) -> u64 {
         // SAFETY: Consulta monotónica sin efectos secundarios en SDL3.
         unsafe { SDL_GetTicks() }
@@ -2264,6 +2338,44 @@ impl Drop for SdlWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_update_coalesces_attack() {
+        if std::env::var_os("WASOS_PERF05_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "sdl::tests::clipboard_update_coalesces_attack"])
+                .env("WASOS_PERF05_CHILD", "1")
+                .env("SDL_VIDEO_DRIVER", "dummy")
+                .env("SDL_RENDER_DRIVER", "software")
+                .env("SDL_JOYSTICK_DISABLED", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        unsafe extern "C" {
+            fn SDL_PushEvent(event: *mut SdlEvent) -> bool;
+        }
+        let cfg = DisplayConfig::new(320, 200, 56, 1).unwrap();
+        let mut window = SdlWindow::open("PERF05", cfg).unwrap();
+        window.poll_events(1);
+        assert!(window.take_clipboard_update());
+        for _ in 0..120 {
+            window.poll_events(1);
+            assert!(!window.take_clipboard_update());
+        }
+        for kind in [0x900, 0x20f] {
+            for _ in 0..64 {
+                let mut ev = SdlEvent { padding: [0; 128] };
+                ev.kind = kind;
+                // SAFETY: SDL copia el evento inicializado, sin punteros de datos.
+                assert!(unsafe { SDL_PushEvent(&mut ev) });
+            }
+            window.poll_events(1);
+            assert!(window.take_clipboard_update());
+            assert!(!window.take_clipboard_update());
+        }
+    }
 
     #[test]
     fn idle_preserves_quit() {

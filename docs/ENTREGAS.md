@@ -362,3 +362,26 @@ La verificación de continuidad en ventana incluye `gpu_window_desktop_apps` con
 - **Objetivo y dependencia** · Verificar en tiempo de compilación y ejecución el contrato monohilo y la ausencia de reentrada de `wasos-sdk`, e incluir el workspace `sdk/` en las pruebas remotas y CI.
 - **Alcance** · `sdk/wasos-sdk/src/lib.rs`, `scripts/remote-build.sh`, `scripts/build-workflow.sh` y `.github/workflows/sdk.yml`.
 - **Pruebas** · `sdk_single_thread_and_sequential_calls`, `sdk_reentrancy_and_concurrent_attack`, compilación `wasm32-unknown-unknown` de `--workspace` y `./dev --remote gate`.
+
+### PERF03
+
+- Objetivo observable. Tras un dibujo de 17 ms a 60 Hz, omitir los 4 ms de pausa. Mantener reposo y sondeo multimedia sin dibujo.
+- Contrato. D/src/sdl.rs consulta el modo actual de la ventana SDL3. A/src/desktop/mod.rs decide la espera. Sin ABI nueva ni cambio al arrancar sin display.
+- Autoridad y presupuesto. Solo reloj y frecuencia del host. Entre 0 y 4 ms por dibujo, sin colas, hilos ni estado persistente.
+- Cancelación. Cálculo por vuelta sin retener punteros ni trabajo tras navegación o cierre. Frecuencia desconocida conserva la pausa previa.
+- Riesgo. Frecuencia inválida o vuelta lenta. Probar extremos y conservar reposo. No habilitar dispositivos a invitados.
+- Debian remoto, wasos-app --lib --all-features. desktop_refresh_budget y desktop_refresh_invalid_attack, remove_display y gate. Evidencia en evidence/PERF03.md.
+
+### PERF04
+
+- Objetivo. Con PERF03, sacar la espera de los fotogramas del escritorio, alimentar el mezclador sin depender del refresco y limitar trabajo de pestañas fijadas. Elegir adaptador al inicializar, sin perder la guarda DRM.
+- Contrato. A/src/{host,desktop,wiring}, A/tests/player.rs y wasos-{media,audio,gpu}/src. Solo el host activa el modo de escritorio, sin imports ni permisos nuevos.
+- Límites. Un trabajo en curso por auxiliar contabilizado, dentro de las cuotas actuales. Solo lecturas de la fuente fijada y resultados con propietario válido. Mantener seccomp y la ruta sin acelerador.
+- Cancelación. Desechar resultados al buscar, cerrar o revocar, recoger hilos y auxiliares, no reservar colas de reproducción en reposo. Retirada sin display, audio, media o GPU.
+- Pruebas. Debian/Xeon remoto, wasos-app --all-features, concurrent_playback_progress, concurrent_playback_revocation_attack y concurrent_egui_two_movies_and_music, casos unitarios por componente y gate. Registrar límites físicos en evidence/PERF04.md.
+
+### PERF05
+
+- Con PERF04, aislar el salto a medio refresco en SDL3 físico. A/src/desktop/{mod,tests}.rs y D/src/sdl.rs.
+- Solo el host elige el reloj y el diagnóstico. Medidas locales acotadas sin entradas ni rutas. Sin cambios de ABI, permisos, colas ni hilos. Reiniciar plazos tras inactividad y descartar al cerrar.
+- Equipo local, casos desktop_pacing_deadlines y desktop_pacing_stall_attack en wasos-app con todas las features, clipboard_update_coalesces_attack en wasos-display y gate. Matriz de carga y límites en la fila y en docs/evidence/PERF05.md.
