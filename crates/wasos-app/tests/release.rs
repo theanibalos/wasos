@@ -794,8 +794,9 @@ exit 9
         &bad_media,
         &format!(
             r#"#!/usr/bin/env python3
-import struct, sys
+import os, struct, sys
 inp, out = sys.stdin.buffer, sys.stdout.buffer
+sentinel = {sentinel:?}
 hdr = inp.read(20)
 if len(hdr) == 20:
     _m = hdr[:4]
@@ -804,9 +805,22 @@ if len(hdr) == 20:
     reply = struct.pack("<HI", 99, 65536)
     out.write(b"WM01" + struct.pack("<HBBQI", 99, 2, 0, corr, len(reply)) + reply)
     out.flush()
-rest = inp.read()
-with open({sentinel:?}, "w") as fh:
-    fh.write(str(len(rest)))
+extra = 0
+tmp = sentinel + ".tmp"
+while True:
+    chunk = inp.read1(4096)
+    if not chunk:
+        break
+    extra += len(chunk)
+    with open(tmp, "w") as fh:
+        fh.write(str(extra))
+        fh.flush()
+    os.replace(tmp, sentinel)
+if extra == 0:
+    with open(tmp, "w") as fh:
+        fh.write("0")
+        fh.flush()
+    os.replace(tmp, sentinel)
 "#,
             sentinel = media_sentinel.to_str().unwrap(),
         ),
