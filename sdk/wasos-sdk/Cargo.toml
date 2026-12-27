@@ -1,6 +1,6 @@
 [package]
 name = "wasos-sdk"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "SDK seguro (#![no_std], cero dependencias) para apps WebAssembly en WasOS (wasos_v0)"
 license = "MIT OR Apache-2.0"
