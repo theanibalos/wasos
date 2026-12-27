@@ -304,13 +304,25 @@ pub fn is_public_ip(ip: std::net::IpAddr) -> bool {
             }
             let is_ula = (segs[0] & 0xfe00) == 0xfc00;
             let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+            let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
             let is_doc = segs[0] == 0x2001 && segs[1] == 0x0db8;
+            let is_discard = segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
+            let is_local_nat64 = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 1;
+            let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
+            let is_benchmark = segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0;
+            let is_6to4 = segs[0] == 0x2002;
             !v6.is_unspecified()
                 && !v6.is_loopback()
                 && !v6.is_multicast()
                 && !is_ula
                 && !is_link_local
+                && !is_site_local
                 && !is_doc
+                && !is_discard
+                && !is_local_nat64
+                && !is_teredo
+                && !is_benchmark
+                && !is_6to4
         }
     }
 }

@@ -7,9 +7,9 @@ Workspace independiente del navegador para crear y publicar aplicaciones `.wasm`
 
 ## Contenido
 
-- **`wasos-sdk/`** — Crate `#![no_std]` con cero dependencias externas que envuelve todos los imports de `wasos_v0`:
+- **`wasos-sdk/`** — Crate `#![no_std]` con cero dependencias externas que envuelve los **67 imports estándar de `wasos_v0`** (el validador admite además `thread_spawn`/`thread_join` bajo perfil pesado `THR01`, total **69**):
   - Núcleo: `App`, `export_app!`, `use_default_allocator!`, `heap::{FreeListHeap, WasmLinearAllocator}`, `Canvas` (`copy_within`, `scroll_y`, `blit_row`, `get_pixel`, `pixels`, `pixels_mut`), `rgba`, `surface_present`, `time_now_ms`, `log`, `nav_request`
-  - Entrada: `input::Event`, `input::poll`, `input::gamepad_state`
+  - Entrada: `input::Event`, `input::poll`, `input::capture`, `input::gamepad_state`
   - Archivos y carpetas: `fs::{pick_open, pick_poll, pick_cancel, read, write, close, dir_pick_open, dir_pick_poll, dir_pick_cancel, dir_list, dir_open_file, dir_close}`
   - Portapapeles: `clipboard::{read, write}`
   - Almacenamiento por origen: `storage::{get, set, delete}`

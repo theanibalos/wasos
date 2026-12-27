@@ -91,6 +91,17 @@ impl ContentCache {
         Ok(())
     }
 
+    pub fn enable_aot_disk_cache_with_key(
+        &mut self,
+        root: &Path,
+        key_path: &Path,
+        limits: AotCacheLimits,
+    ) -> Result<(), CacheError> {
+        let disk = AotDiskCache::open_with_key_path(root, key_path, limits)?;
+        self.aot = Some(disk);
+        Ok(())
+    }
+
     pub fn aot_enabled(&self) -> bool {
         self.aot.is_some()
     }

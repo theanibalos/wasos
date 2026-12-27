@@ -123,14 +123,13 @@ Fuera del checklist seguro: no implementarlas como simples mejoras de rendimient
 - **Condiciones antes de activar:** Pool estrictamente particionado por `(SessionId, Origin)` (nunca compartido entre pestañas), respeto estricto al *pinning* IP anti-SSRF, validación rigurosa de delimitación HTTP (`Content-Length` / rechazo de respuestas ambiguas) y cierre inmediato del pool al navegar, cerrar pestaña o activar `LOCAL`/`ESTANCO` (`AIR01`/`AIR02`).
 - **Impacto potencial:** Ahorra `50–200 ms` de handshake TCP+TLS por petición repetida al mismo origen.
 
-### Activar caché AOT (`AOT01`) persistente en disco en el escritorio
+### Caché AOT (`AOT01` / `AOT02`) persistente en disco — *ya activada en escritorio*
 
-> [!WARNING]
-> **Riesgo MEDIO — Persistencia de código nativo deserializado, privacidad y canal lateral de tiempo.**
-> `Host::enable_aot_cache` ([cache.rs:209](../crates/wasos-app/src/host/cache.rs#L209)) ya está probada en [abi_process.rs:5369](../crates/wasos-app/tests/abi_process.rs#L5369), pero **no está activada en `desktop/mod.rs`**. Aunque `Module::deserialize` valida BLAKE3, huella de engine, `O_NOFOLLOW` y `nlink == 1`, activarla en disco deja rastro persistente de apps visitadas y puede filtrar por tiempo si dos orígenes comparten el mismo `.wasm`.
+> [!NOTE]
+> Actualizado tras `20b01d1` ([AOT02](evidence/AOT02.md), [GP08](evidence/GP08.md)): la caché AOT **ya está activada por defecto** en [desktop/mod.rs](../crates/wasos-app/src/desktop/mod.rs#L60-L73) (`enable_default_aot_cache`, directorio `$XDG_CACHE_HOME/wasos/aot` o `$HOME/.cache/wasos/aot`, con entrega *zero-copy* por `memfd` sellado `ABI_AOT_FD = 5` en Linux `x86_64`).
 
-- **Alternativa más segura:** Valorar primero una caché AOT **solo en RAM por sesión** (descartada al cerrar la pestaña), o activar en disco únicamente bajo política explícita de privacidad/espacio libre y clave por origen si se requiere evitar canales laterales.
-- **Impacto potencial:** Reduce la reapertura de módulos `.wasm` grandes de cientos de ms/segundos a milisegundos.
+- **Controles de privacidad y limpieza (`GP08`, `WASAO02\0`):** los artefactos en disco se autentican con **BLAKE3 keyed-MAC** usando una clave de 256 bits almacenada fuera de `~/.cache` (`$XDG_STATE_HOME/wasos/aot.key`, modo `0600` en dir `0700`). Puede desactivarse con `WASOS_NO_AOT_CACHE=1` (`Host::disable_aot_cache`), purgarse al iniciar con `WASOS_PURGE_AOT_CACHE=1` o en caliente con el atajo confiable `Ctrl+Shift+X` (`Host::clear_aot_cache`, respeta temporales `.tmp-<pid_vivo>-*` de otras instancias activas y no sigue enlaces simbólicos).
+- **Pendiente de seguridad/privacidad:** evaluar si se requiere cuota por espacio libre del disco o modo efímero solo en RAM (sin rastro local de hashes BLAKE3 de módulos `.wasm` abiertos).
 
 ---
 

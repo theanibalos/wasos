@@ -14,14 +14,14 @@ En este repositorio conviven **dos mundos separados**:
 
 - **Distribución (Linux `x86_64`):** `./scripts/package-appimage.sh` genera un AppImage portable (`dist/WasOS-<ver>-x86_64.AppImage`) y `./scripts/package-release.sh` genera el tarball (`dist/wasos-<ver>-linux-x86_64.tar.gz`) con `SHA256SUMS.txt` (automatizados en `.github/workflows/release.yml`).
 - **Ejecución local:** `./dev up` compila y abre WasOS en este equipo; `./dev run` reutiliza la última compilación sin levantar Nginx.
-- **Atajos útiles:** `Ctrl+T` nueva pestaña · `Ctrl+D` duplicar pestaña · `Ctrl+W` cerrar pestaña · `Ctrl+E` selector de red (`RED OK` / `LOCAL` / `ESTANCO`) · `Ctrl+B` segundo plano (`PAUSA` / `FONDO`) · `L` barra de direcciones (`Ctrl+C`/`Ctrl+X`/`Ctrl+V`) · `R` recargar · `F11` pantalla completa.
+- **Atajos útiles:** `Ctrl+T` nueva pestaña · `Ctrl+D` duplicar pestaña · `Ctrl+W` cerrar pestaña · `Ctrl+E` selector de red (`RED OK` / `LOCAL` / `ESTANCO`) · `Ctrl+B` segundo plano (`PAUSA` / `FONDO`) · `Ctrl+Shift+U` toggle `wasi-lite` por pestaña · `Ctrl+Shift+X` purgar caché AOT · `L` barra de direcciones (`Ctrl+C`/`Ctrl+X`/`Ctrl+V`) · `R` recargar · `F11` pantalla completa.
 - **Licencia:** el núcleo de WasOS se distribuye bajo **`GPL-3.0-or-later`** ([LICENSE](LICENSE)). El SDK (`sdk/wasos-sdk`, `sdk/template`) se distribuye bajo **`MIT OR Apache-2.0`**.
 
 ## 2. Herramientas para crear y publicar apps `.wasm` (Guest / Ecosistema)
 
 - **Rutas:** [sdk/](sdk/README.md) (workspace independiente `wasos-sdk` + plantilla `template` sin `extern "C"` ni `unsafe`), [examples/](examples/README.md) (apps `.wasm` de referencia en `wasm32-unknown-unknown`) y `www/` (binarios compilados servidos en el laboratorio).
 - **Documentación:** [Guía para crear y publicar apps `.wasm`](docs/GUIA_APPS.md) · [SDK independiente (`wasos-sdk`)](sdk/README.md) · [Instrucciones para agentes (SDK)](sdk/AGENTS.md) · [Índice de ejemplos](examples/README.md)
-- **Sin acoplamiento:** cualquier lenguaje que compile a `wasm32` (Rust `no_std`, C, Zig, AssemblyScript, WAT) puede publicar un `.wasm` compatible con `wasos_v0` sin WASI ni dependencias del host.
+- **Sin acoplamiento:** cualquier lenguaje que compile a `wasm32` (Rust `no_std`, C, Zig, AssemblyScript, WAT) puede publicar un `.wasm` compatible con `wasos_v0` sin WASI ambiental por defecto ni dependencias del host (el shim `wasi-lite` de `WASI01` es opcional por pestaña vía `Ctrl+Shift+U`).
 
 ### Getting Started con IA (copiar y pegar)
 

@@ -118,6 +118,16 @@ impl crate::CacheBackend for CacheAdapter {
         self.inner.enable_aot_disk_cache(root, limits)
     }
 
+    fn enable_aot_disk_cache_with_key(
+        &mut self,
+        root: &std::path::Path,
+        key_path: &std::path::Path,
+        limits: wasos_protocol::AotCacheLimits,
+    ) -> Result<(), wasos_protocol::CacheError> {
+        self.inner
+            .enable_aot_disk_cache_with_key(root, key_path, limits)
+    }
+
     fn aot_enabled(&self) -> bool {
         self.inner.aot_enabled()
     }

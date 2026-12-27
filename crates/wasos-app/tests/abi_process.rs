@@ -18,20 +18,98 @@ use wasos_protocol::{
 };
 use wasos_worker::{ABI_CPU_LIMIT_SECS, AS_LIMIT_BYTES};
 
-fn supervised(name: &str, test: impl FnOnce()) {
+fn parse_libtest_exact_one(name: &str, stdout: &str) -> Result<(), String> {
+    let expected_line = format!("test {name} ... ok");
+    let has_test_ok = stdout.lines().any(|line| line.trim() == expected_line);
+    let summary = stdout
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("test result: ok. "))
+        .ok_or_else(|| format!("falta resumen 'test result: ok.' para '{name}'"))?;
+    let mut parts = summary.split(';').map(str::trim);
+    let passed = parts
+        .next()
+        .and_then(|p| p.strip_suffix(" passed"))
+        .and_then(|n| n.parse::<usize>().ok());
+    let failed = parts
+        .next()
+        .and_then(|p| p.strip_suffix(" failed"))
+        .and_then(|n| n.parse::<usize>().ok());
+    let ignored = parts
+        .next()
+        .and_then(|p| p.strip_suffix(" ignored"))
+        .and_then(|n| n.parse::<usize>().ok());
+    let measured = parts
+        .next()
+        .and_then(|p| p.strip_suffix(" measured"))
+        .and_then(|n| n.parse::<usize>().ok());
+    if (passed, failed, ignored, measured) != (Some(1), Some(0), Some(0), Some(0)) || !has_test_ok {
+        return Err(format!(
+            "ejecución supervisada inválida para '{name}': summary='{summary}', exact_ok={has_test_ok}"
+        ));
+    }
+    Ok(())
+}
+
+fn run_supervised(name: &str, test: impl FnOnce()) -> Result<(), String> {
     if env::var_os("WASOS_IS01_CHILD").is_none() {
         let mut cmd = Command::new("timeout");
         cmd.args(["--signal=KILL", "15s"])
             .arg(env::current_exe().unwrap())
-            .args(["--exact", name, "--test-threads=1"]);
+            .args(["--exact", name, "--test-threads=1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         if env::args().any(|a| a == "--nocapture") {
             cmd.arg("--nocapture");
         }
-        let status = cmd.env("WASOS_IS01_CHILD", "1").status().unwrap();
-        assert!(status.success(), "{status}");
-        return;
+        let output = cmd
+            .env("WASOS_IS01_CHILD", "1")
+            .output()
+            .map_err(|err| format!("no se pudo lanzar supervisor para '{name}': {err}"))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if env::args().any(|a| a == "--nocapture") {
+            let _ = std::io::stdout().write_all(&output.stdout);
+            let _ = std::io::stderr().write_all(&output.stderr);
+        }
+        if !output.status.success() {
+            return Err(format!(
+                "supervisor falló para '{name}': {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                output.status
+            ));
+        }
+        return parse_libtest_exact_one(name, &stdout)
+            .map_err(|err| format!("{err}\nstdout:\n{stdout}\nstderr:\n{stderr}"));
     }
     test();
+    Ok(())
+}
+
+fn supervised(name: &str, test: impl FnOnce()) {
+    if let Err(err) = run_supervised(name, test) {
+        panic!("{err}");
+    }
+}
+
+#[test]
+fn supervised_rejects_nonexistent_test_name() {
+    let err = run_supervised("__wasos_nonexistent_supervised_test__", || {
+        panic!("no debe ejecutarse en el padre");
+    })
+    .unwrap_err();
+    assert!(
+        err.contains("ejecución supervisada inválida"),
+        "error inesperado ante nombre inexistente: {err}"
+    );
+    assert!(parse_libtest_exact_one("t", "test t ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out").is_ok());
+    assert!(
+        parse_libtest_exact_one(
+            "t",
+            "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out"
+        )
+        .is_err()
+    );
+    assert!(parse_libtest_exact_one("t", "test t ... ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out").is_err());
+    assert!(parse_libtest_exact_one("t", "test t ... ok").is_err());
 }
 
 fn live_children() -> Vec<u32> {
@@ -4741,41 +4819,51 @@ mod m32_fb03 {
         )
         .unwrap();
 
-        supervised("abi_process_dir_pick_list_and_cleanup_on_crash", || {
-            let host = wasos_app::boot_desktop().unwrap();
-            let origin = VerifiedOrigin::https("dirproc.example", None).unwrap();
-            let tab = host.open_tab(origin.clone()).unwrap();
-            host.activate_tab(tab).unwrap();
-            let s1 = host.tab_session(tab).unwrap();
-            let _surf = host
-                .create_tab_surface(tab, Rect::new(0, 56, 320, 240).unwrap())
-                .unwrap();
-            let loaded = host
-                .load_local_wasm(s1, origin, &wasm, 320, 240, None)
-                .unwrap();
-            host.queue_picked_dir(s1, &dir, wasos_protocol::FileRights::Read)
-                .unwrap();
-            let _ = host.focus_session(s1).unwrap();
-            let key = AbiEvent {
-                kind: AbiEventKind::KeyDown,
-                a: b'o' as u32,
-                b: 0,
-                c: 0,
-            };
-            let r1 = host
-                .step_abi_app(s1, loaded.instance, 1, 10, vec![key])
-                .unwrap();
-            assert_eq!(r1.logs, vec!["19", "08"], "logs={:?}", r1.logs);
-            assert_eq!(host.fs_active_dir_grants().unwrap(), 1);
-            assert_eq!(host.fs_stats().unwrap().active_grants, 1);
+        supervised(
+            "m32_fb03::abi_process_dir_pick_list_and_cleanup_on_crash",
+            || {
+                let host = wasos_app::boot_desktop().unwrap();
+                let origin = VerifiedOrigin::https("dirproc.example", None).unwrap();
+                let tab = host.open_tab(origin.clone()).unwrap();
+                host.activate_tab(tab).unwrap();
+                let s1 = host.tab_session(tab).unwrap();
+                let _surf = host
+                    .create_tab_surface(tab, Rect::new(0, 56, 320, 240).unwrap())
+                    .unwrap();
+                let loaded = host
+                    .load_local_wasm(s1, origin, &wasm, 320, 240, None)
+                    .unwrap();
+                let child_pid = host.abi_child_pid(s1, loaded.instance).unwrap().unwrap();
+                host.queue_picked_dir(s1, &dir, wasos_protocol::FileRights::Read)
+                    .unwrap();
+                let _ = host.focus_session(s1).unwrap();
+                let key = AbiEvent {
+                    kind: AbiEventKind::KeyDown,
+                    a: b'o' as u32,
+                    b: 0,
+                    c: 0,
+                };
+                let r1 = host
+                    .step_abi_app(s1, loaded.instance, 1, 10, vec![key])
+                    .unwrap();
+                assert_eq!(r1.logs, vec!["19", "08"], "logs={:?}", r1.logs);
+                assert_eq!(host.fs_active_dir_grants().unwrap(), 1);
+                assert_eq!(host.fs_stats().unwrap().active_grants, 1);
 
-            // Crash del hijo: el padre revoca tanto la carpeta como el archivo derivado.
-            let r2 = host.step_abi_app(s1, loaded.instance, 2, 20, vec![]);
-            assert!(r2.is_err());
-            assert_eq!(host.fs_active_dir_grants().unwrap(), 0);
-            assert_eq!(host.fs_stats().unwrap().active_grants, 0);
-            host.shutdown();
-        });
+                // Crash del hijo: exigir error específico, terminación efectiva y revocación en cascada.
+                let r2 = host.step_abi_app(s1, loaded.instance, 2, 20, vec![]);
+                assert_eq!(r2.unwrap_err(), AbiError::ExecutionFailed);
+                wait_no_pid(child_pid);
+                assert_eq!(host.fs_active_dir_grants().unwrap(), 0);
+                assert_eq!(host.fs_stats().unwrap().active_grants, 0);
+                assert_eq!(
+                    std::fs::read(dir.join("sub/pista.txt")).unwrap(),
+                    b"audio123"
+                );
+                host.shutdown();
+                assert!(live_children().is_empty());
+            },
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4847,8 +4935,8 @@ mod m32_fb03 {
                     ;; archivo local válido en Modo Estanco -> 10 bytes
                     (local.set $fh (call $dir_open_file (local.get $dh) (i32.const 64) (i32.const 9) (i32.const 0)))
                     (call $log_s (call $fs_read (local.get $fh) (i64.const 0) (i32.const 256) (i32.const 64)))
-                    ;; intento de exfiltración por fetch en Modo Estanco -> < 0
-                    (call $log_s (i32.wrap_i64 (call $fetch_start (i32.const 96) (i32.const 26) (i32.const 0) (i32.const 0) (i32.const 0))))
+                    ;; intento de exfiltración por fetch en Modo Estanco -> -5 (method=1 GET, url_ptr=96, url_len=26)
+                    (call $log_s (i32.wrap_i64 (call $fetch_start (i32.const 1) (i32.const 96) (i32.const 26) (i32.const 0) (i32.const 0))))
                   )
                 )
               )
@@ -4857,45 +4945,55 @@ mod m32_fb03 {
         )
         .unwrap();
 
-        supervised("abi_process_dir_escape_and_airgap_isolation_attack", || {
-            let host = wasos_app::boot_desktop().unwrap();
-            let origin = VerifiedOrigin::https("airdir.example", None).unwrap();
-            let tab = host.open_tab(origin.clone()).unwrap();
-            host.activate_tab(tab).unwrap();
-            let s1 = host.tab_session(tab).unwrap();
-            let _surf = host
-                .create_tab_surface(tab, Rect::new(0, 56, 320, 240).unwrap())
-                .unwrap();
-            let loaded = host
-                .load_local_wasm(s1, origin, &wasm, 320, 240, None)
-                .unwrap();
-            host.set_session_airgap(s1, true);
-            host.queue_picked_dir(s1, &dir, wasos_protocol::FileRights::Read)
-                .unwrap();
-            let _ = host.focus_session(s1).unwrap();
-            let key = AbiEvent {
-                kind: AbiEventKind::KeyDown,
-                a: b'o' as u32,
-                b: 0,
-                c: 0,
-            };
-            let r1 = host
-                .step_abi_app(s1, loaded.instance, 1, 10, vec![key])
-                .unwrap();
-            assert_eq!(r1.logs.len(), 6, "logs={:?}", r1.logs);
-            assert_eq!(r1.logs[0], "-3");
-            assert_eq!(r1.logs[1], "-3");
-            assert_eq!(r1.logs[2], "-3");
-            assert_eq!(r1.logs[3], "-5");
-            assert_eq!(r1.logs[4], "10");
-            assert!(
-                r1.logs[5].starts_with('-'),
-                "fetch debió bloquearse en ESTANCO: {:?}",
-                r1.logs
-            );
-            assert_eq!(std::fs::read(&secret).unwrap(), b"TOPSECRET");
-            host.shutdown();
-        });
+        supervised(
+            "m32_fb03::abi_process_dir_escape_and_airgap_isolation_attack",
+            || {
+                let host = wasos_app::boot_desktop().unwrap();
+                let origin = VerifiedOrigin::https("airdir.example", None).unwrap();
+                let tab = host.open_tab(origin.clone()).unwrap();
+                host.activate_tab(tab).unwrap();
+                let s1 = host.tab_session(tab).unwrap();
+                let _surf = host
+                    .create_tab_surface(tab, Rect::new(0, 56, 320, 240).unwrap())
+                    .unwrap();
+                let loaded = host
+                    .load_local_wasm(s1, origin, &wasm, 320, 240, None)
+                    .unwrap();
+                let child_pid = host.abi_child_pid(s1, loaded.instance).unwrap().unwrap();
+                host.set_session_airgap(s1, true);
+                host.queue_picked_dir(s1, &dir, wasos_protocol::FileRights::Read)
+                    .unwrap();
+                let _ = host.focus_session(s1).unwrap();
+                let key = AbiEvent {
+                    kind: AbiEventKind::KeyDown,
+                    a: b'o' as u32,
+                    b: 0,
+                    c: 0,
+                };
+                let r1 = host
+                    .step_abi_app(s1, loaded.instance, 1, 10, vec![key])
+                    .unwrap();
+                assert_eq!(r1.logs.len(), 6, "logs={:?}", r1.logs);
+                assert_eq!(r1.logs[0], "-3");
+                assert_eq!(r1.logs[1], "-3");
+                assert_eq!(r1.logs[2], "-3");
+                assert_eq!(r1.logs[3], "-5");
+                assert_eq!(r1.logs[4], "10");
+                assert_eq!(
+                    r1.logs[5], "-5",
+                    "fetch debió bloquearse por política ESTANCO (-5): {:?}",
+                    r1.logs
+                );
+                assert_eq!(std::fs::read(&secret).unwrap(), b"TOPSECRET");
+                assert_eq!(std::fs::read(dir.join("local.txt")).unwrap(), b"ok-offline");
+                assert_eq!(host.close_tab(tab), Ok(true));
+                wait_no_pid(child_pid);
+                assert_eq!(host.fs_active_dir_grants().unwrap(), 0);
+                assert_eq!(host.fs_stats().unwrap().active_grants, 0);
+                host.shutdown();
+                assert!(live_children().is_empty());
+            },
+        );
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&out);
     }
@@ -5370,6 +5468,16 @@ mod aot01_process {
         host
     }
 
+    fn boot_with_aot_and_key(cache_dir: &Path, key_path: &Path, limits: AotCacheLimits) -> Host {
+        let host = Host::default();
+        host.install_shell().unwrap();
+        host.install_cache().unwrap();
+        host.install_abi_process().unwrap();
+        host.enable_aot_cache_with_key(cache_dir, key_path, limits)
+            .unwrap();
+        host
+    }
+
     #[test]
     fn abi_aot_cache_hit_and_fast_reopen() {
         supervised("aot01_process::abi_aot_cache_hit_and_fast_reopen", || {
@@ -5496,7 +5604,9 @@ mod aot01_process {
                 let st1 = host.aot_cache_stats().unwrap().unwrap();
                 assert!(st1.rejections >= 1);
 
-                // 2) Envoltorio forjado con BLAKE3 válido sobre cuerpo basura -> Wasmtime lo rechaza y recompila.
+                // 2) Envoltorio forjado con MAC inválido ([0x55; 32]) sobre cuerpo basura ->
+                //    AotDiskCache lo rechaza en parse_envelope (BLAKE3 con clave), incrementa
+                //    rejections y recompila de forma segura desde el .wasm verificado.
                 let garbage = b"NOT-A-VALID-CWASM-ELF-IMAGE";
                 let mut forged = Vec::with_capacity(108 + garbage.len());
                 forged.extend_from_slice(b"WASAO01\0");
@@ -5504,12 +5614,10 @@ mod aot01_process {
                 forged.extend_from_slice(&raw_good[8..40]); // wasm_blake3 real
                 forged.extend_from_slice(&fp_default); // engine_fp real
                 forged.extend_from_slice(&(garbage.len() as u32).to_le_bytes());
-                // Recalcular BLAKE3 usando la API pública de wasos-cache? Reconstruir en disco y reabrir host:
-                // Cambiamos un byte del body sin actualizar el hash en un caso previo, y aquí verificamos
-                // el rechazo de fingerprint incompatible en cabecera.
-                forged.extend_from_slice(&[0x55u8; 32]);
+                forged.extend_from_slice(&[0x55u8; 32]); // MAC con clave inválido
                 forged.extend_from_slice(garbage);
                 fs::write(&path, &forged).unwrap();
+                let st_forged_before = host.aot_cache_stats().unwrap().unwrap();
                 let inst = host.spawn_abi_app(s, &w1, 1, 1).unwrap();
                 assert_eq!(
                     host.step_abi_app(s, inst, 16, 48, vec![])
@@ -5520,6 +5628,15 @@ mod aot01_process {
                     expected_px
                 );
                 host.destroy_abi_app(s, inst).unwrap();
+                let st_forged_after = host.aot_cache_stats().unwrap().unwrap();
+                assert!(
+                    st_forged_after.rejections > st_forged_before.rejections,
+                    "debe incrementar rejections ante envoltorio forjado: before={st_forged_before:?}, after={st_forged_after:?}"
+                );
+                assert_eq!(
+                    st_forged_after.hits, st_forged_before.hits,
+                    "un envoltorio forjado nunca debe contabilizarse como hit"
+                );
 
                 // 3) Fingerprint distinto en cabecera -> rechazo fail-closed + recompilación.
                 raw_good[40..72].fill(0x99);
@@ -5596,6 +5713,133 @@ mod aot01_process {
                 let _ = fs::remove_file(&sentinel);
                 let _ = fs::remove_dir_all(&cache_dir);
                 let _ = fs::remove_dir_all(&quota_dir);
+            },
+        );
+    }
+
+    #[test]
+    fn abi_aot_cache_swapped_module_rejected_on_restart() {
+        supervised(
+            "aot01_process::abi_aot_cache_swapped_module_rejected_on_restart",
+            || {
+                let cache_dir = temp_cache_dir("swap_e2e_cache");
+                let state_dir = temp_cache_dir("swap_e2e_state");
+                let key_path = state_dir.join("aot.key");
+                let w_good = heavy_compile_wasm(16, 111);
+                let w_other = heavy_compile_wasm(16, 222);
+                let origin = VerifiedOrigin::https("aot-swap.wasos.local", None).unwrap();
+
+                let host1 = boot_with_aot_and_key(&cache_dir, &key_path, AotCacheLimits::default());
+                let tab = host1.open_tab(origin.clone()).unwrap();
+                let s = host1.tab_session(tab).unwrap();
+                let fp = host1.abi_aot_engine_fingerprint(Some(s)).unwrap();
+
+                let inst_good = host1.spawn_abi_app(s, &w_good, 1, 1).unwrap();
+                let px_good = host1
+                    .step_abi_app(s, inst_good, 16, 16, vec![])
+                    .unwrap()
+                    .presented
+                    .unwrap()
+                    .2;
+                host1.destroy_abi_app(s, inst_good).unwrap();
+
+                let inst_other = host1.spawn_abi_app(s, &w_other, 1, 1).unwrap();
+                let px_other = host1
+                    .step_abi_app(s, inst_other, 16, 32, vec![])
+                    .unwrap()
+                    .presented
+                    .unwrap()
+                    .2;
+                host1.destroy_abi_app(s, inst_other).unwrap();
+                assert_ne!(px_good, px_other);
+
+                let path_good = host1.aot_cache_artifact_path(&w_good, fp).unwrap().unwrap();
+                let path_other = host1
+                    .aot_cache_artifact_path(&w_other, fp)
+                    .unwrap()
+                    .unwrap();
+                let raw_good = fs::read(&path_good).unwrap();
+                let raw_other = fs::read(&path_other).unwrap();
+                host1.shutdown();
+
+                // Ataque: sustituir el artefacto de w_good por el cuerpo real compilado de w_other
+                // manteniendo la cabecera de w_good (y luego probando también copiar raw_other íntegro).
+                let mut swapped = Vec::with_capacity(108 + raw_other.len() - 108);
+                swapped.extend_from_slice(&raw_good[..72]);
+                swapped.extend_from_slice(&raw_other[72..]); // len + mac + body reales de w_other
+                fs::write(&path_good, &swapped).unwrap();
+
+                let host2 = boot_with_aot_and_key(&cache_dir, &key_path, AotCacheLimits::default());
+                let rej_after_open = host2.aot_cache_stats().unwrap().unwrap().rejections;
+                assert!(
+                    rej_after_open >= 1,
+                    "debe rechazar w_good manipulado en scan_root"
+                );
+                assert!(!path_good.exists());
+
+                let tab2 = host2.open_tab(origin.clone()).unwrap();
+                let s2 = host2.tab_session(tab2).unwrap();
+                let inst2 = host2.spawn_abi_app(s2, &w_good, 1, 1).unwrap();
+                let px_got = host2
+                    .step_abi_app(s2, inst2, 16, 16, vec![])
+                    .unwrap()
+                    .presented
+                    .unwrap()
+                    .2;
+                assert_eq!(
+                    px_got, px_good,
+                    "nunca debe ejecutarse w_other en lugar de w_good"
+                );
+                assert_ne!(px_got, px_other);
+                host2.destroy_abi_app(s2, inst2).unwrap();
+
+                // Copiar directamente el sobre íntegro válido de w_other sobre path_good también se rechaza.
+                let host2_path_good = host2.aot_cache_artifact_path(&w_good, fp).unwrap().unwrap();
+                host2.shutdown();
+                fs::write(&host2_path_good, &raw_other).unwrap();
+
+                let host3 = boot_with_aot_and_key(&cache_dir, &key_path, AotCacheLimits::default());
+                assert!(host3.aot_cache_stats().unwrap().unwrap().rejections >= 1);
+                let tab3 = host3.open_tab(origin).unwrap();
+                let s3 = host3.tab_session(tab3).unwrap();
+                let inst3 = host3.spawn_abi_app(s3, &w_good, 1, 1).unwrap();
+                let px_got3 = host3
+                    .step_abi_app(s3, inst3, 16, 16, vec![])
+                    .unwrap()
+                    .presented
+                    .unwrap()
+                    .2;
+                assert_eq!(px_got3, px_good);
+                // w_other sigue siendo hit válido entre reinicios con la clave fuera de caché.
+                let hits_before = host3.aot_cache_stats().unwrap().unwrap().hits;
+                let inst_o3 = host3.spawn_abi_app(s3, &w_other, 1, 1).unwrap();
+                let px_o3 = host3
+                    .step_abi_app(s3, inst_o3, 16, 32, vec![])
+                    .unwrap()
+                    .presented
+                    .unwrap()
+                    .2;
+                assert_eq!(px_o3, px_other);
+                assert_eq!(
+                    host3.aot_cache_stats().unwrap().unwrap().hits,
+                    hits_before + 1
+                );
+                host3.destroy_abi_app(s3, inst_o3).unwrap();
+                host3.destroy_abi_app(s3, inst3).unwrap();
+                host3.shutdown();
+
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    let key_mode = fs::symlink_metadata(&key_path).unwrap().mode() & 0o777;
+                    let dir_mode = fs::symlink_metadata(&cache_dir).unwrap().mode() & 0o777;
+                    assert_eq!(key_mode, 0o600);
+                    assert_eq!(dir_mode, 0o700);
+                }
+
+                assert!(live_children().is_empty());
+                let _ = fs::remove_dir_all(&cache_dir);
+                let _ = fs::remove_dir_all(&state_dir);
             },
         );
     }
@@ -6078,6 +6322,9 @@ mod thr01_tests {
                 let safe_s = SessionId(701);
                 let safe_id = mgr.spawn(safe_s, &interactive_wasm(), 4, 4).unwrap();
 
+                let parent_threads_before =
+                    thread_count_from_status(&fs::read_to_string("/proc/self/status").unwrap());
+
                 let bomb_s = SessionId(702);
                 let bomb_id = mgr.spawn(bomb_s, &fork_bomb_wasm(), 4, 4).unwrap();
                 let bomb_pid = mgr.child_pid(bomb_s, bomb_id).unwrap();
@@ -6086,16 +6333,59 @@ mod thr01_tests {
                 let bomb_limits = fs::read_to_string(format!("/proc/{bomb_pid}/limits")).unwrap();
                 assert_eq!(parse_limit(&bomb_limits, "Max processes"), Some((0, 0)));
 
+                // Muestrear pico real de hilos y RSS durante todo el step_frame de la fork-bomb.
+                let stop_sampler = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let stop_flag = std::sync::Arc::clone(&stop_sampler);
+                let sampler = thread::spawn(move || {
+                    let mut peak_threads = 0u32;
+                    let mut peak_rss_kb = 0u64;
+                    while !stop_flag.load(std::sync::atomic::Ordering::Acquire) {
+                        if let Ok(st) = fs::read_to_string(format!("/proc/{bomb_pid}/status")) {
+                            if let Some(t) =
+                                status_field(&st, "Threads:").and_then(|v| v.parse::<u32>().ok())
+                            {
+                                peak_threads = peak_threads.max(t);
+                            }
+                            for key in ["VmRSS:", "VmHWM:"] {
+                                if let Some(kb) = status_field(&st, key)
+                                    .and_then(|v| v.split_whitespace().next())
+                                    .and_then(|v| v.parse::<u64>().ok())
+                                {
+                                    peak_rss_kb = peak_rss_kb.max(kb);
+                                }
+                            }
+                        }
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    (peak_threads, peak_rss_kb)
+                });
+
                 let rep = mgr.step_frame(bomb_s, bomb_id, 16, 10, vec![]).unwrap();
+                stop_sampler.store(true, std::sync::atomic::Ordering::Release);
+                let (peak_threads, peak_rss_kb) = sampler.join().unwrap();
                 assert_eq!(rep.logs, vec!["cap"]);
+                assert!(
+                    peak_threads <= 2 + 2,
+                    "pico de hilos excedido durante fork-bomb: {peak_threads}"
+                );
+                assert!(
+                    peak_rss_kb <= 512 * 1024,
+                    "pico de RSS excesivo durante fork-bomb: {peak_rss_kb} KiB"
+                );
                 let bomb_status_after =
                     fs::read_to_string(format!("/proc/{bomb_pid}/status")).unwrap();
                 assert!(thread_count_from_status(&bomb_status_after) <= 2 + 2);
                 mgr.destroy(bomb_s, bomb_id).unwrap();
                 wait_no_pid(bomb_pid);
 
-                // Pestaña sana vecina sigue intacta.
+                // Pestaña sana vecina sigue intacta y con latencia acotada.
+                let t0 = Instant::now();
                 assert!(mgr.step_frame(safe_s, safe_id, 16, 20, vec![]).is_ok());
+                let safe_latency = t0.elapsed();
+                assert!(
+                    safe_latency < Duration::from_millis(500),
+                    "latencia excesiva en pestaña vecina tras fork-bomb: {safe_latency:?}"
+                );
 
                 // 3) Bucle infinito en worker cortado por epoch_interruption (join devuelve -2).
                 let spin_s = SessionId(703);
@@ -6151,8 +6441,24 @@ mod thr01_tests {
                 wait_no_pid(kill_pid);
                 assert!(mgr.step_frame(safe_s, safe_id, 16, 100, vec![]).is_ok());
 
+                // 7) Recuperación de cuotas: una nueva sesión multihilo vuelve a ejecutarse bien
+                //    y no quedan hilos ni procesos residuales en el padre ni hijos.
+                let rec_s = SessionId(707);
+                let rec_id = mgr.spawn(rec_s, &parallel_barrier_wasm(), 4, 2).unwrap();
+                let rec_pid = mgr.child_pid(rec_s, rec_id).unwrap();
+                let rec_rep = mgr.step_frame(rec_s, rec_id, 16, 110, vec![]).unwrap();
+                assert!(rec_rep.presented.is_some());
+                mgr.destroy(rec_s, rec_id).unwrap();
+                wait_no_pid(rec_pid);
+
                 mgr.clear_all();
                 assert!(live_children().is_empty());
+                let parent_threads_after =
+                    thread_count_from_status(&fs::read_to_string("/proc/self/status").unwrap());
+                assert!(
+                    parent_threads_after <= parent_threads_before + 1,
+                    "hilos residuales en padre: before={parent_threads_before}, after={parent_threads_after}"
+                );
             },
         );
     }

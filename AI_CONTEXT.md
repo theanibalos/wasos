@@ -58,7 +58,7 @@
 - `manifest.rs` (171 líneas): `ManifestError`, `ManifestResource`, `ResourceManifest`
 - `media.rs` (1618 líneas): `MediaDecoderId`, `MediaTrackId`, `MediaFrameLeaseId`, `MediaGeneration`, `MediaContainerFormat`, `MediaTrackKind`, `MediaCodec`, `MediaPixelFormat` (+28)
 - `nav.rs` (149 líneas): `NavMode`, `NavGeneration`, `NavError`, `AppRoute`, `HistoryEntry`, `NavLimits`
-- `net.rs` (1027 líneas): `EgressMode`, `NetError`, `NetUrl`, `NetMethod`, `RequestKind`, `NetRequest`, `NetResponse`, `NetLimits` (+24)
+- `net.rs` (1039 líneas): `EgressMode`, `NetError`, `NetUrl`, `NetMethod`, `RequestKind`, `NetRequest`, `NetResponse`, `NetLimits` (+24)
 - `shell.rs` (288 líneas): `TabId`, `ShellError`, `BackgroundTabPolicy`, `BackgroundTabScheduler`, `Rect`, `VerifiedOrigin`
 - `storage.rs` (169 líneas): `StorageError`, `StorageLimits`, `StorageStats`, `StorageKey`, `StorageBridge`, `StorageAbiBridge`
 - `surface.rs` (127 líneas): `SurfaceId`, `ColorRgba`, `DrawCommand`, `SurfaceError`, `SurfaceLimits`
@@ -68,8 +68,8 @@
 ## Ensamblaje y fachada `Host` (`crates/wasos-app/src/`)
 
 - `crates/wasos-app/src/lib.rs` (23 líneas): fachada pública y re-exportaciones.
-- `crates/wasos-app/src/wiring/`: `abi.rs` (2323), `audio.rs` (260), `blocks.rs` (291), `cache.rs` (177), `data.rs` (123), `display.rs` (25), `fs.rs` (169), `gpu.rs` (665), `https.rs` (83), `input.rs` (154), `media.rs` (308), `mod.rs` (340), `nav.rs` (97), `net.rs` (322), `shell.rs` (79), `storage.rs` (95), `surface.rs` (133), `worker.rs` (39)
-- `crates/wasos-app/src/desktop/` (4406 líneas)
+- `crates/wasos-app/src/wiring/`: `abi.rs` (2323), `audio.rs` (260), `blocks.rs` (291), `cache.rs` (187), `data.rs` (123), `display.rs` (25), `fs.rs` (169), `gpu.rs` (665), `https.rs` (83), `input.rs` (154), `media.rs` (308), `mod.rs` (340), `nav.rs` (97), `net.rs` (322), `shell.rs` (79), `storage.rs` (95), `surface.rs` (133), `worker.rs` (39)
+- `crates/wasos-app/src/desktop/` (4438 líneas)
 - `crates/wasos-app/src/serve.rs` (33 líneas)
 - `crates/wasos-app/src/main.rs` (126 líneas)
 - `crates/wasos-app/src/host/`:
@@ -77,7 +77,7 @@
   - `audio.rs` (128 líneas): trait `AudioBackend`; pub fn `has_audio_backend`, `audio_stats`, `audio_drain_stream`, `audio_drain_all`, `set_audio_session_muted`, `toggle_audio_session_muted` (+6)
   - `blocks.rs` (559 líneas): trait `BlocksBackend`; pub fn `blocks_stats`, `blocks_session_bytes`, `read_block`, `set_blocks_async_limits`, `set_blocks_compression_limits`, `blocks_compression_limits` (+25)
   - `browser.rs` (462 líneas): pub fn `navigate_and_load_wasm`, `load_wasm_without_nav`, `load_local_wasm`, `manifest_url_for_app`, `auto_mount_manifest`, `mount_manifest_bytes` (+2)
-  - `cache.rs` (253 líneas): trait `CacheBackend`; pub fn `cache_stats`, `cache_begin_stage`, `cache_write_stage`, `cache_commit_stage`, `cache_put_verified`, `cache_put_verified_evicting` (+10)
+  - `cache.rs` (270 líneas): trait `CacheBackend`; pub fn `cache_stats`, `cache_begin_stage`, `cache_write_stage`, `cache_commit_stage`, `cache_put_verified`, `cache_put_verified_evicting` (+11)
   - `data.rs` (172 líneas): trait `DataBackend`; pub fn `data_plane_stats`, `session_buffer_bytes`, `allocate_buffer`, `write_buffer`, `read_buffer`, `seal_buffer` (+5)
   - `display.rs` (46 líneas): trait `DisplayBackend`; pub fn `display_stats`, `remove_display`
   - `fs.rs` (1348 líneas): trait `FsBackend`; pub fn `fs_stats`, `fs_active_dir_grants`, `grant_dir`, `list_dir`, `open_dir_file`, `revoke_dir` (+18)

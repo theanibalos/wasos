@@ -23,7 +23,7 @@ La aprobación humana de publicación se registra por separado en [DECISION_PUBL
 
 ## 2. Mitigaciones JIT, kernel y canal lateral
 
-- **Sin WASI ambiental por defecto (`WASI01`):** lista blanca estricta de imports `wasos_v0` (`66` imports con `GP07`). El shim `wasi-lite` (`wasi_snapshot_preview1`, 8 funciones sin disco ni red) está desactivado por defecto (`AbiLimits::wasi_lite == false`) y solo se habilita por pestaña desde el host (`Ctrl+Shift+U`).
+- **Sin WASI ambiental por defecto (`WASI01`):** lista blanca estricta de imports `wasos_v0` (`69` imports en `validate.rs`: `67` estándar + `thread_spawn`/`thread_join` de `THR01`). El shim `wasi-lite` (`wasi_snapshot_preview1`, 8 funciones sin disco ni red) está desactivado por defecto (`AbiLimits::wasi_lite == false`) y solo se habilita por pestaña desde el host (`Ctrl+Shift+U`).
 - **Aislamiento de proceso por pestaña/origen (`M31`):** proveedor `wasos-abi-process (20)` por defecto en escritorio (`UI02`), sin fallback local al motor en proceso.
 - **Confinamiento Linux (`M32`, `GP08`):**
   - `wasos-abi-child`: `seccomp-bpf` estricto con incremento exacto `parent + 1` (`LX00`), lista blanca de descriptores (`0,1,2` + `memfd` sellados `3,4` + `memfd` AOT `5` en `AOT02`), capacidades en cero, `PR_SET_NO_NEW_PRIVS`, `PR_SET_DUMPABLE=0`, `RLIMIT_CORE=0` (`LX01`), namespaces `user`/`net`/`mnt`/`pid` vía `clone3` + `pivot_root` en `tmpfs` solo lectura sin degradación (`LX02`), y presupuestos agregados (`LX03`).
@@ -59,7 +59,9 @@ La primera orden imprime los IDs registrados y termina antes de SDL, del almacen
 - Hilos invitados (`THR01`): `0` por defecto (memoria compartida rechazada), `4` en perfil pesado (máximo `8` configurable).
 - Tamaño `.wasm`: `8 MiB` (`8_388_608` B) por defecto; `32 MiB` en perfil pesado.
 - Límite agregado de superficies: `64 MiB` (`67_108_864` B).
-- IPC v1: control `64 KiB`, datos grandes `8 MiB - 20 B`, `0 B` RGBA en canal de control usando `memfd` (`M32`).
+- Cómputo GPU (`GP08`): `8` dispatches/frame · `256` workgroups/dim · `4_096` totales por defecto (perfil pesado: `64` / `1_024` / `65_536`).
+- Caché AOT verificada (`AOT01` / `AOT02`): envoltorio `WASAO02\0` autenticado con BLAKE3 keyed-MAC (clave de 256 bits en `$XDG_STATE_HOME/wasos/aot.key`, modo `0600` fuera de `~/.cache`), artefacto máx. `128 MiB`, caché total `512 MiB` (`64` entradas máx.), entrega *zero-copy* por `memfd` sellado (`ABI_AOT_FD = 5`) en Linux `x86_64`; `MAX_ABI_AOT_IPC_BYTES = 164 MiB` solo para `OP_SPAWN`/`OP_REP_SPAWN_OK`/`OP_REP_PRECOMPILE_OK`.
+- IPC v1: control `64 KiB`, datos grandes `66 MiB` (`MAX_ABI_IPC_BYTES`), `0 B` RGBA en canal de control usando `memfd` (`M32`); IPC GPU `65 MiB` (`GP06`).
 - Auxiliar multimedia 4K: `RLIMIT_AS = 1024 MiB`, `RLIMIT_CPU = 14400 s` (`MED08`).
 - Evidencias de referencia: [M32](evidence/M32.md) y [M33](evidence/M33.md).
 

@@ -43,14 +43,14 @@ Si portas crates de Rust/C que necesitan `Vec`, `String` o `Box` sin WASI ni `st
 - **`Canvas`:** además de `clear`, `set_pixel` y `fill_rect`, dispone de `copy_within` (copia interna con soporte de solapamiento vertical y horizontal sin heap), `scroll_y`, `blit_row`, `get_pixel`, `pixels` y `pixels_mut`.
 - **`gpu` (`GP07`):** además de los pipelines gráficos clásicos, dispone de `BufferUsage::Storage`, `TextureFormat::Depth32Float`, `BindEntryKind` / `BindGroupEntry`, `create_render_target`, `create_bind_group`, `create_bind_group_pipeline`, `create_compute_pipeline` y los comandos `CommandBuffer::{begin_render_pass_offscreen, end_render_pass, set_viewport, set_bind_group, begin_compute_pass, set_compute_pipeline, dispatch_workgroups, end_compute_pass}` (con validación Naga y `CompareFunction::LessEqual` para aristas CAD coplanares sin *z-fighting*).
 
-## 3. Mapa completo de los 66 imports de `wasos_v0`
+## 3. Mapa completo de los 67 imports estándar de `wasos_v0`
 
-Todos están envueltos de forma segura en `wasos-sdk` (`wasos-sdk/src/raw.rs` + `wasos-sdk/src/lib.rs`).
+Todos están envueltos de forma segura en `wasos-sdk` (`wasos-sdk/src/raw.rs` + `wasos-sdk/src/lib.rs`). El validador del host (`validate.rs`) admite además `thread_spawn` y `thread_join` (total **69**) únicamente bajo perfil pesado con `wasm-threads` (`THR01`).
 
 | Módulo `wasos_sdk` | Imports `wasos_v0` | Total | Notas |
 | --- | --- | --- | --- |
 | Raíz | `surface_present`, `time_now_ms`, `log`, `nav_request` | 4 | Helpers: `App`, `export_app!`, `use_default_allocator!`, `Canvas` (`copy_within`, `scroll_y`, `blit_row`), `rgba`, `heap` |
-| `input` | `input_poll`, `gamepad_state` | 2 | `input::poll() -> Option<Event>`, `input::gamepad_state(pad)` |
+| `input` | `input_poll`, `input_capture`, `gamepad_state` | 3 | `input::poll() -> Option<Event>`, `input::capture(enable)`, `input::gamepad_state(pad)` |
 | `gpu` | `gpu_create_buffer`, `gpu_write_buffer`, `gpu_create_texture`, `gpu_write_texture`, `gpu_create_texture_pipeline`, `gpu_create_render_target`, `gpu_create_bind_group`, `gpu_create_bind_group_pipeline`, `gpu_create_compute_pipeline`, `gpu_create_shader`, `gpu_create_pipeline`, `gpu_submit`, `gpu_destroy` | 13 | Vulkan/wgpu + WGSL en `--gpu-child` confinado; `CommandBuffer`, `VertexLayout`, `BufferUsage::Storage`, `TextureFormat::Depth32Float`, `BindGroupEntry`, `PIPELINE_*`, render targets offscreen y cómputo WGSL |
 | `resources` | `resource_info`, `resource_read_start`, `resource_read_poll`, `resource_read_cancel` | 4 | Recursos grandes verificados con manifiesto `.wasman` |
 | `audio` | `audio_open`, `audio_write_pcm`, `audio_clock_ms`, `audio_close` | 4 | Salida PCM aislada por sesión |
@@ -79,6 +79,7 @@ Todos están envueltos de forma segura en `wasos-sdk` (`wasos-sdk/src/raw.rs` + 
 | `10` | `ImeCancel` | — |
 | `11` | `GamepadButton { index, button, state }` | `a=mando`, `b=botón`, `c=estado` |
 | `12` | `GamepadAxis { index, axis, value }` | `a=mando`, `b=eje`, `c=-1000..=1000` |
+| `13` | `MouseDelta { dx, dy }` | `a=dx (i32)`, `b=dy (i32)` |
 
 ### Códigos de tecla útiles (`KeyDown` / `KeyUp`)
 - `1` = Izquierda / `A`

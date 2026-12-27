@@ -2174,4 +2174,270 @@ mod loopback_only_tests {
         host.close_tab(victim_tab).unwrap();
         host.close_tab(neighbor_tab).unwrap();
     }
+
+    #[test]
+    fn controlled_network_airgap_and_loopback_socket_observer() {
+        use std::net::{TcpListener, UdpSocket};
+
+        // Observador UDP independiente (simula DNS externo en 127.0.0.1).
+        let dns_sock = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        dns_sock
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let dns_addr = dns_sock.local_addr().unwrap();
+        let stop_obs = Arc::new(AtomicBool::new(false));
+        let dns_packets = Arc::new(AtomicUsize::new(0));
+        let dns_stop = stop_obs.clone();
+        let dns_count = dns_packets.clone();
+        let dns_thread = thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            while !dns_stop.load(Ordering::Acquire) {
+                match dns_sock.recv_from(&mut buf) {
+                    Ok((n, src)) if n > 0 => {
+                        dns_count.fetch_add(1, Ordering::SeqCst);
+                        let _ = dns_sock.send_to(b"OK", src);
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        // Observador TCP independiente (simula destino HTTP externo en 127.0.0.1).
+        let tcp_listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        tcp_listener.set_nonblocking(true).unwrap();
+        let tcp_addr = tcp_listener.local_addr().unwrap();
+        let tcp_conns = Arc::new(AtomicUsize::new(0));
+        let tcp_bytes = Arc::new(AtomicUsize::new(0));
+        let tcp_stop = stop_obs.clone();
+        let tcp_c = tcp_conns.clone();
+        let tcp_b = tcp_bytes.clone();
+        let tcp_thread = thread::spawn(move || {
+            while !tcp_stop.load(Ordering::Acquire) {
+                match tcp_listener.accept() {
+                    Ok((mut stream, _)) => {
+                        tcp_c.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+                        let mut buf = [0u8; 256];
+                        if let Ok(n) = stream.read(&mut buf) {
+                            tcp_b.fetch_add(n, Ordering::SeqCst);
+                        }
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        struct UdpProbeDns {
+            dns_addr: SocketAddr,
+            entries: BTreeMap<String, Vec<IpAddr>>,
+        }
+
+        impl FetchDnsResolver for UdpProbeDns {
+            fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, FetchError> {
+                let sock = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+                sock.set_read_timeout(Some(Duration::from_millis(200)))
+                    .unwrap();
+                let _ = sock.send_to(host.as_bytes(), self.dns_addr);
+                let mut buf = [0u8; 16];
+                let _ = sock.recv_from(&mut buf);
+                self.entries
+                    .get(&host.to_ascii_lowercase())
+                    .cloned()
+                    .ok_or(FetchError::TransportFailed)
+            }
+        }
+
+        struct TcpProbeTransport {
+            target_addr: SocketAddr,
+        }
+
+        impl FetchTransport for TcpProbeTransport {
+            fn send_fetch(
+                &self,
+                _resolved: SocketAddr,
+                req: &FetchRequest,
+                _limits: FetchLimits,
+                cancelled: &AtomicBool,
+            ) -> Result<(u16, Option<String>, Vec<u8>), FetchError> {
+                let mut stream = TcpStream::connect(self.target_addr)
+                    .map_err(|_| FetchError::TransportFailed)?;
+                let req_line = format!(
+                    "GET {} HTTP/1.1\r\nHost: {}\r\n\r\n",
+                    req.url.path_and_query(),
+                    req.url.host()
+                );
+                stream
+                    .write_all(req_line.as_bytes())
+                    .map_err(|_| FetchError::TransportFailed)?;
+                stream.flush().map_err(|_| FetchError::TransportFailed)?;
+                if req.url.path_and_query().contains("/slow") {
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while !cancelled.load(Ordering::Acquire) && Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    return Err(FetchError::Cancelled);
+                }
+                let mut resp = [0u8; 64];
+                let _ = stream.read(&mut resp);
+                Ok((200, Some("text/plain".to_owned()), b"real-tcp-ok".to_vec()))
+            }
+        }
+
+        let mut dns_entries = BTreeMap::new();
+        dns_entries.insert(
+            "evil.example".to_owned(),
+            vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+        );
+        dns_entries.insert(
+            "good.example".to_owned(),
+            vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 35))],
+        );
+        let host = wasos_app::boot().unwrap();
+        host.set_net_fetch_dns_resolver(Arc::new(UdpProbeDns {
+            dns_addr,
+            entries: dns_entries,
+        }))
+        .unwrap();
+        host.set_net_fetch_transport(Arc::new(TcpProbeTransport {
+            target_addr: tcp_addr,
+        }))
+        .unwrap();
+
+        let port = free_loopback_port();
+        let victim_origin = VerifiedOrigin::http_loopback("127.0.0.1", Some(port)).unwrap();
+        let neighbor_origin = VerifiedOrigin::https("good.example", None).unwrap();
+        let victim_tab = host.open_tab(victim_origin.clone()).unwrap();
+        let neighbor_tab = host.open_tab(neighbor_origin.clone()).unwrap();
+        let victim = host.tab_session(victim_tab).unwrap();
+        let neighbor = host.tab_session(neighbor_tab).unwrap();
+        host.host_navigate(
+            victim,
+            victim_origin.clone(),
+            wasos_protocol::AppRoute::parse("/index.wasm").unwrap(),
+        )
+        .unwrap();
+        host.host_navigate(
+            neighbor,
+            neighbor_origin,
+            wasos_protocol::AppRoute::parse("/index.wasm").unwrap(),
+        )
+        .unwrap();
+
+        // Levantar servicio local + fetch real lento, luego cortar con ESTANCO.
+        let wasm = local_server_echo_wasm("127.0.0.1", port);
+        let inst = host
+            .load_local_wasm(victim, victim_origin, &wasm, 64, 64, None)
+            .unwrap()
+            .instance;
+        host.set_session_egress_mode(victim, EgressMode::LoopbackOnly);
+        host.allow_local_port(victim, port).unwrap();
+        let _ = host.step_abi_app(victim, inst, 16, 16, Vec::new()).unwrap();
+        assert_eq!(host.local_server_stats().unwrap().active_listeners, 1);
+
+        // Conceder brevemente en Standard, iniciar conexión TCP real pendiente y pasar a ESTANCO.
+        host.set_session_egress_mode(victim, EgressMode::Standard);
+        host.allow_net_destination(victim, "evil.example", 443)
+            .unwrap();
+        let _slow = host
+            .start_dynamic_fetch(
+                victim,
+                FetchRequest::new(
+                    NetUrl::parse_https("https://evil.example/slow").unwrap(),
+                    FetchMethod::Get,
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            )
+            .unwrap();
+        let wait_conn = Instant::now() + Duration::from_secs(2);
+        while tcp_conns.load(Ordering::SeqCst) == 0 && Instant::now() < wait_conn {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(tcp_conns.load(Ordering::SeqCst), 1);
+
+        assert_eq!(
+            host.set_session_egress_mode(victim, EgressMode::Airgap),
+            EgressMode::Airgap
+        );
+        assert_eq!(host.fetch_stats().unwrap().inflight_requests, 0);
+        assert_eq!(host.local_server_stats().unwrap().active_listeners, 0);
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+
+        // Línea base independiente tras entrar en ESTANCO.
+        let dns_base = dns_packets.load(Ordering::SeqCst);
+        let conn_base = tcp_conns.load(Ordering::SeqCst);
+        let bytes_base = tcp_bytes.load(Ordering::SeqCst);
+
+        assert_eq!(
+            host.start_dynamic_fetch(
+                victim,
+                FetchRequest::new(
+                    NetUrl::parse_https("https://evil.example/leak").unwrap(),
+                    FetchMethod::Get,
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            ),
+            Err(FetchError::BlockedDestination)
+        );
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(
+            dns_packets.load(Ordering::SeqCst),
+            dns_base,
+            "0 DNS en ESTANCO"
+        );
+        assert_eq!(
+            tcp_conns.load(Ordering::SeqCst),
+            conn_base,
+            "0 conexiones en ESTANCO"
+        );
+        assert_eq!(
+            tcp_bytes.load(Ordering::SeqCst),
+            bytes_base,
+            "0 bytes en ESTANCO"
+        );
+
+        // Otra pestaña autorizada sí produce DNS + conexión TCP + bytes observables.
+        host.allow_net_destination(neighbor, "good.example", 443)
+            .unwrap();
+        let req_id = host
+            .start_dynamic_fetch(
+                neighbor,
+                FetchRequest::new(
+                    NetUrl::parse_https("https://good.example/ok").unwrap(),
+                    FetchMethod::Get,
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut ok_body = None;
+        while Instant::now() < deadline {
+            match host.poll_dynamic_fetch(neighbor, req_id, 1024).unwrap() {
+                FetchPoll::Ready { status, body, .. } => {
+                    assert_eq!(status, 200);
+                    ok_body = Some(body);
+                    break;
+                }
+                FetchPoll::Pending => thread::sleep(Duration::from_millis(5)),
+                other => panic!("respuesta inesperada de neighbor: {other:?}"),
+            }
+        }
+        assert_eq!(ok_body.as_deref(), Some(b"real-tcp-ok".as_slice()));
+        assert!(dns_packets.load(Ordering::SeqCst) > dns_base);
+        assert!(tcp_conns.load(Ordering::SeqCst) > conn_base);
+        assert!(tcp_bytes.load(Ordering::SeqCst) > bytes_base);
+
+        stop_obs.store(true, Ordering::Release);
+        let _ = dns_thread.join();
+        let _ = tcp_thread.join();
+        host.close_tab(victim_tab).unwrap();
+        host.close_tab(neighbor_tab).unwrap();
+    }
 }

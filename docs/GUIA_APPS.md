@@ -22,9 +22,9 @@ Export opcional:
 - `wasos_on_demand () -> ()`: solo si la app no usa imports asíncronos y únicamente necesita redibujar tras eventos (ver [PERF01](evidence/PERF01.md)).
 
 ### Reglas clave
-- **Sin WASI ni `env`:** cualquier import fuera del módulo `wasos_v0` o con firma distinta se rechaza antes de ejecutar (`AbiError::ForbiddenImport`).
+- **Sin WASI ambiental por defecto:** cualquier import fuera de `wasos_v0` o con firma distinta se rechaza antes de ejecutar (`AbiError::ForbiddenImport`). El shim opcional `wasi-lite` (`wasi_snapshot_preview1`, 8 funciones sin disco ni red, `WASI01`) está desactivado por defecto y solo se activa por pestaña bajo decisión explícita del host (`Ctrl+Shift+U`).
 - **Memoria plana en RGBA little-endian:** cada píxel `u32` es `[R, G, B, A]` (`0xAA_BB_GG_RR`).
-- **Atajos reservados por el navegador (con `Ctrl`):** `Ctrl+L` (URL), `Ctrl+R` (recargar), `Ctrl+H` (diálogo host), `Ctrl+T` (nueva pestaña), `Ctrl+W` (cerrar pestaña), `Ctrl+1/2/3` (cambiar pestaña). `Esc` cierra la ventana. `F11` pantalla completa.
+- **Atajos reservados por el navegador (con `Ctrl`):** `Ctrl+L` (URL), `Ctrl+R` (recargar), `Ctrl+H` (diálogo host), `Ctrl+T` (nueva pestaña), `Ctrl+D` (duplicar pestaña), `Ctrl+W` (cerrar pestaña), `Ctrl+1/2/3` (cambiar pestaña), `Ctrl+E` (selector de red `RED OK` / `LOCAL` / `ESTANCO`), `Ctrl+B` (segundo plano `PAUSA` / `FONDO`), `Ctrl+Shift+U` (toggle `wasi-lite` por pestaña), `Ctrl+Shift+X` (purgar caché AOT con modal de confirmación). `Esc` cierra la ventana (o libera `input_capture`). `F11` pantalla completa.
 
 ---
 
@@ -83,15 +83,19 @@ Export opcional:
 | `storage_set` | `(key_ptr: i32, key_len: i32, val_ptr: i32, val_len: i32) -> i32` |
 | `storage_delete` | `(key_ptr: i32, key_len: i32) -> i32` |
 
-### GPU (Vulkan/wgpu + WGSL)
-- `gpu_create_buffer(usage: i32, size: i32) -> i32` (`1`=Vertex, `2`=Uniform, `3`=Index)
+### GPU (Vulkan/wgpu + WGSL en `--gpu-child` aislado, `GP07`–`GP08`)
+- `gpu_create_buffer(usage: i32, size: i32) -> i32` (`1`=Vertex, `2`=Uniform, `3`=Index, `4`=Storage)
 - `gpu_write_buffer(handle: i32, offset: i32, ptr: i32, len: i32) -> i32`
-- `gpu_create_texture(width: i32, height: i32, format: i32) -> i32`
+- `gpu_create_texture(width: i32, height: i32, format: i32) -> i32` (`1`=Rgba8Unorm, `2`=R8Unorm)
 - `gpu_write_texture(handle: i32, bytes_per_row: i32, ptr: i32, len: i32) -> i32`
+- `gpu_create_render_target(width: i32, height: i32, format: i32) -> i32` (`1`=Rgba8Unorm, `2`=R8Unorm, `3`=Depth32Float)
+- `gpu_create_bind_group(entries_ptr: i32, entry_count: i32) -> i32` (máx. 8 entradas)
+- `gpu_create_bind_group_pipeline(shader: i32, layout: i32, flags: i32, bgs_ptr: i32, bg_count: i32) -> i32` (máx. 2 grupos)
+- `gpu_create_compute_pipeline(shader: i32, entry_ptr: i32, entry_len: i32, bgs_ptr: i32, bg_count: i32) -> i32`
 - `gpu_create_shader(ptr: i32, len: i32) -> i32`
 - `gpu_create_pipeline(shader: i32, layout: i32, flags: i32) -> i32` (`flags`: bit `0` = `depth_test`, bit `1` = `cull_back`, bit `2` = `alpha_blend`, bit `3` = `line_list`; `GPU04`)
 - `gpu_create_texture_pipeline(shader: i32, layout: i32, flags: i32, planes_ptr: i32, plane_count: i32) -> i32` (mismos `flags`)
-- `gpu_submit(ptr: i32, len: i32) -> i32` (incluye `Clear`, `SetPipeline`, `SetVertexBuffer`, `SetUniformBuffer`, `SetIndexBuffer`, `Draw`, `DrawIndexed` y `SetScissorRect` con opcode `8`; `GPU04`)
+- `gpu_submit(ptr: i32, len: i32) -> i32` (opcodes `0..=8`: `Clear`, `SetPipeline`, `SetVertexBuffer`, `SetUniformBuffer`, `SetIndexBuffer`, `Draw`, `DrawIndexed`, `SetScissorRect`; opcodes `9..=16` de `GP07`: `BeginRenderPassOffscreen`, `EndRenderPass`, `SetViewport`, `SetBindGroup`, `BeginComputePass`, `SetComputePipeline`, `DispatchWorkgroups`, `EndComputePass`)
 - `gpu_destroy(handle: i32) -> i32`
 
 ### Audio, recursos verificados, red y media
@@ -141,9 +145,9 @@ Si quieres probar la carga progresiva con `resource_*`, sirve el módulo junto a
 
 1. **Alojamiento HTTPS:** sirve `app.wasm` por HTTPS con `Content-Type: application/wasm` (para pruebas locales vale `http://localhost:8080/`).
 2. **Sin WASI ni scripts de build:** sube únicamente el artefacto `.wasm` compilado; el navegador no ejecuta `build.rs`, JavaScript ni instaladores.
-3. **Respeta las cuotas modernas vigentes (`RT01` / `RT02` / `AOT01` / `GP06`):**
-   - **Perfil por defecto (`AbiLimits::default()`):** `.wasm` hasta `8 MiB`, memoria lineal perezosa hasta `64 MiB`, `1 000 ms` en `wasos_init`, `250 ms` por frame (SIMD 128-bit activo, 0 wakeups en reposo), VRAM `32 MiB`/sesión (`128 MiB` global) y hasta `32` pestañas con presupuesto global (`512 MiB` RAM / `256 MiB` VRAM).
-   - **Perfil pesado consentido (`AbiLimits::heavy_app_profile()`):** si una pestaña alcanza su cuota, la barra confiable ofrece diagnóstico claro (`AbiError::diagnostic_es`) y activación consentida por el usuario (`.wasm` hasta `32 MiB`, memoria lineal `256 MiB`–`1 GiB`, `5 000 ms` init / `1 000 ms` frame, VRAM `256 MiB`/sesión y `512 MiB` global, buffer `64 MiB`).
+3. **Respeta las cuotas modernas vigentes (`RT01` / `RT02` / `AOT01`–`AOT02` / `GP06`–`GP08`):**
+   - **Perfil por defecto (`AbiLimits::default()`):** `.wasm` hasta `8 MiB`, memoria lineal perezosa hasta `64 MiB`, `1 000 ms` en `wasos_init`, `250 ms` por frame (SIMD 128-bit activo, 0 wakeups en reposo), VRAM `32 MiB`/sesión (`128 MiB` global), cómputo GPU `8` dispatches/frame (`256` wg/dim, `4 096` totales) y hasta `32` pestañas con presupuesto global (`512 MiB` RAM / `256 MiB` VRAM).
+   - **Perfil pesado consentido (`AbiLimits::heavy_app_profile()`):** si una pestaña alcanza su cuota, la barra confiable ofrece diagnóstico claro (`AbiError::diagnostic_es`) y activación consentida por el usuario (`.wasm` hasta `32 MiB`, memoria lineal `256 MiB`–`1 GiB`, `5 000 ms` init / `1 000 ms` frame, VRAM `256 MiB`/sesión y `512 MiB` global, buffer `64 MiB`, cómputo GPU `64` dispatches/frame / `1 024` wg/dim / `65 536` totales).
 4. **Recursos grandes (opcional):** si tu app necesita datos externos mayores, publícalos mediante manifiesto `.wasman` con bloques verificados por SHA-256.
 5. **Libertad de arquitectura y SDK opcional (`wasos-sdk`):** WasOS no impone ningún toolkit gráfico. Usa [sdk/README.md](../sdk/README.md), [sdk/AGENTS.md](../sdk/AGENTS.md), la plantilla sin heap [sdk/template/](../sdk/template/src/lib.rs) o la plantilla opcional **`no_std + alloc`** [sdk/template-alloc/](../sdk/template-alloc/src/lib.rs) (`use_default_allocator!()` + `Canvas::copy_within`/`scroll_y`) para portar crates existentes como `egui`, SQLite o kernels geométricos sin WASI. Para UI basada en `egui`, tienes además la referencia `examples/egui_demo/egui_wasos.rs`.
 

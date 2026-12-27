@@ -156,6 +156,112 @@ fn gpu_sandbox_attack() {
     feature = "surface",
     feature = "input"
 ))]
+mod gpu_attack_cases {
+    use wasos_protocol::{Rect, VerifiedOrigin};
+
+    fn run_single_attack(wat_src: &str) -> (i32, bool, wasos_app::GpuStats) {
+        let host = wasos_app::boot().unwrap();
+        let origin = VerifiedOrigin::http_loopback("localhost", Some(8080)).unwrap();
+        let tab = host.open_tab(origin).unwrap();
+        let sid = host.tab_session(tab).unwrap();
+        let surf = host
+            .create_tab_surface(tab, Rect::new(0, 48, 320, 240).unwrap())
+            .unwrap();
+        let wasm = wat::parse_str(wat_src).unwrap();
+        let inst = host.spawn_abi_app(sid, &wasm, 320, 240).unwrap();
+        let report = host
+            .step_interactive_session(sid, inst, surf, 16, 16)
+            .unwrap();
+        let stats = host.gpu_stats().unwrap();
+        let code = report.logs[0].parse::<i32>().unwrap();
+        host.close_tab(tab).unwrap();
+        (code, report.gpu_submitted, stats)
+    }
+
+    fn zero_stats() -> wasos_app::GpuStats {
+        wasos_app::GpuStats {
+            active_buffers: 0,
+            active_shaders: 0,
+            active_pipelines: 0,
+            total_vram_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn gpu_invalid_shader_rejected_individually() {
+        let (code, submitted, stats) = run_single_attack(
+            r#"(module
+              (import "wasos_v0" "gpu_create_shader" (func $shader (param i32 i32) (result i32)))
+              (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+              (memory (export "memory") 1)
+              (data (i32.const 0) "not valid wgsl @@@")
+              (data (i32.const 64) "-0")
+              (func (export "wasos_init") (param i32 i32))
+              (func (export "wasos_frame") (param i32)
+                (local $rc i32)
+                (local.set $rc (call $shader (i32.const 0) (i32.const 18)))
+                (i32.store8 (i32.const 65) (i32.add (i32.const 48) (i32.sub (i32.const 0) (local.get $rc))))
+                (drop (call $log (i32.const 64) (i32.const 2)))
+              )
+            )"#,
+        );
+        assert_eq!(code, -3, "shader inválido debe devolver -3 (ShaderInvalid)");
+        assert!(!submitted);
+        assert_eq!(stats, zero_stats(), "no debe quedar reserva residual");
+    }
+
+    #[test]
+    fn gpu_oversized_buffer_rejected_by_quota() {
+        let (code, submitted, stats) = run_single_attack(
+            r#"(module
+              (import "wasos_v0" "gpu_create_buffer" (func $buf (param i32 i32) (result i32)))
+              (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+              (memory (export "memory") 1)
+              (data (i32.const 64) "-0")
+              (func (export "wasos_init") (param i32 i32))
+              (func (export "wasos_frame") (param i32)
+                (local $rc i32)
+                (local.set $rc (call $buf (i32.const 1) (i32.const 536870912)))
+                (i32.store8 (i32.const 65) (i32.add (i32.const 48) (i32.sub (i32.const 0) (local.get $rc))))
+                (drop (call $log (i32.const 64) (i32.const 2)))
+              )
+            )"#,
+        );
+        assert_eq!(code, -4, "buffer excesivo debe devolver -4 (QuotaExceeded)");
+        assert!(!submitted);
+        assert_eq!(stats, zero_stats(), "no debe quedar reserva residual");
+    }
+
+    #[test]
+    fn gpu_submit_oob_pointer_rejected_invalid_memory() {
+        let (code, submitted, stats) = run_single_attack(
+            r#"(module
+              (import "wasos_v0" "gpu_submit" (func $submit (param i32 i32) (result i32)))
+              (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+              (memory (export "memory") 1)
+              (data (i32.const 64) "-0")
+              (func (export "wasos_init") (param i32 i32))
+              (func (export "wasos_frame") (param i32)
+                (local $rc i32)
+                (local.set $rc (call $submit (i32.const 0x3ffffff0) (i32.const 64)))
+                (i32.store8 (i32.const 65) (i32.add (i32.const 48) (i32.sub (i32.const 0) (local.get $rc))))
+                (drop (call $log (i32.const 64) (i32.const 2)))
+              )
+            )"#,
+        );
+        assert_eq!(code, -2, "puntero OOB debe devolver -2 (memoria inválida)");
+        assert!(!submitted);
+        assert_eq!(stats, zero_stats(), "no debe quedar reserva residual");
+    }
+}
+
+#[cfg(all(
+    feature = "gpu",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input"
+))]
 mod desktop {
     use wasos_protocol::{AbiNavRequest, InputEvent, NavMode, PointerAction, Rect, VerifiedOrigin};
 

@@ -61,6 +61,12 @@ pub(crate) trait CacheBackend {
         root: &Path,
         limits: AotCacheLimits,
     ) -> Result<(), CacheError>;
+    fn enable_aot_disk_cache_with_key(
+        &mut self,
+        root: &Path,
+        key_path: &Path,
+        limits: AotCacheLimits,
+    ) -> Result<(), CacheError>;
     fn aot_enabled(&self) -> bool;
     fn aot_get(&mut self, wasm: &[u8], engine_fingerprint: [u8; 32]) -> Option<Vec<u8>>;
     fn aot_put(
@@ -212,6 +218,17 @@ impl Host {
         let mut cache = self.cache.borrow_mut();
         let (_, backend) = cache.as_mut().ok_or(CacheError::Unavailable)?;
         backend.enable_aot_disk_cache(root, limits)
+    }
+
+    pub fn enable_aot_cache_with_key(
+        &self,
+        root: &Path,
+        key_path: &Path,
+        limits: AotCacheLimits,
+    ) -> Result<(), CacheError> {
+        let mut cache = self.cache.borrow_mut();
+        let (_, backend) = cache.as_mut().ok_or(CacheError::Unavailable)?;
+        backend.enable_aot_disk_cache_with_key(root, key_path, limits)
     }
 
     pub fn aot_cache_stats(&self) -> Result<Option<AotCacheStats>, CacheError> {
