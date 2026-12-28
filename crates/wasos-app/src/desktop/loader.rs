@@ -63,6 +63,19 @@ pub(super) fn clamp_content_size(width: u32, height: u32) -> (u32, u32) {
     (sw, sh)
 }
 
+/// Recrea la superficie 2D de la pestaña al cambiar de documento para liberar
+/// el framebuffer anterior y evitar que píxeles residuales se muestren sobre
+/// un documento nuevo.
+fn reset_tab_surface(host: &Host, tab: &mut DesktopTab, width: u32, height: u32) {
+    let old = tab.surface;
+    let (w, h) = clamp_content_size(width, height);
+    if host.destroy_surface(tab.session, old).is_ok()
+        && let Ok(new_surface) = host.create_surface(tab.session, w, h)
+    {
+        tab.surface = new_surface;
+    }
+}
+
 pub(super) fn load_local_into_tab(
     host: &Host,
     content_size: (u32, u32),
@@ -118,6 +131,7 @@ pub(super) fn load_local_into_tab(
                 format!("LOCAL {}", short_hash(&loaded.hash))
             };
             tab.alert = None;
+            reset_tab_surface(host, tab, init_w, init_h);
             tab.pending_resize = Some((init_w, init_h));
             tab.gpu_faults = 0;
             tab.gpu_halted = false;
@@ -143,6 +157,10 @@ fn fail_url_load(host: &Host, tab: &mut DesktopTab, record_nav: bool, alert: Str
             let _ = host.destroy_abi_app(tab.session, prev);
         }
         host.close_gpu_session(tab.session);
+        let (sw, sh) = host
+            .surface_dimensions(tab.session, tab.surface)
+            .unwrap_or((1, 1));
+        reset_tab_surface(host, tab, sw, sh);
         tab.has_gpu_scene = false;
         tab.gpu_scene_dirty = false;
         if let Ok(Some(entry)) = host.nav_current(tab.session) {
@@ -210,6 +228,10 @@ pub(super) fn load_url_into_tab(
             let _ = host.destroy_abi_app(tab.session, prev);
         }
         host.close_gpu_session(tab.session);
+        let (sw, sh) = host
+            .surface_dimensions(tab.session, tab.surface)
+            .unwrap_or((1, 1));
+        reset_tab_surface(host, tab, sw, sh);
         tab.has_gpu_scene = false;
         tab.gpu_scene_dirty = false;
     }
@@ -254,6 +276,7 @@ pub(super) fn load_url_into_tab(
             tab.suspended = false;
             tab.badge = format!("{kind}·{tag} {}", short_hash(&loaded.hash));
             tab.alert = None;
+            reset_tab_surface(host, tab, init_w, init_h);
             tab.pending_resize = Some((init_w, init_h));
             tab.gpu_faults = 0;
             tab.gpu_halted = false;
