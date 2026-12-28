@@ -41,6 +41,67 @@ impl Drop for ProvisionalLoadGuard<'_> {
     }
 }
 
+/// Amplía temporalmente la cuota GPU de la sesión durante el solapamiento de una
+/// navegación provisional para que el documento saliente no ahogue el `wasos_init`
+/// del entrante. Nunca supera `max_total_vram_bytes` y restaura los límites base
+/// al salir (tanto en commit como en rollback).
+struct ProvisionalGpuGuard<'a> {
+    host: &'a Host,
+    session: SessionId,
+    restore: Option<wasos_protocol::GpuLimits>,
+}
+
+impl<'a> ProvisionalGpuGuard<'a> {
+    fn acquire(host: &'a Host, session: SessionId, has_prev: bool) -> Self {
+        if !has_prev {
+            return Self {
+                host,
+                session,
+                restore: None,
+            };
+        }
+        let Ok(base) = host.gpu_session_limits(session) else {
+            return Self {
+                host,
+                session,
+                restore: None,
+            };
+        };
+        let outgoing_vram = host.gpu_session_vram_bytes(session).unwrap_or(0);
+        let temp = wasos_protocol::GpuLimits {
+            max_session_vram_bytes: base
+                .max_session_vram_bytes
+                .saturating_add(outgoing_vram)
+                .min(base.max_total_vram_bytes),
+            max_buffers_per_session: base.max_buffers_per_session.saturating_mul(2),
+            max_shaders_per_session: base.max_shaders_per_session.saturating_mul(2),
+            max_pipelines_per_session: base.max_pipelines_per_session.saturating_mul(2),
+            ..base
+        };
+        let restore = host
+            .grant_session_gpu_limits(session, temp)
+            .ok()
+            .map(|_| base);
+        Self {
+            host,
+            session,
+            restore,
+        }
+    }
+}
+
+impl Drop for ProvisionalGpuGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(base) = self.restore.take() {
+            if base == wasos_protocol::GpuLimits::default() {
+                self.host.revoke_session_gpu_limits(self.session);
+            } else {
+                let _ = self.host.grant_session_gpu_limits(self.session, base);
+            }
+        }
+    }
+}
+
 impl Host {
     #[allow(clippy::too_many_arguments)]
     pub fn navigate_and_load_wasm(
@@ -150,6 +211,7 @@ impl Host {
 
         let bytes_len = bytes.len();
         let _provisional = ProvisionalLoadGuard::acquire(self, session)?;
+        let _provisional_gpu = ProvisionalGpuGuard::acquire(self, session, prev_instance.is_some());
         let instance = self
             .spawn_abi_app_provisional(session, &bytes, width, height)
             .map_err(LoadError::Abi)?;
