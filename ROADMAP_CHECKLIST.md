@@ -14,7 +14,7 @@ Cerrada tras `REL06` (aprobación humana el 2026-12-27 para `linux-x86_64-third-
 
 ## Estable · Validaciones tras REL06
 
-- [ ] **GP09 · GPU física**. Probar Intel y ampliar NVIDIA. Registrar equipo, controlador, transporte, recuperación ante caída del hijo y progreso de otra sesión. Comparar con AMD y documentar los límites del controlador.
+- [ ] **GP09 · GPU física** (en curso, [evidencia parcial](docs/evidence/GP09.md)). Probar Intel y ampliar NVIDIA. Registrar equipo, controlador, transporte, recuperación ante caída del hijo y progreso de otra sesión. Comparar con AMD y documentar los límites del controlador.
 - [ ] **FZ02 · Fuzzing prolongado**. Definir duración y cobertura objetivo antes de ejecutar campañas aisladas con sanitizadores. Conservar corpus, cobertura y regresiones reproducibles para cada fallo. Resolver los fallos de seguridad antes del cierre.
 - [ ] **STAB01 · Resistencia**. Ejecutar sesiones de 24–72 h con carga normal, cierres y reinicios de auxiliares. Medir progreso de sesiones sanas y registrar bloqueos o caídas.
 - [ ] **STAB02 · Liberación de recursos**. Comparar RAM, VRAM, procesos y descriptores con la línea base tras ciclos de apertura, cierre y caída. Fijar tolerancias antes de medir y descartar crecimiento sostenido o procesos huérfanos.

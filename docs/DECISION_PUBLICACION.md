@@ -3,7 +3,7 @@
 Estado: APROBADA
 
 > [!IMPORTANT]
-> Pasar la puerta automatizada (`./dev --remote gate` / `./dev --local gate` y `scripts/check-release-gate.py`) **no sustituye** esta decisión humana ni autoriza por sí sola distribuir WasOS sin completar los ensayos físicos y aprobaciones listados abajo.
+> El 27 de diciembre de 2026 se aprobó la candidata beta identificada en [REL06](evidence/REL06.md) para `linux-x86_64-third-party-v1`. El registro por rol del día 25 se conserva debajo. La decisión cubre ese paquete y sus riesgos documentados. El etiquetado y el despliegue requieren una decisión aparte. La puerta automatizada por sí sola no autoriza la distribución.
 
 ## Licencia del proyecto
 
@@ -11,10 +11,10 @@ Estado: APROBADA
 - SDK de aplicaciones Wasm (`sdk/wasos-sdk`, `sdk/template`): **`MIT OR Apache-2.0`**.
 - Compatibilidad multimedia (`MPK01`): resuelta bajo `GPL-3.0-or-later` (enlace dinámico a FFmpeg del sistema o redistribución compatible con GPLv3).
 
-## Condiciones abiertas antes de autorizar publicación externa
+## Alcance de la beta y trabajo pendiente para la estable
 
 1. **Bloqueos físicos del checklist:**
-   - Sin bloqueos físicos pendientes: `OS05` y `UX01` ya están cerrados con `[x]` (verificación física de `UX01` confirmada en un segundo equipo limpio con todas las apps de `examples/`).
+   - Para la beta, `OS05` y `UX01` ya están cerrados con `[x]` (verificación física de `UX01` confirmada en un segundo equipo limpio con todas las apps de `examples/`).
 2. **GPU de terceros (`wasos-gpu-process`, proveedor 22):**
    - Habilitada en el perfil `linux-x86_64-third-party-v1` dentro del subproceso aislado `--gpu-child` con transporte DMA-BUF zero-copy, respaldo `memfd` sellado y *circuit breaker* por sesión (tras 2 fallos seguidos se detiene la pestaña sin fallback 3D a CPU y se avisa al usuario, manteniendo operativas las sesiones sanas).
    - Verificada físicamente en equipo Linux de prueba sobre **AMD Radeon Vega** (`radeon_icd.json` + Mesa EGL: DMA-BUF *zero-copy* en verde) y **NVIDIA GeForce GTX 1650 (`620.85.02`)** (`nvidia_icd.json` + `10_nvidia.json`: `glGetError()` detecta el fallo silencioso de `glEGLImageTargetTexture2DOES` y cae limpiamente a `memfd`).

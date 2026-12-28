@@ -20,7 +20,7 @@ Desde la raíz, ejecuta `./dev --help`. Sin bandera, `./dev` usa el equipo local
 1. Necesitas Docker Compose y curl para el servidor local, y SDL3 y ALSA para el escritorio Linux. Para compilar localmente usa Rust con rustfmt, Python 3, pkg-config y las bibliotecas de desarrollo de SDL3 y ALSA. El entorno de referencia usa Rust 1.99.1.
 2. Ejecuta `./dev up` o `./dev --remote up`. Ambos levantan Nginx y abren WasOS en este equipo (por defecto `https://wasos.app/index.wasm`; pasa `http://localhost:8080/index.wasm` para abrir el directorio local).
 3. Si ya tienes el navegador compilado, `./dev run` lo abre sin invocar Cargo ni levantar Nginx. Arrastra un módulo local como `www/scene3d.wasm` desde el gestor de archivos hasta la ventana de WasOS para abrirlo en una pestaña nueva.
-4. Al editar una demo en `examples/`, recompílala con el comando wasm del destino elegido. La primera compilación local de demos necesita `rustup target add wasm32-unknown-unknown`. Vuelve a arrastrar el archivo actualizado. Para probar la carga progresiva con `.wasman`, sirve el módulo, el manifiesto y sus recursos con `./dev lab` y abre la URL del módulo. Nginx lee los cambios de `www/` directamente.
+4. Al editar una demo en `examples/`, recompílala con el comando wasm del destino elegido. La primera compilación local de demos necesita `rustup target add wasm32-unknown-unknown`. Vuelve a arrastrar el archivo actualizado. Para probar la carga progresiva con `.wasman`, prepara la muestra de vídeo de la sección siguiente. El laboratorio solo sirve manifiestos e índices de esa familia de módulos. Nginx lee los cambios de `www/` directamente.
 5. `./dev lab` inicia Nginx y verifica los módulos, el catálogo, los rangos y la compresión. Requiere el comando brotli. Tras modificar el Dockerfile usa `docker compose -f infra/docker-compose.yml up -d --build`. Para detener Nginx usa `./dev down`.
 
 ## Vídeo de laboratorio (LAB02)
@@ -37,7 +37,7 @@ cargo run --locked -p wasos-blocks --example player
 
 El ejemplo usa FFmpeg local para preparar cinco segundos de imagen y tono. **Cada publicación reemplaza la muestra anterior**. Para preparar en su lugar un archivo de confianza con vídeo y audio usa `cargo run --locked -p wasos-blocks --example player -- "$HOME/Videos/hamster.mp4"`. Hazlo con el reproductor cerrado. El original permanece fuera del servidor. Los derivados en `target/player-media/` son accesibles desde otros procesos locales mientras Nginx esté activo. No subirlos. `./dev down` detiene el servicio y conserva los archivos.
 
-Player Media abre la primera parte desde el índice. Espacio o clic pausa y reanuda. Cada parte dura hasta 11 s y hay un máximo de cuatro (primeros 44 s). Para continuar, cambia el nombre en la URL por `player2.wasm`, `player3.wasm` o `player4.wasm`. Todas usan el mismo reproductor. La conversión a WASAV01 a 64 × 64 y 25 fps pierde detalle. El navegador aún necesita MED05A para abrir el MP4 directamente.
+Player Media abre la primera parte desde el índice. Espacio o clic pausa y reanuda. Cada parte dura hasta 11 s y hay un máximo de cuatro (primeros 44 s). Para continuar, cambia el nombre en la URL por `player2.wasm`, `player3.wasm` o `player4.wasm`. Todas usan el mismo reproductor. La conversión a WASAV01 a 64 × 64 y 25 fps pierde detalle. La [reproducción directa de MP4](evidence/MED06.md) usa el proveedor de medios y sigue una ruta distinta de esta muestra.
 
 ## Pruebas y entrega
 

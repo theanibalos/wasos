@@ -82,7 +82,7 @@ unsafe impl<T> Sync for AppCell<T> {}
 
 /// Exporta `wasos_init`, `wasos_frame` (y `#[panic_handler]` en `wasm32`) para una `App`.
 ///
-/// Usa `export_app!(MiApp, MiApp::new());` o añade `on_demand;` para apps puramente por eventos.
+/// Usa `export_app!(MiApp, MiApp::new());` o añade `, on_demand` para apps puramente por eventos.
 #[macro_export]
 macro_rules! export_app {
     ($app_ty:ty, $init:expr $(,)?) => {
@@ -1372,6 +1372,29 @@ pub mod gpu {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = (handle, offset, data);
+            -1
+        }
+    }
+
+    /// Sube vértices o uniformes sin copiar a un buffer intermedio.
+    /// El desplazamiento está en bytes. El llamante respeta el layout WGSL.
+    pub fn write_f32(handle: i32, offset_bytes: i32, values: &[f32]) -> i32 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            // SAFETY: Wasm es little-endian. Los f32 contiguos no tienen padding
+            // y el host lee el rango durante la llamada sin retener el puntero.
+            unsafe {
+                super::raw::gpu_write_buffer(
+                    handle,
+                    offset_bytes,
+                    values.as_ptr() as i32,
+                    core::mem::size_of_val(values) as i32,
+                )
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (handle, offset_bytes, values);
             -1
         }
     }

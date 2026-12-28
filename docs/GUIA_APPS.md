@@ -19,7 +19,7 @@ La fuente de verdad del validador está en [crates/wasos-worker/src/abi/validate
 | `wasos_frame` | `(i32) -> ()` | Recibe `dt_ms`. Se ejecuta en cada frame (tiempo real `epoch_interruption`: `250 ms`/frame por defecto + SIMD 128-bit, `RT01`) |
 
 Export opcional:
-- `wasos_on_demand () -> ()`: solo si la app no usa imports asíncronos y únicamente necesita redibujar tras eventos (ver [PERF01](evidence/PERF01.md)).
+- `wasos_on_demand () -> ()`: para redibujar tras eventos, el [validador](../crates/wasos-worker/src/abi/validate.rs) solo activa este modo si todos los imports pertenecen al conjunto `surface_present`, `input_poll`, `input_capture`, `nav_request` (ver [PERF01](evidence/PERF01.md)).
 
 ### Reglas clave
 - **Sin WASI ambiental por defecto:** cualquier import fuera de `wasos_v0` o con firma distinta se rechaza antes de ejecutar (`AbiError::ForbiddenImport`). El shim opcional `wasi-lite` (`wasi_snapshot_preview1`, 8 funciones sin disco ni red, `WASI01`) está desactivado por defecto y solo se activa por pestaña bajo decisión explícita del host (`Ctrl+Shift+U`).
@@ -95,19 +95,79 @@ Export opcional:
 - `gpu_create_shader(ptr: i32, len: i32) -> i32`
 - `gpu_create_pipeline(shader: i32, layout: i32, flags: i32) -> i32` (`flags`: bit `0` = `depth_test`, bit `1` = `cull_back`, bit `2` = `alpha_blend`, bit `3` = `line_list`; `GPU04`)
 - `gpu_create_texture_pipeline(shader: i32, layout: i32, flags: i32, planes_ptr: i32, plane_count: i32) -> i32` (mismos `flags`)
-- `gpu_submit(ptr: i32, len: i32) -> i32` (opcodes `0..=8`: `Clear`, `SetPipeline`, `SetVertexBuffer`, `SetUniformBuffer`, `SetIndexBuffer`, `Draw`, `DrawIndexed`, `SetScissorRect`; opcodes `9..=16` de `GP07`: `BeginRenderPassOffscreen`, `EndRenderPass`, `SetViewport`, `SetBindGroup`, `BeginComputePass`, `SetComputePipeline`, `DispatchWorkgroups`, `EndComputePass`)
+- `gpu_submit(ptr: i32, len: i32) -> i32` (opcodes `1..=8`: `Clear`, `SetPipeline`, `SetVertexBuffer`, `SetUniformBuffer`, `SetIndexBuffer`, `Draw`, `DrawIndexed`, `SetScissorRect`; opcodes `9..=16` de `GP07`: `BeginRenderPassOffscreen`, `EndRenderPass`, `SetViewport`, `SetBindGroup`, `BeginComputePass`, `SetComputePipeline`, `DispatchWorkgroups`, `EndComputePass`)
 - `gpu_destroy(handle: i32) -> i32`
 
-### Audio, recursos verificados, red y media
-- **Audio:** `audio_open(rate, ch, fmt, ring_bytes) -> i32`, `audio_write_pcm(id, ptr, len) -> i32`, `audio_clock_ms(id) -> i64`, `audio_close(id) -> i32`
-- **Recursos (`.wasman`):** `resource_info(index, out_ptr) -> i32`, `resource_read_start(res_id, offset, len) -> i64`, `resource_read_poll(req_id, out_ptr, out_cap) -> i32`, `resource_read_cancel(req_id) -> i32`
-- **Fetch/WS:** `fetch_start`, `fetch_poll`, `fetch_cancel`, `ws_open`, `ws_send`, `ws_recv`, `ws_close`
-- **Media:** `media_open(source_handle) -> i64`, `media_info`, `media_set_paused`, `media_set_volume(handle, vol_permille) -> i32`, `media_video_planes(handle, out_ptr, out_cap) -> i32`, `media_seek`, `media_poll_frame`, `media_release_frame`, `media_close`
-- **Servidor local loopback (`127.0.0.1`):** `local_listen(host_ptr, host_len, port) -> i64`, `local_accept(listener_id) -> i64`, `local_recv(conn_id, out_ptr, out_cap) -> i32`, `local_send(conn_id, ptr, len) -> i32`, `local_close_conn(conn_id) -> i32`, `local_close_listener(listener_id) -> i32` *(solo loopback y bajo consentimiento explícito del host)*
+### Audio PCM
+
+Usa el reloj del stream para sincronizar la animación y libera el stream al terminar.
+
+| Función | Firma |
+|---|---|
+| `audio_open` | `(rate: i32, channels: i32, format: i32, ring_bytes: i32) -> i32` |
+| `audio_write_pcm` | `(id: i32, ptr: i32, len: i32) -> i32` |
+| `audio_clock_ms` | `(id: i32) -> i64` |
+| `audio_close` | `(id: i32) -> i32` |
+
+### Recursos verificados
+
+Conserva el identificador de cada lectura entre frames. Si deja de ser necesaria, cancélala. Consulta [progressive](../examples/progressive/main.rs) para el flujo completo.
+
+| Función | Firma |
+|---|---|
+| `resource_info` | `(index: i32, out_ptr: i32) -> i32` |
+| `resource_read_start` | `(res_id: i64, offset: i64, len: i32) -> i64` |
+| `resource_read_poll` | `(req_id: i64, out_ptr: i32, out_cap: i32) -> i32` |
+| `resource_read_cancel` | `(req_id: i64) -> i32` |
+
+### HTTP y WebSocket
+
+El host decide qué destinos están permitidos. Consulta las peticiones pendientes en frames posteriores y cierra las conexiones al terminar.
+
+| Función | Firma |
+|---|---|
+| `fetch_start` | `(method: i32, url_ptr: i32, url_len: i32, body_ptr: i32, body_len: i32) -> i64` |
+| `fetch_poll` | `(req_id: i64, out_ptr: i32, out_cap: i32) -> i32` |
+| `fetch_cancel` | `(req_id: i64) -> i32` |
+| `ws_open` | `(url_ptr: i32, url_len: i32) -> i64` |
+| `ws_send` | `(id: i64, kind: i32, ptr: i32, len: i32) -> i32` |
+| `ws_recv` | `(id: i64, out_ptr: i32, out_cap: i32) -> i32` |
+| `ws_close` | `(id: i64) -> i32` |
+
+### Medios
+
+El origen es un identificador autorizado por el host. Libera cada frame adquirido con su generación e identificador. Consulta [player](../examples/player/main.rs).
+
+| Función | Firma |
+|---|---|
+| `media_open` | `(source_handle: i64) -> i64` |
+| `media_info` | `(handle: i64, out_ptr: i32, out_cap: i32) -> i32` |
+| `media_set_paused` | `(handle: i64, paused: i32) -> i32` |
+| `media_set_volume` | `(handle: i64, vol_permille: i32) -> i32` |
+| `media_video_planes` | `(handle: i64, out_ptr: i32, out_cap: i32) -> i32` |
+| `media_seek` | `(handle: i64, position_ms: i64) -> i32` |
+| `media_poll_frame` | `(handle: i64, out_ptr: i32, out_cap: i32) -> i32` |
+| `media_release_frame` | `(handle: i64, generation: i64, frame_id: i64) -> i32` |
+| `media_close` | `(handle: i64) -> i32` |
+
+### Servidor TCP local
+
+El host exige consentimiento para escuchar en `127.0.0.1`. Cierra las conexiones y el socket de escucha cuando dejen de ser necesarios. Prueba [el servidor HTTP de ejemplo](../examples/README.md#un-servidor-en-una-pestaña).
+
+| Función | Firma |
+|---|---|
+| `local_listen` | `(host_ptr: i32, host_len: i32, port: i32) -> i64` |
+| `local_accept` | `(listener_id: i64) -> i64` |
+| `local_recv` | `(conn_id: i64, out_ptr: i32, out_cap: i32) -> i32` |
+| `local_send` | `(conn_id: i64, ptr: i32, len: i32) -> i32` |
+| `local_close_conn` | `(conn_id: i64) -> i32` |
+| `local_close_listener` | `(listener_id: i64) -> i32` |
 
 ---
 
 ## 3. Cómo compilar y probar
+
+Para Rust con Cargo puedes elegir una [plantilla del SDK](../sdk/README.md). [Aurora](../sdk/template-gpu/src/lib.rs) muestra cómo reutilizar una textura entre dos pasadas de GPU. Los comandos siguientes son para módulos que implementan la ABI directamente. Declara tus imports en el módulo `wasos_v0` y revisa el resultado con `wasm-objdump -x app.wasm` si tienes WABT.
 
 ### Rust (`#![no_std]`)
 ```sh
@@ -118,7 +178,7 @@ rustc --edition=2024 --target wasm32-unknown-unknown --crate-type cdylib \
 ### C (con Clang/LLD)
 ```sh
 clang --target=wasm32 -O2 -nostdlib \
-    -Wl,--no-entry -Wl,--export=memory -Wl,--export=wasos_init -Wl,--export=wasos_frame \
+    -Wl,--no-entry -Wl,--export-memory -Wl,--export=wasos_init -Wl,--export=wasos_frame \
     -Wl,--allow-undefined -o app.wasm main.c
 ```
 
@@ -132,12 +192,7 @@ zig build-exe -target wasm32-freestanding -O ReleaseSmall -fno-entry \
 
 Abre WasOS y arrastra `app.wasm` desde el gestor de archivos hasta la ventana. La aplicación se abre en una pestaña nueva. Para un módulo autocontenido basta el archivo compilado.
 
-Si quieres probar la carga progresiva con `resource_*`, sirve el módulo junto a `app.wasm.wasman` y los recursos que describe. Arrastrar el módulo solo carga el binario. Abre la URL del módulo en WasOS. Para el laboratorio local, copia los archivos a las rutas que sirve Nginx y ejecuta desde la raíz del repositorio:
-
-```sh
-./dev lab
-./dev run http://localhost:8080/app.wasm
-```
+Para probar la carga progresiva con `resource_*`, abre la URL del módulo. Sirve `app.wasm.wasman`, el índice y el paquete que describe en un servidor con soporte de rangos de bytes. El [laboratorio](../infra/nginx.conf) solo expone esos archivos auxiliares para `player`, `player2`, `player3` y `player4`. Sigue la [receta de vídeo](DESARROLLO.md#vídeo-de-laboratorio-lab02) para probar una publicación completa.
 
 ---
 
@@ -148,8 +203,8 @@ Si quieres probar la carga progresiva con `resource_*`, sirve el módulo junto a
 3. **Respeta las cuotas modernas vigentes (`RT01` / `RT02` / `AOT01`–`AOT02` / `GP06`–`GP08`):**
    - **Perfil por defecto (`AbiLimits::default()`):** `.wasm` hasta `8 MiB`, memoria lineal perezosa hasta `64 MiB`, `1 000 ms` en `wasos_init`, `250 ms` por frame (SIMD 128-bit activo, 0 wakeups en reposo), VRAM `32 MiB`/sesión (`128 MiB` global), cómputo GPU `8` dispatches/frame (`256` wg/dim, `4 096` totales) y hasta `32` pestañas con presupuesto global (`512 MiB` RAM / `256 MiB` VRAM).
    - **Perfil pesado consentido (`AbiLimits::heavy_app_profile()`):** si una pestaña alcanza su cuota, la barra confiable ofrece diagnóstico claro (`AbiError::diagnostic_es`) y activación consentida por el usuario (`.wasm` hasta `32 MiB`, memoria lineal `256 MiB`–`1 GiB`, `5 000 ms` init / `1 000 ms` frame, VRAM `256 MiB`/sesión y `512 MiB` global, buffer `64 MiB`, cómputo GPU `64` dispatches/frame / `1 024` wg/dim / `65 536` totales).
-4. **Recursos grandes (opcional):** si tu app necesita datos externos mayores, publícalos mediante manifiesto `.wasman` con bloques verificados por SHA-256.
-5. **Libertad de arquitectura y SDK opcional (`wasos-sdk`):** WasOS no impone ningún toolkit gráfico. Usa [sdk/README.md](../sdk/README.md), [sdk/AGENTS.md](../sdk/AGENTS.md), la plantilla sin heap [sdk/template/](../sdk/template/src/lib.rs) o la plantilla opcional **`no_std + alloc`** [sdk/template-alloc/](../sdk/template-alloc/src/lib.rs) (`use_default_allocator!()` + `Canvas::copy_within`/`scroll_y`) para portar crates existentes como `egui`, SQLite o kernels geométricos sin WASI. Para UI basada en `egui`, tienes además la referencia `examples/egui_demo/egui_wasos.rs`.
+4. **Recursos grandes (opcional)**. El [formato WASMAN01](../crates/wasos-protocol/src/manifest.rs) usa UTF-8, tabuladores entre campos y LF al final de cada fila. La cabecera contiene versión, número de recursos y título. Cada recurso declara nombre, URL del paquete, raíz BLAKE3 hexadecimal, tamaño en bytes y URL del índice. El [publicador de muestra](../crates/wasos-blocks/examples/player.rs) genera el paquete Bao, su índice y el manifiesto. El límite es de 16 recursos y 16 KiB de manifiesto.
+5. **Elección del motor**. Puedes implementar la ABI directamente o usar [el SDK](../sdk/README.md). Comprueba las dependencias de tu motor para el destino Wasm con la [guía de compatibilidad](../sdk/COMPATIBILITY.md). La plantilla con `alloc` ofrece memoria dinámica. Las bibliotecas que dependen de ventanas, archivos o hilos del sistema necesitan adaptación.
 
 ---
 
@@ -180,29 +235,14 @@ Estas reglas salen de apps reales en producción (`index-glass`, `voxel-world`, 
 ```text
 Crea una aplicación compatible con el navegador WasOS (ABI `wasos_v0`) en [LENGUAJE: Rust no_std / C / Zig / WAT].
 
-Reglas estrictas:
-- Debe compilar a un único archivo `.wasm` sin WASI ni imports de `env`.
-- Solo puede importar funciones del módulo `wasos_v0` con estas firmas exactas:
-  - surface_present(ptr: i32, width: i32, height: i32) -> i32
-  - input_poll(out_ptr: i32) -> i32   // llena 16 bytes u32 LE: [kind, a, b, c]. 1=evento, 0=vacío
-  - time_now_ms() -> i64
-  - log(ptr: i32, len: i32) -> i32
-  - nav_request(ptr: i32, len: i32, mode: i32) -> i32   // llamar en el mismo frame del clic/tecla
-  (Si necesita archivos: fs_pick_open(rights: i32) -> i64 [0=pendiente, >0=handle, -9=sin gesto], fs_pick_poll() -> i64, fs_read(h, off, ptr, cap) -> i32, fs_write(h, ptr, len) -> i32, fs_close(h) -> i32.)
-  (Si necesita portapapeles: clipboard_read(ptr, cap) -> i32, clipboard_write(ptr, len) -> i32.)
-  (Si necesita storage: storage_get(kp, kl, op, oc) -> i32, storage_set(kp, kl, vp, vl) -> i32, storage_delete(kp, kl) -> i32.)
-  (Si usa GPU Vulkan/wgpu: gpu_create_buffer(usage, size), gpu_write_buffer, gpu_create_shader, gpu_create_bind_group, gpu_create_bind_group_pipeline, gpu_create_compute_pipeline, gpu_submit, gpu_destroy.)
-- Debe exportar:
-  - `memory` (<= 64 MiB por defecto; hasta 256 MiB–1 GiB con perfil pesado consentido)
-  - `wasos_init(width: i32, height: i32)` (no usar red/archivos/portapapeles aquí; timeout 1 000 ms)
-  - `wasos_frame(dt_ms: i32)` (tiempo real con `epoch_interruption`: 250 ms/frame y SIMD 128-bit activo)
-- Sin toolkit gráfico impuesto: puedes usar `Canvas` (con `copy_within`/`scroll_y`), `gpu_*` (WGSL/wgpu con depth buffer, compute shaders y storage buffers; comprobar siempre handles > 0 y evitar doble gamma en swapchain sRGB) o tu propia librería con `no_std + alloc` (`sdk/template-alloc/`).
-- El framebuffer es RGBA little-endian (u32 = [R, G, B, A]).
-- Eventos de input_poll: 1=KeyDown, 2=KeyUp, 3=MouseMove, 4=MouseDown (c=botón 0/1/2), 5=MouseUp (c=botón), 6=Text (c=Unicode char), 7=Wheel (a=i32 delta), 8=Resize (a=w, b=h), 13=MouseDelta.
-- Haz la app responsive manejando siempre Resize (aspecto, cámara y hit-testing del puntero).
-- Teclas útiles en KeyDown: 1=Izq/A, 2=Der/D, 3=Arriba/W, 4=Abajo/S, 8=Backspace, 13=Enter, 32=Espacio.
-- Atajos del navegador usan Ctrl (Ctrl+L/R/H/T/W/1/2/3), no teclas solas.
-- Incluye el comando exacto para compilar el `.wasm` y verifica que no tenga imports fuera de `wasos_v0`.
+Consulta docs/GUIA_APPS.md de la revisión objetivo de WasOS. Si trabajas fuera del repositorio, puedes leer https://raw.githubusercontent.com/theanibalos/wasos/main/docs/GUIA_APPS.md y fijar la misma revisión para el resto de archivos.
+
+- Elige las capacidades que necesita la aplicación. Usa las firmas de la sección 2 y comprueba los tipos de punteros, longitudes e identificadores. Importa solo de wasos_v0, sin WASI ni env.
+- Exporta memory, wasos_init(width: i32, height: i32) y wasos_frame(dt_ms: i32). Mantén fuera de init la red, los archivos, los recursos y el portapapeles.
+- Elige tu motor y la representación de la escena. Si usas Rust, sdk/README.md incluye ejemplos independientes de Canvas, memoria dinámica y GPU en dos pasadas. Puedes implementar la ABI directamente.
+- Adapta la imagen y la entrada al redimensionar. Tramita en el mismo frame las acciones que requieren un gesto. Distribuye el trabajo entre frames y respeta las cuotas del perfil predeterminado.
+- Maneja la denegación de permisos, cancelación y ausencia de servicios opcionales. Libera los recursos adquiridos también si una operación falla a medias.
+- Entrega el Wasm, el comando de compilación y el resultado de verificar sus imports y exports. Prueba la interacción principal y un caso adverso en WasOS. Identifica las pruebas que queden pendientes.
 
 Objetivo de la aplicación: [DESCRIBE TU APP O JUEGO AQUÍ]
 ```

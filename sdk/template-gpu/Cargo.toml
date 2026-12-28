@@ -1,0 +1,11 @@
+[package]
+name = "wasos-template-gpu"
+version = "0.2.2"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wasos-sdk = { path = "../wasos-sdk" }

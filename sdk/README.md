@@ -3,14 +3,39 @@
 Workspace independiente del navegador para crear y publicar aplicaciones `.wasm` para WasOS **sin `extern "C"`, sin `unsafe` y sin WASI**.
 
 > [!NOTE]
-> Este directorio tiene su propio `Cargo.toml` y **no depende del host ni modifica el binario del navegador**. Puedes copiar `sdk/wasos-sdk` y `sdk/template` a cualquier otro repositorio.
+> Este directorio tiene su propio `Cargo.toml` y **no depende del host ni modifica el binario del navegador**. Para usarlo fuera de este repositorio, copia `wasos-sdk/` y la plantilla elegida como carpetas hermanas junto a las licencias. Si copias el [Cargo.toml del workspace](Cargo.toml), conserva en `members` solo las carpetas que hayas copiado.
 
 ## Elegir un punto de partida
 
 - Para una aplicación nueva con buffers fijos, usa [la plantilla mínima](template/src/lib.rs).
 - Para usar colecciones dinámicas, parte de [la plantilla con alloc](template-alloc/src/lib.rs).
+- Para combinar shaders y procesar una imagen en varias pasadas, prueba [Aurora](#aurora-en-dos-pasadas).
 - Para reutilizar una biblioteca o una interfaz, consulta [Compatibilidad y portabilidad](COMPATIBILITY.md). Incluye el flujo del selector de archivos, la referencia gráfica y los límites de WASI e hilos.
 - Para agentes de IA, empieza por [el contrato del SDK](AGENTS.md).
+
+## Aurora en dos pasadas
+
+![Lente circular que refracta una onda turquesa y violeta, renderizada por WasOS](template-gpu/aurora.png)
+
+Desde la raíz del repositorio, compila solo la [plantilla GPU](template-gpu/src/lib.rs).
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --manifest-path sdk/Cargo.toml -p wasos-template-gpu --target wasm32-unknown-unknown --release --locked
+```
+
+Arrastra `sdk/target/wasm32-unknown-unknown/release/wasos_template_gpu.wasm` a WasOS. Mueve el puntero sobre la aurora. Haz clic para congelar el fondo, desplaza la lente y vuelve a hacer clic para reanudar. Redimensiona la ventana y comprueba que la lente sigue siendo circular.
+
+| Parte del ejemplo | Qué hace | Qué puedes cambiar |
+|---|---|---|
+| `Glass::new` | Crea un triángulo, un uniforme de 16 bytes, una textura RGBA de 640 × 360 y dos pipelines. | Ajusta la resolución del fondo y su viewport juntos. La textura de color ocupa 921 600 bytes, aparte de los recursos del controlador. |
+| `SKY` | Genera el fondo en la textura intermedia. | Sustituye la función de ondas por un mapa de datos o una escena de tu motor. |
+| `LENS` | Lee esa textura y desplaza las coordenadas dentro de la lente. | Cambia la refracción o dibuja una lupa para inspeccionar detalles. |
+| `Glass::draw` | Sube centro, tiempo y aspecto con `gpu::write_f32`. Envía ambas pasadas en un solo `submit`. | Usa tus propias mallas o añade pasadas con texturas alternas. Evita leer y escribir la misma textura en una pasada. |
+
+El ejemplo usa un fondo de resolución fija para acotar el coste. El tamaño de ventana cambia el aspecto y las coordenadas del puntero. Las funciones de creación devuelven un identificador positivo si tienen éxito. Las escrituras y el envío devuelven cero. Si un comando no cabe, se descarta la lista incompleta. Si falla la preparación o el envío, `Drop` libera los recursos adquiridos y la app dibuja bandas con `Canvas` a 320 × 180. La pausa y el puntero siguen funcionando. Esta alternativa la implementa la propia app.
+
+Para integrar otro motor, puedes conservar solo la subida de datos y el codificador `gpu::CommandBuffer`. También puedes implementar [`wasos_v0`](../docs/GUIA_APPS.md) directamente, como [scene3d](../examples/scene3d/main.rs). Las plantillas son independientes entre sí.
 
 ## Contenido
 
@@ -24,10 +49,11 @@ Workspace independiente del navegador para crear y publicar aplicaciones `.wasm`
   - Red: `net::{fetch_start, fetch_poll, fetch_cancel, ws_open, ws_send, ws_recv, ws_close}`
   - Recursos `.wasman`: `resources::{info, read_start, read_poll, read_cancel}`
   - Media: `media::{open, info, set_paused, set_volume, video_planes, seek, poll_frame, release_frame, close}`
-  - GPU (WGSL/wgpu, `GP07`): `gpu::{CommandBuffer, VertexLayout, BufferUsage, TextureFormat, BindEntryKind, BindGroupEntry, PIPELINE_*, create_buffer, write_buffer, create_texture, write_texture, create_render_target, create_bind_group, create_bind_group_pipeline, create_compute_pipeline, create_shader, create_pipeline, create_texture_pipeline, submit, destroy}`
+  - GPU (WGSL/wgpu, `GP07`): `gpu::{CommandBuffer, VertexLayout, BufferUsage, TextureFormat, BindEntryKind, BindGroupEntry, PIPELINE_*, create_buffer, write_buffer, write_f32, create_texture, write_texture, create_render_target, create_bind_group, create_bind_group_pipeline, create_compute_pipeline, create_shader, create_pipeline, create_texture_pipeline, submit, destroy}`
   - Servidor local loopback (`127.0.0.1`): `local::{listen, accept, recv, send, close_conn, close_listener}`
 - **`template/`** — Plantilla mínima interactiva en Rust `#![no_std]` sin heap, lista para clonar y editar.
 - **`template-alloc/`** — Plantilla opcional `no_std + alloc` (`Vec`, `String`) con `use_default_allocator!()` y `Canvas::scroll_y` (`copy_within`), para bibliotecas Rust compatibles con `no_std + alloc`.
+- **`template-gpu/`** — Lente interactiva con WGSL y alternativa en CPU.
 - **`AGENTS.md`** — Guía autocontenida con contrato, cuotas modernas, helpers GPU/Canvas/heap, eventos, trampas reales de GPU/navegación/responsive y códigos de error para desarrolladores y agentes de IA ([AGENTS.md](AGENTS.md)).
 
 ## Compilar las plantillas
@@ -42,13 +68,14 @@ Los artefactos listos para ejecutar o publicar quedan en:
 ```text
 sdk/target/wasm32-unknown-unknown/release/wasos_template.wasm
 sdk/target/wasm32-unknown-unknown/release/wasos_template_alloc.wasm
+sdk/target/wasm32-unknown-unknown/release/wasos_template_gpu.wasm
 ```
 
 ## Probar en WasOS
 
-Abre WasOS y arrastra cualquiera de los dos archivos `.wasm` desde el gestor de archivos hasta la ventana. Cada aplicación se abre en una pestaña nueva. Puedes probar las plantillas directamente desde el directorio de compilación, sin copiar los archivos a `www/` ni iniciar Nginx.
+Abre WasOS y arrastra cualquiera de los tres archivos `.wasm` desde el gestor de archivos hasta la ventana. Cada aplicación se abre en una pestaña nueva. Puedes probar las plantillas directamente desde el directorio de compilación, sin copiar los archivos a `www/` ni iniciar Nginx.
 
-Si tu aplicación carga recursos progresivamente mediante `.wasman`, abre la URL del módulo en un servidor que publique también el manifiesto y los recursos. Consulta la [guía de aplicaciones](../docs/GUIA_APPS.md).
+Para probar una plantilla autocontenida por HTTP en el laboratorio de este repositorio, ejecuta desde la raíz los siguientes comandos.
 
 ```sh
 cp sdk/target/wasm32-unknown-unknown/release/wasos_template.wasm www/app.wasm
@@ -56,4 +83,4 @@ cp sdk/target/wasm32-unknown-unknown/release/wasos_template.wasm www/app.wasm
 ./dev run http://localhost:8080/app.wasm
 ```
 
-Para publicar en un servidor HTTPS real, consulta la sección 4 de [docs/GUIA_APPS.md](../docs/GUIA_APPS.md).
+Para la carga progresiva, sirve también el manifiesto `.wasman`, el índice y los recursos. El laboratorio solo sirve esos archivos auxiliares para las muestras de vídeo. Consulta la [guía de publicación](../docs/GUIA_APPS.md#4-cómo-publicar-tu-app-wasm).

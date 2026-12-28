@@ -8,6 +8,7 @@ Para Rust, empieza por una función que puedas probar sin abrir ventanas, leer a
 |---|---|---|
 | Cálculos con `core`, arrays o buffers de tamaño fijo | [template](template/src/lib.rs) | El tamaño máximo de cada entrada cabe en los buffers. |
 | Colecciones dinámicas, texto o imágenes con `Vec`, `String` o `Box` | [template-alloc](template-alloc/src/lib.rs) | La aplicación registra una sola vez `use_default_allocator!()`. Limita las dimensiones y la memoria antes de reservar. |
+| Motor gráfico o shaders WGSL | [template-gpu](template-gpu/src/lib.rs) | Conserva tu modelo de escena. Adapta los vértices, bindings y comandos. Prueba también el rechazo de recursos y el cambio de tamaño. |
 | Biblioteca Rust que activa `std` por defecto | Inspecciona sus features y dependencias transitivas | Prueba `default-features = false` si la biblioteca lo admite. Activa `alloc` solo si ofrece esa feature y la necesitas. |
 | Código C o Zig | Aísla las funciones de cálculo y compílalas para Wasm de 32 bits | Revisa símbolos pendientes, tamaños y propiedad de los buffers. El asignador de Rust no proporciona por sí solo `malloc`, `free` ni libc. |
 | Aplicación web o de escritorio | Conserva el modelo de datos y adapta la interfaz | El host no proporciona DOM, JavaScript, ventanas nativas ni un bucle de eventos propio de la biblioteca. |

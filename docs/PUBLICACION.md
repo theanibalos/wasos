@@ -7,6 +7,8 @@ Este documento define el único perfil técnico admitido por la puerta automatiz
 
 La aprobación humana de publicación se registra por separado en [DECISION_PUBLICACION.md](DECISION_PUBLICACION.md). Pasar `gate` o `scripts/check-release-gate.py` **no autoriza** automáticamente una distribución pública.
 
+La [candidata beta aprobada](evidence/REL06.md) incluye sumas SHA-256 sin firma. La verificación de firma y la actualización atómica del paquete firmado quedan pendientes en REL07 y REL08.
+
 ## 1. Plataforma y versiones
 
 - **Plataforma admitida:** Linux `x86_64` (kernel mínimo `5.15`, probado en Debian 13 `x86_64`). Fuera de Linux `x86_64` el sandbox devuelve `Unsupported` sin degradación automática.
@@ -85,5 +87,5 @@ La primera orden imprime los IDs registrados y termina antes de SDL, del almacen
 ## 7. Incidencias, actualización y reversión
 
 - **Canal de incidencias:** `seguridad-wasos` mediante Security Advisories del repositorio público (triage privado en `24 h`, objetivo de parche crítico en `7` días).
-- **Actualización:** distribuir artefactos versionados (`wasos-desktop` y `wasos-media-helper` en el mismo directorio) acompañados de manifiesto SHA-256. Verificar integridad antes de instalar y realizar sustitución atómica.
+- **Actualización:** distribuir artefactos versionados (`wasos-desktop`, `wasos-abi-child` y `wasos-media-helper` en el mismo directorio) acompañados de manifiesto SHA-256. Verificar integridad antes de instalar y realizar sustitución atómica.
 - **Reversión:** conservar la versión previa verificada. Ante regresión o aviso crítico, revertir atómicamente los binarios hermanos, revocar la versión afectada en el manifiesto y cerrar sesiones activas antes de reiniciar.

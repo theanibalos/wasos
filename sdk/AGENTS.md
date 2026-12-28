@@ -7,7 +7,7 @@ Este archivo es autocontenido: contiene todo lo necesario para que una persona o
 - **Plantillas sin WASI, `env` ni `std`.** Para portar código existente, consulta [COMPATIBILITY.md](COMPATIBILITY.md). Comprueba las dependencias transitivas antes de elegir plantilla o adaptar un toolkit gráfico.
 - **Monohilo obligatorio:** `wasos-sdk` rechaza en tiempo de compilación `wasm32` con `target_feature = "atomics"`.
 - **Sin `unsafe` ni `extern "C"` en la app:** implementa el trait `wasos_sdk::App` y exporta con `wasos_sdk::export_app!(MiApp, MiApp::new());`.
-  - Si la app solo usa `surface_present`, `input_poll` y `nav_request` (sin imports asíncronos ni red/archivos/media), puedes añadir `, on_demand` para exportar `wasos_on_demand()`.
+  - Si la app solo usa `surface_present`, `input_poll`, `input_capture` y `nav_request` (sin imports asíncronos ni red/archivos/media), puedes añadir `, on_demand` para exportar `wasos_on_demand()`.
 - **Exports obligatorios en el `.wasm` resultante:**
   - `memory` (memoria lineal perezosa)
   - `wasos_init(width: i32, height: i32) -> ()` — **provisional:** no hagas llamadas de red, archivos, recursos ni portapapeles aquí.
@@ -39,6 +39,8 @@ Para bibliotecas Rust que necesitan `Vec`, `String` o `Box` sin WASI ni `std`, s
 - Si una asignación desbocada supera `AbiLimits::max_memory_bytes`, `memory.grow` falla, `GlobalAlloc::alloc` devuelve nulo y el trap `unreachable()` contiene el OOM dentro de la pestaña sin afectar al host ni a otras pestañas.
 
 ### Helpers rápidos de `Canvas` y GPU 3D
+
+Elige el motor según la aplicación. La [plantilla GPU](template-gpu/src/lib.rs) muestra dos pasadas independientes de cualquier toolkit. `gpu::write_f32(handle, offset_bytes, values)` acepta una porción de `f32` para vértices o uniformes. El desplazamiento se expresa en bytes. Respeta la alineación y el relleno de WGSL. Comprueba cada booleano de `CommandBuffer` antes de enviar la lista.
 
 - **`Canvas`:** además de `clear`, `set_pixel` y `fill_rect`, dispone de `copy_within` (copia interna con soporte de solapamiento vertical y horizontal sin heap), `scroll_y`, `blit_row`, `get_pixel`, `pixels` y `pixels_mut`.
 - **`gpu` (`GP07`):** además de los pipelines gráficos clásicos, dispone de `BufferUsage::Storage`, `TextureFormat::Depth32Float`, `BindEntryKind` / `BindGroupEntry`, `create_render_target`, `create_bind_group`, `create_bind_group_pipeline`, `create_compute_pipeline` y los comandos `CommandBuffer::{begin_render_pass_offscreen, end_render_pass, set_viewport, set_bind_group, begin_compute_pass, set_compute_pipeline, dispatch_workgroups, end_compute_pass}` (con validación Naga y `CompareFunction::LessEqual` para aristas CAD coplanares sin *z-fighting*).
@@ -132,11 +134,12 @@ Artefactos generados:
 ```text
 sdk/target/wasm32-unknown-unknown/release/wasos_template.wasm
 sdk/target/wasm32-unknown-unknown/release/wasos_template_alloc.wasm
+sdk/target/wasm32-unknown-unknown/release/wasos_template_gpu.wasm
 ```
 
 ## Probar en WasOS
 
-Abre WasOS y arrastra cualquiera de los dos archivos `.wasm` desde el gestor de archivos hasta la ventana. Cada aplicación se abre en una pestaña nueva. Puedes probar las plantillas directamente desde el directorio de compilación, sin copiar los archivos a `www/` ni iniciar Nginx.
+Abre WasOS y arrastra cualquiera de los tres archivos `.wasm` desde el gestor de archivos hasta la ventana. Cada aplicación se abre en una pestaña nueva. Puedes probar las plantillas directamente desde el directorio de compilación, sin copiar los archivos a `www/` ni iniciar Nginx.
 
 Si tu aplicación carga recursos progresivamente mediante `.wasman`, abre la URL del módulo en un servidor que publique también el manifiesto y los recursos. Consulta la [guía de aplicaciones](../docs/GUIA_APPS.md).
 

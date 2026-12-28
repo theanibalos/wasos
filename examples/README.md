@@ -30,11 +30,30 @@ rustup target add wasm32-unknown-unknown
 
 Abre WasOS y arrastra un archivo `.wasm` desde `www/` hasta la ventana. Por ejemplo, `www/paddle.wasm` se abre en una pestaña nueva sin levantar el servidor.
 
-Para probar la carga progresiva, sirve el módulo, su manifiesto `.wasman` y los recursos asociados. Inicia el laboratorio con `./dev lab` y abre la URL del módulo, por ejemplo con `./dev run http://localhost:8080/progressive.wasm`. Si arrastras `progressive.wasm`, verás su modo autocontenido. Para preparar los recursos del reproductor, sigue la [guía de vídeo de laboratorio](../docs/DESARROLLO.md).
+La muestra `progressive.wasm` funciona en modo autocontenido si falta su manifiesto. El [Nginx del laboratorio](../infra/nginx.conf) sirve los archivos auxiliares de `player` a `player4`. Para probar la carga por rangos con datos reales, prepara la [muestra de vídeo](../docs/DESARROLLO.md#vídeo-de-laboratorio-lab02). Para tu propia aplicación, consulta la [guía de publicación](../docs/GUIA_APPS.md).
+
+## Un servidor en una pestaña
+
+Abre `www/devserver.wasm` en WasOS y deja la pestaña activa. La [demo](devserver/main.rs) solicita permiso para escuchar en `127.0.0.1:7788`. Mientras espera autorización no abre el puerto. Al autorizarlo, la pestaña pasa a modo local y queda sin acceso a Internet. Espera a que el inspector indique que escucha en el puerto solicitado. Desde otra terminal del mismo equipo, prueba con datos ficticios.
+
+```sh
+curl --noproxy '*' --max-time 5 http://127.0.0.1:7788/health
+```
+
+Comprueba que la respuesta identifica a `wasos-devserver` antes de escribir.
+
+```sh
+curl --noproxy '*' --max-time 5 -X PUT --data-binary 'wasos-m36' http://127.0.0.1:7788/kv/proyecto
+curl --noproxy '*' --max-time 5 http://127.0.0.1:7788/kv/proyecto
+```
+
+La última devuelve `wasos-m36`. Observa las peticiones en la pestaña y ciérrala. La sesión libera el puerto y descarta sus datos. Otros procesos locales pueden conectarse mientras escucha. Evita datos privados.
+
+Para reutilizar la idea, el SDK expone TCP mediante `local::{listen, accept, recv, send, close_conn, close_listener}`. La demo interpreta HTTP en el propio Wasm. Puedes cambiar el protocolo y la interfaz por separado.
 
 También puedes compilar tu propia app **fuera de este repositorio** usando `rustc`, `clang` o `zig` directamente (ver comandos en [docs/GUIA_APPS.md](../docs/GUIA_APPS.md)).
 
 ## SDK disponible
 
-- **SDK independiente (`sdk/wasos-sdk`):** workspace separado del navegador con wrappers seguros para los 47 imports de `wasos_v0` y la plantilla mínima `sdk/template` (sin `extern "C"` ni `unsafe`). Ver [sdk/README.md](../sdk/README.md).
+- El [SDK independiente](../sdk/README.md) ofrece funciones seguras sobre los [imports estándar](../sdk/AGENTS.md#3-mapa-completo-de-los-67-imports-estándar-de-wasos_v0). Compara [Aurora](../sdk/template-gpu/src/lib.rs) con [scene3d](scene3d/main.rs) para ver dos formas de enviar comandos GPU. Aurora se compila con Cargo desde el SDK.
 - **Adaptador `egui` (`SDK01`):** `examples/egui_demo/egui_wasos.rs` sirve como referencia adicional de UI.

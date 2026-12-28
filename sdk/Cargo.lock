@@ -19,3 +19,10 @@ version = "0.2.2"
 dependencies = [
  "wasos-sdk",
 ]
+
+[[package]]
+name = "wasos-template-gpu"
+version = "0.2.2"
+dependencies = [
+ "wasos-sdk",
+]
