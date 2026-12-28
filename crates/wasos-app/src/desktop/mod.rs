@@ -2811,7 +2811,22 @@ pub(super) fn run_desktop_window(
                             |v| (v.x, v.y, v.w, v.h),
                         )
                 } else {
-                    (0, logical_chrome_h, win_w, win_h - logical_chrome_h)
+                    let (cw, ch) =
+                        clamp_content_size(win_w, win_h.saturating_sub(logical_chrome_h).max(1));
+                    wasos_display::content_viewport(
+                        DisplayConfig {
+                            width: cw,
+                            height: ch,
+                            chrome_height: logical_chrome_h,
+                            scale: 1,
+                        },
+                        win_w,
+                        win_h,
+                    )
+                    .map_or(
+                        (0, logical_chrome_h, win_w, win_h - logical_chrome_h),
+                        |v| (v.x, v.y, v.w, v.h),
+                    )
                 };
                 let render_w = scene_dst.2.clamp(1, 2048);
                 let render_h = scene_dst.3.clamp(1, 2048);
@@ -2839,7 +2854,8 @@ pub(super) fn run_desktop_window(
                     );
                     Some((ow, oh, bytes.as_slice(), dst))
                 } else {
-                    let (cw, ch) = window.content_size();
+                    let (cw, ch) =
+                        clamp_content_size(win_w, win_h.saturating_sub(logical_chrome_h).max(1));
                     window.set_content_size(cw, ch);
                     None
                 };
@@ -2928,7 +2944,18 @@ pub(super) fn run_desktop_window(
                     })
                     .map(|v| (v.x, v.y, v.w, v.h))
             } else {
-                None
+                let (cw, ch) = clamp_content_size(w, h.saturating_sub(chrome_h).max(1));
+                wasos_display::content_viewport(
+                    DisplayConfig {
+                        width: cw,
+                        height: ch,
+                        chrome_height: chrome_h,
+                        scale: 1,
+                    },
+                    w,
+                    h,
+                )
+                .map(|v| (v.x, v.y, v.w, v.h))
             };
             let overlay_buf = if presented_2d && active.instance.is_some() {
                 host.surface_framebuffer(active.session, active.surface)
@@ -2959,7 +2986,7 @@ pub(super) fn run_desktop_window(
                     .map_or((0, chrome_h, w, h - chrome_h), |v| (v.x, v.y, v.w, v.h));
                 Some((ow, oh, bytes.as_slice(), dst))
             } else {
-                let (cw, ch) = window.content_size();
+                let (cw, ch) = clamp_content_size(w, h.saturating_sub(chrome_h).max(1));
                 window.set_content_size(cw, ch);
                 None
             };

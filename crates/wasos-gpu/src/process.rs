@@ -371,6 +371,8 @@ pub struct ProcessGpuService {
         u64,
         wasos_protocol::GpuSharedSurfaceDesc,
     )>,
+    #[cfg(target_os = "linux")]
+    child_epoch: u64,
 }
 
 impl Provider for ProcessGpuService {
@@ -428,6 +430,8 @@ impl ProcessGpuService {
             total_inflight_work: 0,
             #[cfg(target_os = "linux")]
             dmabuf_cache: None,
+            #[cfg(target_os = "linux")]
+            child_epoch: 0,
         })
     }
 
@@ -548,6 +552,10 @@ impl ProcessGpuService {
         #[cfg(target_os = "linux")]
         {
             self.dmabuf_cache = None;
+            // Incrementar la época para que `SdlWindow::ensure_dmabuf_texture` nunca
+            // reutilice una textura DMA-BUF de un `gpu-child` anterior cuya generación
+            // local vuelve a empezar en 1 tras `shutdown()` o caída.
+            self.child_epoch = self.child_epoch.wrapping_add(1);
         }
     }
 
@@ -792,7 +800,8 @@ impl ProcessGpuService {
                 return Err(GpuError::DeviceUnavailable);
             }
             let has_fd = resp[0];
-            let generation = read_u64(&resp, 1)?;
+            let child_gen = read_u64(&resp, 1)?;
+            let generation = (self.child_epoch << 32) | (child_gen & 0xFFFF_FFFF);
             let rw = read_u32(&resp, 9)?;
             let rh = read_u32(&resp, 13)?;
             let stride = read_u32(&resp, 17)?;

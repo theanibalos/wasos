@@ -48,9 +48,19 @@ pub(super) fn is_web_url(raw: &str) -> bool {
 pub(super) fn clamp_content_size(width: u32, height: u32) -> (u32, u32) {
     let surf = wasos_protocol::SurfaceLimits::default();
     let abi = wasos_protocol::AbiLimits::default();
-    let max_w = surf.max_width.min(abi.max_surface_width);
-    let max_h = surf.max_height.min(abi.max_surface_height);
-    (width.clamp(1, max_w), height.clamp(1, max_h))
+    let max_w = surf.max_width.min(abi.max_surface_width).max(1);
+    let max_h = surf.max_height.min(abi.max_surface_height).max(1);
+    let w = width.max(1);
+    let h = height.max(1);
+    if w <= max_w && h <= max_h {
+        return (w, h);
+    }
+    // Escala proporcional para conservar la relación de aspecto libre sin bandas
+    // negras ni superar el presupuesto máximo de píxeles/memoria de `AbiLimits`.
+    let scale = (max_w as f64 / w as f64).min(max_h as f64 / h as f64);
+    let sw = ((w as f64) * scale).floor().clamp(1.0, max_w as f64) as u32;
+    let sh = ((h as f64) * scale).floor().clamp(1.0, max_h as f64) as u32;
+    (sw, sh)
 }
 
 pub(super) fn load_local_into_tab(
@@ -108,7 +118,7 @@ pub(super) fn load_local_into_tab(
                 format!("LOCAL {}", short_hash(&loaded.hash))
             };
             tab.alert = None;
-            tab.pending_resize = Some(content_size);
+            tab.pending_resize = Some((init_w, init_h));
             tab.gpu_faults = 0;
             tab.gpu_halted = false;
             tab.has_gpu_scene = false;
@@ -132,6 +142,9 @@ fn fail_url_load(host: &Host, tab: &mut DesktopTab, record_nav: bool, alert: Str
         if let Some(prev) = tab.instance.take() {
             let _ = host.destroy_abi_app(tab.session, prev);
         }
+        host.close_gpu_session(tab.session);
+        tab.has_gpu_scene = false;
+        tab.gpu_scene_dirty = false;
         if let Ok(Some(entry)) = host.nav_current(tab.session) {
             tab.origin = entry.origin;
             tab.url = format_entry_url(&tab.origin, &entry.route);
@@ -189,6 +202,17 @@ pub(super) fn load_url_into_tab(
         }
     };
     let (init_w, init_h) = clamp_content_size(content_size.0, content_size.1);
+    if !record_nav {
+        // En Back/Forward/Reload la generación ya es la actual: liberar la instancia y
+        // sesión GPU previa antes de ejecutar `wasos_init` para no agotar cuotas ni
+        // dejar recursos/buffers del documento anterior.
+        if let Some(prev) = tab.instance.take() {
+            let _ = host.destroy_abi_app(tab.session, prev);
+        }
+        host.close_gpu_session(tab.session);
+        tab.has_gpu_scene = false;
+        tab.gpu_scene_dirty = false;
+    }
     let res = if record_nav {
         host.navigate_and_load_wasm(
             tab.session,
@@ -230,7 +254,7 @@ pub(super) fn load_url_into_tab(
             tab.suspended = false;
             tab.badge = format!("{kind}·{tag} {}", short_hash(&loaded.hash));
             tab.alert = None;
-            tab.pending_resize = Some(content_size);
+            tab.pending_resize = Some((init_w, init_h));
             tab.gpu_faults = 0;
             tab.gpu_halted = false;
             tab.has_gpu_scene = false;

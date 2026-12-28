@@ -28,7 +28,7 @@ Workspace independiente del navegador para crear y publicar aplicaciones `.wasm`
   - Servidor local loopback (`127.0.0.1`): `local::{listen, accept, recv, send, close_conn, close_listener}`
 - **`template/`** — Plantilla mínima interactiva en Rust `#![no_std]` sin heap, lista para clonar y editar.
 - **`template-alloc/`** — Plantilla opcional `no_std + alloc` (`Vec`, `String`) con `use_default_allocator!()` y `Canvas::scroll_y` (`copy_within`), para bibliotecas Rust compatibles con `no_std + alloc`.
-- **`AGENTS.md`** — Guía autocontenida con contrato, cuotas modernas, helpers GPU/Canvas/heap, eventos y códigos de error para desarrolladores y agentes de IA ([AGENTS.md](AGENTS.md)).
+- **`AGENTS.md`** — Guía autocontenida con contrato, cuotas modernas, helpers GPU/Canvas/heap, eventos, trampas reales de GPU/navegación/responsive y códigos de error para desarrolladores y agentes de IA ([AGENTS.md](AGENTS.md)).
 
 ## Compilar las plantillas
 

@@ -140,9 +140,20 @@ Abre WasOS y arrastra cualquiera de los dos archivos `.wasm` desde el gestor de 
 
 Si tu aplicación carga recursos progresivamente mediante `.wasman`, abre la URL del módulo en un servidor que publique también el manifiesto y los recursos. Consulta la [guía de aplicaciones](../docs/GUIA_APPS.md).
 
-## 7. Checklist antes de entregar una app
+## 7. Trampas críticas en apps GPU, navegación y responsive
+
+- **Activación en el mismo frame:** llama `nav_request` directamente al manejar `MouseDown`/`MouseUp` o `KeyDown`; si la difieres tras una animación el host la descarta en silencio.
+- **Shaders WGSL y Naga:** inicializa siempre variables locales, evita conversiones implícitas y comprueba que todos los handles (`shader`, `buffer`, `bind_group`, `pipeline`) sean `> 0`. `--gpu-child` valida con Naga y no emite error visible en pantalla si falla.
+- **No doble gamma:** en swapchains sRGB evita aplicar `pow(col, 1/2.2)` completo tras tone mapping ACES (lava negros y neón). Usa lineal o `~1.0/1.12`.
+- **Responsive obligatorio:** actualiza tamaño, aspecto de cámara/vídeo y hit-testing en `Event::Resize` (`kind = 8`). Para distinguir clic izquierdo/medio/derecho usa `input::poll_raw()` y lee `c` (`0`/`1`/`2`).
+- **Compute + Storage (`GP07`):** una grilla `64×48×64` con workgroups `4×4×4` equivale a `3 072` workgroups (cabe en el límite por defecto de `4 096`/frame). En niebla volumétrica dentro de un AABB usa decaimiento radial suave para ocultar los bordes de la caja.
+
+## 8. Checklist antes de entregar una app
 
 - [ ] No contiene `extern "C"`, `unsafe`, WASI ni imports fuera de `wasos_v0`.
 - [ ] No realiza red, archivos, recursos ni portapapeles dentro de `App::init`.
+- [ ] `nav_request` se invoca en el mismo frame del gesto de usuario.
+- [ ] Maneja `Event::Resize` para aspecto, layout y hit-testing del puntero.
+- [ ] Si usa GPU/WGSL, comprueba handles `> 0` y ha sido verificada visualmente en `wasos-app --desktop`.
 - [ ] Compila limpio con `cargo build --manifest-path sdk/Cargo.toml --target wasm32-unknown-unknown --release`.
 - [ ] Tamaño `.wasm <= 8 MiB` y memoria lineal `<= 64 MiB` (para funcionar con `AbiLimits::default()`; o documentar si requiere perfil pesado consentido).
