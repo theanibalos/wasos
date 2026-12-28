@@ -156,7 +156,7 @@ pub(super) fn load_url_into_tab(
             host,
             tab,
             record_nav,
-            "MODO ESTANCO: salida de red y navegacion bloqueadas".to_owned(),
+            "MODO AISLADO: salida de red y navegacion bloqueadas".to_owned(),
         );
         return;
     }

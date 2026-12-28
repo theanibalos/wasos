@@ -1,14 +1,19 @@
 use crate::chrome_rgba::{
-    ChromeUiState, ConfirmModalSpec, ErrorCardHit, LoadingModalSpec, ModalHit, ModalUiState,
-    hit_test_confirm_modal, hit_test_error_card, hit_test_loading_modal,
-    render_chrome_rgba_with_ui, render_confirm_modal_rgba, render_empty_content_rgba_with_state,
-    render_loading_modal_rgba,
+    ChromeRenderKey, ChromeUiState, ConfirmModalSpec, ErrorCardHit, LoadingModalSpec, ModalHit,
+    ModalUiState, hit_test_confirm_modal, hit_test_error_card, hit_test_loading_modal,
+    render_chrome_rgba_with_ui, render_confirm_modal_rgba_focused,
+    render_empty_content_rgba_with_state, render_loading_modal_rgba,
 };
 use crate::layout::{
     ChromeHit, content_viewport, hit_test_chrome_with_alert, map_address_scancode_full,
-    map_confirm_scancode, map_mouse_button, map_pointer_in_window, map_shortcut_scancode_with_mods,
-    map_wheel, sanitize_address_text, sanitize_ime_commit, sanitize_ime_preedit,
-    validate_sized_buffer,
+    map_confirm_scancode_with_mods, map_mouse_button, map_pointer_in_window,
+    map_shortcut_scancode_with_mods, map_wheel, sanitize_address_text, sanitize_ime_commit,
+    sanitize_ime_preedit, validate_sized_buffer,
+};
+use crate::overlay::{
+    SecurityPopoverHit, SecurityPopoverSpec, ToastHit, ToastSpec, hit_test_security_popover,
+    hit_test_toast, render_security_popover_rgba_default, render_toast_rgba_default,
+    security_popover_layout, toast_layout,
 };
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::PathBuf;
@@ -349,6 +354,7 @@ unsafe extern "C" {
     ) -> bool;
     fn SDL_SetRenderDrawColor(renderer: *mut SdlRendererRaw, r: u8, g: u8, b: u8, a: u8) -> bool;
     fn SDL_RenderClear(renderer: *mut SdlRendererRaw) -> bool;
+    fn SDL_RenderFillRect(renderer: *mut SdlRendererRaw, rect: *const SdlFRect) -> bool;
     fn SDL_RenderTexture(
         renderer: *mut SdlRendererRaw,
         texture: *mut SdlTextureRaw,
@@ -438,8 +444,15 @@ pub struct SdlWindow {
     overlay_h: u32,
     chrome_texture: *mut SdlTextureRaw,
     chrome_tex_size: (u32, u32),
+    chrome_key: Option<ChromeRenderKey>,
     modal_texture: *mut SdlTextureRaw,
     modal_tex_size: (u32, u32),
+    toast_texture: *mut SdlTextureRaw,
+    toast_tex_size: (u32, u32),
+    toast_key: Option<(ToastSpec, Option<ToastHit>)>,
+    popover_texture: *mut SdlTextureRaw,
+    popover_tex_size: (u32, u32),
+    popover_key: Option<(SecurityPopoverSpec, Option<SecurityPopoverHit>)>,
     empty_texture: *mut SdlTextureRaw,
     empty_tex_size: (u32, u32),
     cursor_default: *mut SdlCursorRaw,
@@ -465,10 +478,15 @@ pub struct SdlWindow {
     pressed_chrome: Option<ChromeHit>,
     hover_modal: Option<ModalHit>,
     pressed_modal: Option<ModalHit>,
+    focused_modal: Option<ModalHit>,
     hover_error_card: Option<ErrorCardHit>,
+    hover_toast: Option<ToastHit>,
+    hover_popover: Option<SecurityPopoverHit>,
     chrome_ui: ChromeUiState,
     modal_spec: Option<ConfirmModalSpec>,
     loading_spec: Option<LoadingModalSpec>,
+    toast_spec: Option<ToastSpec>,
+    popover_spec: Option<SecurityPopoverSpec>,
     modal_enter_ms: Option<u64>,
     modal_nudge_ms: Option<u64>,
     fullscreen: bool,
@@ -667,8 +685,15 @@ impl SdlWindow {
             overlay_h: 0,
             chrome_texture: ptr::null_mut(),
             chrome_tex_size: (0, 0),
+            chrome_key: None,
             modal_texture: ptr::null_mut(),
             modal_tex_size: (0, 0),
+            toast_texture: ptr::null_mut(),
+            toast_tex_size: (0, 0),
+            toast_key: None,
+            popover_texture: ptr::null_mut(),
+            popover_tex_size: (0, 0),
+            popover_key: None,
             empty_texture: ptr::null_mut(),
             empty_tex_size: (0, 0),
             cursor_default,
@@ -694,10 +719,15 @@ impl SdlWindow {
             pressed_chrome: None,
             hover_modal: None,
             pressed_modal: None,
+            focused_modal: None,
             hover_error_card: None,
+            hover_toast: None,
+            hover_popover: None,
             chrome_ui: ChromeUiState::default(),
             modal_spec: None,
             loading_spec: None,
+            toast_spec: None,
+            popover_spec: None,
             modal_enter_ms: None,
             modal_nudge_ms: None,
             fullscreen: false,
@@ -757,8 +787,15 @@ impl SdlWindow {
             overlay_h: 0,
             chrome_texture: ptr::null_mut(),
             chrome_tex_size: (0, 0),
+            chrome_key: None,
             modal_texture: ptr::null_mut(),
             modal_tex_size: (0, 0),
+            toast_texture: ptr::null_mut(),
+            toast_tex_size: (0, 0),
+            toast_key: None,
+            popover_texture: ptr::null_mut(),
+            popover_tex_size: (0, 0),
+            popover_key: None,
             empty_texture: ptr::null_mut(),
             empty_tex_size: (0, 0),
             cursor_default,
@@ -784,10 +821,15 @@ impl SdlWindow {
             pressed_chrome: None,
             hover_modal: None,
             pressed_modal: None,
+            focused_modal: None,
             hover_error_card: None,
+            hover_toast: None,
+            hover_popover: None,
             chrome_ui: ChromeUiState::default(),
             modal_spec: None,
             loading_spec: None,
+            toast_spec: None,
+            popover_spec: None,
             modal_enter_ms: None,
             modal_nudge_ms: None,
             fullscreen: false,
@@ -865,6 +907,10 @@ impl SdlWindow {
         }
     }
 
+    pub fn ui_scale(&self) -> f32 {
+        crate::theme::compute_ui_scale(self.pixel_size(), self.current_window_size())
+    }
+
     pub fn native_handle(&self) -> Option<NativeWindowHandle> {
         // SAFETY: `self.window` es válido; los nombres de propiedades son literales NUL-terminated.
         unsafe {
@@ -907,11 +953,13 @@ impl SdlWindow {
             self.modal_nudge_ms = None;
             self.hover_modal = None;
             self.pressed_modal = None;
+            self.focused_modal = Some(ModalHit::Accept);
         } else if !pending {
             self.modal_enter_ms = None;
             self.modal_nudge_ms = None;
             self.hover_modal = None;
             self.pressed_modal = None;
+            self.focused_modal = None;
         }
         self.confirm_pending = pending;
     }
@@ -927,6 +975,44 @@ impl SdlWindow {
             self.pressed_modal = None;
         }
         self.loading_spec = spec;
+    }
+
+    pub fn set_toast(&mut self, spec: Option<ToastSpec>) {
+        if spec.is_none() {
+            self.hover_toast = None;
+        }
+        self.toast_spec = spec;
+    }
+
+    pub fn hover_toast(&self) -> Option<ToastHit> {
+        self.hover_toast
+    }
+
+    pub fn set_security_popover(&mut self, spec: Option<SecurityPopoverSpec>) {
+        if spec.is_none() {
+            self.hover_popover = None;
+        }
+        self.popover_spec = spec;
+    }
+
+    pub fn hover_popover(&self) -> Option<SecurityPopoverHit> {
+        self.hover_popover
+    }
+
+    pub fn focused_modal(&self) -> Option<ModalHit> {
+        self.focused_modal
+    }
+
+    pub fn cycle_modal_focus(&mut self, reverse: bool) {
+        if !self.confirm_pending {
+            return;
+        }
+        self.focused_modal = match (self.focused_modal, reverse) {
+            (Some(ModalHit::Accept), _) => Some(ModalHit::Deny),
+            (Some(ModalHit::Deny), _) => Some(ModalHit::Accept),
+            _ if reverse => Some(ModalHit::Deny),
+            _ => Some(ModalHit::Accept),
+        };
     }
 
     pub fn set_has_alert(&mut self, has_alert: bool) {
@@ -1113,7 +1199,7 @@ impl SdlWindow {
                     }
                 }
                 SDL_EVENT_TEXT_INPUT => {
-                    if self.confirm_pending {
+                    if self.confirm_pending || self.popover_spec.is_some() {
                         continue;
                     }
                     // SAFETY: Variante activa comprobada por `SDL_EVENT_TEXT_INPUT`; `text` apunta a UTF-8 NUL-terminated temporal.
@@ -1138,8 +1224,25 @@ impl SdlWindow {
                         continue;
                     }
                     if self.confirm_pending {
-                        if let Some(mapped) = map_confirm_scancode(k.scancode, k.down) {
-                            out.push(mapped);
+                        if let Some(mapped) = map_confirm_scancode_with_mods(
+                            k.scancode,
+                            k.down,
+                            (k.r#mod & SDL_KMOD_SHIFT) != 0,
+                        ) {
+                            match mapped {
+                                DisplayEvent::ModalFocusNext => self.cycle_modal_focus(false),
+                                DisplayEvent::ModalFocusPrev => self.cycle_modal_focus(true),
+                                DisplayEvent::HostConfirm
+                                    if self.focused_modal == Some(ModalHit::Deny) =>
+                                {
+                                    out.push(DisplayEvent::HostDeny);
+                                }
+                                other => out.push(other),
+                            }
+                        }
+                    } else if self.popover_spec.is_some() {
+                        if k.down && k.scancode == crate::SCANCODE_ESCAPE {
+                            out.push(DisplayEvent::CloseSecurityPopover);
                         }
                     } else if self.loading_spec.is_some() {
                         if k.down && k.scancode == crate::SCANCODE_ESCAPE {
@@ -1224,7 +1327,55 @@ impl SdlWindow {
                     }
                     self.hover_modal = None;
 
-                    if self.address_editing && self.address_dragging {
+                    if self.popover_spec.is_some() {
+                        let phit = hit_test_security_popover(
+                            win_w,
+                            win_h,
+                            self.cfg.chrome_height,
+                            m.x,
+                            m.y,
+                        );
+                        self.hover_popover = Some(phit);
+                        let cursor = if !matches!(
+                            phit,
+                            SecurityPopoverHit::Card | SecurityPopoverHit::Outside
+                        ) || hit_ch.is_some()
+                        {
+                            2
+                        } else {
+                            0
+                        };
+                        self.apply_cursor(cursor);
+                        continue;
+                    }
+                    self.hover_popover = None;
+
+                    if let Some(ref toast) = self.toast_spec {
+                        let thit = hit_test_toast(
+                            win_w,
+                            win_h,
+                            self.cfg.chrome_height,
+                            toast.action_label.is_some(),
+                            m.x,
+                            m.y,
+                        );
+                        self.hover_toast = thit;
+                        if thit.is_some() {
+                            self.apply_cursor(
+                                if matches!(thit, Some(ToastHit::Action | ToastHit::Close)) {
+                                    2
+                                } else {
+                                    0
+                                },
+                            );
+                            continue;
+                        }
+                    } else {
+                        self.hover_toast = None;
+                    }
+
+                    if !self.popover_spec.is_some() && self.address_editing && self.address_dragging
+                    {
                         self.apply_cursor(1);
                         out.push(DisplayEvent::AddressMouseDrag {
                             x: m.x.max(0.0).round() as u32,
@@ -1406,6 +1557,7 @@ impl SdlWindow {
                             ChromeHit::NewTab => DisplayEvent::NewTab,
                             ChromeHit::Airgap => DisplayEvent::ToggleAirgap,
                             ChromeHit::BackgroundPin => DisplayEvent::ToggleBackgroundPin,
+                            ChromeHit::SecurityPill => DisplayEvent::ToggleSecurityPopover,
                             ChromeHit::Back => DisplayEvent::NavBack,
                             ChromeHit::Forward => DisplayEvent::NavForward,
                             ChromeHit::Reload => DisplayEvent::NavReload,
@@ -1440,6 +1592,56 @@ impl SdlWindow {
                                 b.x,
                                 b.y,
                             );
+                        }
+                        continue;
+                    }
+                    if self.popover_spec.is_some() {
+                        if b.down {
+                            let phit = hit_test_security_popover(
+                                win_w,
+                                win_h,
+                                self.cfg.chrome_height,
+                                b.x,
+                                b.y,
+                            );
+                            match phit {
+                                SecurityPopoverHit::Outside | SecurityPopoverHit::Close => {
+                                    out.push(DisplayEvent::CloseSecurityPopover);
+                                }
+                                SecurityPopoverHit::Egress(mode) => {
+                                    out.push(DisplayEvent::SetEgressMode(mode));
+                                }
+                                SecurityPopoverHit::ToggleBackgroundPin => {
+                                    out.push(DisplayEvent::ToggleBackgroundPin);
+                                }
+                                SecurityPopoverHit::ToggleWasiLite => {
+                                    out.push(DisplayEvent::ToggleWasiLite);
+                                }
+                                SecurityPopoverHit::PurgeAot => {
+                                    out.push(DisplayEvent::CloseSecurityPopover);
+                                    out.push(DisplayEvent::PurgeAotCache);
+                                }
+                                SecurityPopoverHit::Card => {}
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(ref toast) = self.toast_spec
+                        && let Some(thit) = hit_test_toast(
+                            win_w,
+                            win_h,
+                            self.cfg.chrome_height,
+                            toast.action_label.is_some(),
+                            b.x,
+                            b.y,
+                        )
+                    {
+                        if b.down {
+                            match thit {
+                                ToastHit::Close => out.push(DisplayEvent::DismissAlert),
+                                ToastHit::Action => out.push(DisplayEvent::ToastAction),
+                                ToastHit::Body => {}
+                            }
                         }
                         continue;
                     }
@@ -1673,6 +1875,7 @@ impl SdlWindow {
             }
             ok &= self.render_chrome(win_w_u32, tabs, bar);
             ok &= self.render_modal_overlay(win_w_u32, win_h_u32);
+            ok &= self.render_isolation_border(win_w_u32, win_h_u32, bar.egress_mode);
             ok &= self.present_frame();
             ok
         };
@@ -1809,6 +2012,7 @@ impl SdlWindow {
             }
             ok &= self.render_chrome(win_w_u32, tabs, bar);
             ok &= self.render_modal_overlay(win_w_u32, win_h_u32);
+            ok &= self.render_isolation_border(win_w_u32, win_h_u32, bar.egress_mode);
             ok &= self.present_frame();
             ok
         };
@@ -2180,6 +2384,7 @@ impl SdlWindow {
             }
             ok &= self.render_chrome(win_w_u32, tabs, bar);
             ok &= self.render_modal_overlay(win_w_u32, win_h_u32);
+            ok &= self.render_isolation_border(win_w_u32, win_h_u32, bar.egress_mode);
             ok &= self.present_frame();
             ok
         };
@@ -2247,11 +2452,12 @@ impl SdlWindow {
                 rgba.as_ptr().cast::<c_void>(),
                 pitch,
             );
-            ok &= SDL_SetRenderDrawColor(self.renderer, 13, 17, 24, 255);
+            ok &= SDL_SetRenderDrawColor(self.renderer, 11, 14, 20, 255);
             ok &= SDL_RenderClear(self.renderer);
             ok &= SDL_RenderTexture(self.renderer, self.empty_texture, ptr::null(), &dst);
             ok &= self.render_chrome(win_w_u32, tabs, bar);
             ok &= self.render_modal_overlay(win_w_u32, win_h_u32);
+            ok &= self.render_isolation_border(win_w_u32, win_h_u32, bar.egress_mode);
             ok &= self.present_frame();
             ok
         };
@@ -2260,6 +2466,60 @@ impl SdlWindow {
             Ok(())
         } else {
             Err(DisplayError::RenderFailed)
+        }
+    }
+
+    unsafe fn render_isolation_border(
+        &mut self,
+        win_w_u32: u32,
+        win_h_u32: u32,
+        egress_mode: wasos_protocol::EgressMode,
+    ) -> bool {
+        if egress_mode != wasos_protocol::EgressMode::Airgap {
+            return true;
+        }
+        let chrome_h = self.cfg.chrome_height as f32;
+        let w = win_w_u32 as f32;
+        let h = win_h_u32 as f32;
+        let content_h = (h - chrome_h).max(0.0);
+        if w < 6.0 || content_h < 6.0 {
+            return true;
+        }
+        let col = crate::theme::DARK_THEME.palette.danger_bg;
+        let t = 2.5_f32;
+        let rects = [
+            SdlFRect {
+                x: 0.0,
+                y: chrome_h,
+                w,
+                h: t,
+            },
+            SdlFRect {
+                x: 0.0,
+                y: h - t,
+                w,
+                h: t,
+            },
+            SdlFRect {
+                x: 0.0,
+                y: chrome_h,
+                w: t,
+                h: content_h,
+            },
+            SdlFRect {
+                x: w - t,
+                y: chrome_h,
+                w: t,
+                h: content_h,
+            },
+        ];
+        // SAFETY: `self.renderer` es válido durante `&mut self`.
+        unsafe {
+            let mut ok = SDL_SetRenderDrawColor(self.renderer, col[0], col[1], col[2], col[3]);
+            for r in &rects {
+                ok &= SDL_RenderFillRect(self.renderer, r);
+            }
+            ok
         }
     }
 
@@ -2272,48 +2532,57 @@ impl SdlWindow {
         let w = win_w_u32.max(1);
         let h = self.cfg.chrome_height.max(1);
         let ui = self.current_chrome_ui_state();
-        let rgba = render_chrome_rgba_with_ui(w, h, tabs, bar, &ui);
-        if (w, h) != self.chrome_tex_size || self.chrome_texture.is_null() {
-            // SAFETY: `self.renderer` es válido y se recrea la textura del cromo al nuevo tamaño.
-            let next_tex = unsafe {
-                SDL_CreateTexture(
-                    self.renderer,
-                    SDL_PIXELFORMAT_RGBA32,
-                    SDL_TEXTUREACCESS_STREAMING,
-                    w as c_int,
-                    h as c_int,
+        let next_key = ChromeRenderKey::from_state(w, h, tabs, bar, &ui);
+        let need_upload = (w, h) != self.chrome_tex_size
+            || self.chrome_texture.is_null()
+            || self.chrome_key.as_ref() != Some(&next_key);
+        if need_upload {
+            let rgba = render_chrome_rgba_with_ui(w, h, tabs, bar, &ui);
+            if (w, h) != self.chrome_tex_size || self.chrome_texture.is_null() {
+                // SAFETY: `self.renderer` es válido y se recrea la textura del cromo al nuevo tamaño.
+                let next_tex = unsafe {
+                    SDL_CreateTexture(
+                        self.renderer,
+                        SDL_PIXELFORMAT_RGBA32,
+                        SDL_TEXTUREACCESS_STREAMING,
+                        w as c_int,
+                        h as c_int,
+                    )
+                };
+                if next_tex.is_null() {
+                    return false;
+                }
+                unsafe {
+                    let _ = SDL_SetTextureScaleMode(next_tex, SDL_SCALEMODE_NEAREST);
+                    if !self.chrome_texture.is_null() {
+                        SDL_DestroyTexture(self.chrome_texture);
+                    }
+                }
+                self.chrome_texture = next_tex;
+                self.chrome_tex_size = (w, h);
+            }
+            let pitch = (w * 4) as c_int;
+            // SAFETY: `self.chrome_texture` coincide con `(w, h)` y `rgba.len() == w * h * 4`.
+            if !unsafe {
+                SDL_UpdateTexture(
+                    self.chrome_texture,
+                    ptr::null(),
+                    rgba.as_ptr().cast::<c_void>(),
+                    pitch,
                 )
-            };
-            if next_tex.is_null() {
+            } {
                 return false;
             }
-            unsafe {
-                let _ = SDL_SetTextureScaleMode(next_tex, SDL_SCALEMODE_NEAREST);
-                if !self.chrome_texture.is_null() {
-                    SDL_DestroyTexture(self.chrome_texture);
-                }
-            }
-            self.chrome_texture = next_tex;
-            self.chrome_tex_size = (w, h);
+            self.chrome_key = Some(next_key);
         }
-        let pitch = (w * 4) as c_int;
         let dst = SdlFRect {
             x: 0.0,
             y: 0.0,
             w: w as f32,
             h: h as f32,
         };
-        // SAFETY: `self.chrome_texture` coincide con `(w, h)` y `rgba.len() == w * h * 4`.
-        unsafe {
-            let mut ok = SDL_UpdateTexture(
-                self.chrome_texture,
-                ptr::null(),
-                rgba.as_ptr().cast::<c_void>(),
-                pitch,
-            );
-            ok &= SDL_RenderTexture(self.renderer, self.chrome_texture, ptr::null(), &dst);
-            ok
-        }
+        // SAFETY: `self.chrome_texture` coincide con `(w, h)` y ya contiene el último estado válido.
+        unsafe { SDL_RenderTexture(self.renderer, self.chrome_texture, ptr::null(), &dst) }
     }
 
     unsafe fn render_modal_overlay(&mut self, win_w_u32: u32, win_h_u32: u32) -> bool {
@@ -2322,7 +2591,7 @@ impl SdlWindow {
         let rgba = if let Some(ref spec) = self.modal_spec {
             let now = self.ticks_ms();
             let ui = self.current_modal_ui_state(now);
-            render_confirm_modal_rgba(w, content_h, spec, &ui)
+            render_confirm_modal_rgba_focused(w, content_h, spec, &ui, self.focused_modal)
         } else if let Some(ref spec) = self.loading_spec {
             render_loading_modal_rgba(
                 w,
@@ -2332,7 +2601,7 @@ impl SdlWindow {
                 self.pressed_modal == Some(ModalHit::Deny),
             )
         } else {
-            return true;
+            return unsafe { self.render_popover_and_toast(win_w_u32, win_h_u32) };
         };
         if (w, content_h) != self.modal_tex_size || self.modal_texture.is_null() {
             // SAFETY: `self.renderer` es válido y se recrea la textura del overlay modal con alfa.
@@ -2375,6 +2644,129 @@ impl SdlWindow {
             ok &= SDL_RenderTexture(self.renderer, self.modal_texture, ptr::null(), &dst);
             ok
         }
+    }
+
+    unsafe fn render_popover_and_toast(&mut self, win_w_u32: u32, win_h_u32: u32) -> bool {
+        let mut ok = true;
+        if let Some(ref spec) = self.popover_spec
+            && let Some(layout) =
+                security_popover_layout(win_w_u32, win_h_u32, self.cfg.chrome_height)
+        {
+            let pw = layout.rect.w.round().max(1.0) as u32;
+            let ph = layout.rect.h.round().max(1.0) as u32;
+            let key = (spec.clone(), self.hover_popover);
+            let need_upload = (pw, ph) != self.popover_tex_size
+                || self.popover_texture.is_null()
+                || self.popover_key.as_ref() != Some(&key);
+            if need_upload {
+                let rgba = render_security_popover_rgba_default(&layout, spec, self.hover_popover);
+                if (pw, ph) != self.popover_tex_size || self.popover_texture.is_null() {
+                    let next = unsafe {
+                        SDL_CreateTexture(
+                            self.renderer,
+                            SDL_PIXELFORMAT_RGBA32,
+                            SDL_TEXTUREACCESS_STREAMING,
+                            pw as c_int,
+                            ph as c_int,
+                        )
+                    };
+                    if next.is_null() {
+                        return false;
+                    }
+                    unsafe {
+                        let _ = SDL_SetTextureBlendMode(next, SDL_BLENDMODE_BLEND);
+                        if !self.popover_texture.is_null() {
+                            SDL_DestroyTexture(self.popover_texture);
+                        }
+                    }
+                    self.popover_texture = next;
+                    self.popover_tex_size = (pw, ph);
+                }
+                let updated = unsafe {
+                    SDL_UpdateTexture(
+                        self.popover_texture,
+                        ptr::null(),
+                        rgba.as_ptr().cast::<c_void>(),
+                        (pw * 4) as c_int,
+                    )
+                };
+                if !updated {
+                    return false;
+                }
+                self.popover_key = Some(key);
+            }
+            let dst = SdlFRect {
+                x: layout.rect.x,
+                y: layout.rect.y,
+                w: layout.rect.w,
+                h: layout.rect.h,
+            };
+            ok &= unsafe {
+                SDL_RenderTexture(self.renderer, self.popover_texture, ptr::null(), &dst)
+            };
+            return ok;
+        }
+        if let Some(ref spec) = self.toast_spec
+            && let Some(layout) = toast_layout(
+                win_w_u32,
+                win_h_u32,
+                self.cfg.chrome_height,
+                spec.action_label.is_some(),
+            )
+        {
+            let tw = layout.rect.w.round().max(1.0) as u32;
+            let th = layout.rect.h.round().max(1.0) as u32;
+            let key = (spec.clone(), self.hover_toast);
+            let need_upload = (tw, th) != self.toast_tex_size
+                || self.toast_texture.is_null()
+                || self.toast_key.as_ref() != Some(&key);
+            if need_upload {
+                let rgba = render_toast_rgba_default(tw, th, spec, self.hover_toast);
+                if (tw, th) != self.toast_tex_size || self.toast_texture.is_null() {
+                    let next = unsafe {
+                        SDL_CreateTexture(
+                            self.renderer,
+                            SDL_PIXELFORMAT_RGBA32,
+                            SDL_TEXTUREACCESS_STREAMING,
+                            tw as c_int,
+                            th as c_int,
+                        )
+                    };
+                    if next.is_null() {
+                        return false;
+                    }
+                    unsafe {
+                        let _ = SDL_SetTextureBlendMode(next, SDL_BLENDMODE_BLEND);
+                        if !self.toast_texture.is_null() {
+                            SDL_DestroyTexture(self.toast_texture);
+                        }
+                    }
+                    self.toast_texture = next;
+                    self.toast_tex_size = (tw, th);
+                }
+                let updated = unsafe {
+                    SDL_UpdateTexture(
+                        self.toast_texture,
+                        ptr::null(),
+                        rgba.as_ptr().cast::<c_void>(),
+                        (tw * 4) as c_int,
+                    )
+                };
+                if !updated {
+                    return false;
+                }
+                self.toast_key = Some(key);
+            }
+            let dst = SdlFRect {
+                x: layout.rect.x,
+                y: layout.rect.y,
+                w: layout.rect.w,
+                h: layout.rect.h,
+            };
+            ok &=
+                unsafe { SDL_RenderTexture(self.renderer, self.toast_texture, ptr::null(), &dst) };
+        }
+        ok
     }
 
     pub fn show_open_file_dialog(&self) -> NativeFileDialogHandle {
@@ -2506,6 +2898,12 @@ impl Drop for SdlWindow {
             }
             if !self.modal_texture.is_null() {
                 SDL_DestroyTexture(self.modal_texture);
+            }
+            if !self.toast_texture.is_null() {
+                SDL_DestroyTexture(self.toast_texture);
+            }
+            if !self.popover_texture.is_null() {
+                SDL_DestroyTexture(self.popover_texture);
             }
             if !self.empty_texture.is_null() {
                 SDL_DestroyTexture(self.empty_texture);

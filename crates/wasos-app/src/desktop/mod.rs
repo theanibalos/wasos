@@ -246,7 +246,163 @@ fn build_confirm_modal_spec(
 }
 
 fn is_network_block_alert(alert: Option<&str>) -> bool {
-    alert.is_some_and(|a| a.contains("MODO SOLO LOCAL") || a.contains("MODO ESTANCO"))
+    alert.is_some_and(|a| {
+        a.contains("MODO SOLO LOCAL") || a.contains("MODO AISLADO") || a.contains("MODO ESTANCO")
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToastActionKind {
+    AllowNetwork,
+    Reload,
+    Unmute,
+}
+
+fn classify_alert_toast(alert: &str) -> (wasos_display::ToastSpec, Option<ToastActionKind>) {
+    let upper = alert.to_ascii_uppercase();
+    if is_network_block_alert(Some(alert)) {
+        return (
+            wasos_display::ToastSpec {
+                severity: wasos_display::ToastSeverity::Warning,
+                message: alert.to_owned(),
+                action_label: Some("RED OK".to_owned()),
+                persistent: true,
+            },
+            Some(ToastActionKind::AllowNetwork),
+        );
+    }
+    if upper.contains("AUDIO MUTEADO") {
+        return (
+            wasos_display::ToastSpec {
+                severity: wasos_display::ToastSeverity::Info,
+                message: alert.to_owned(),
+                action_label: Some("Activar".to_owned()),
+                persistent: false,
+            },
+            Some(ToastActionKind::Unmute),
+        );
+    }
+    if upper.contains("ERROR")
+        || upper.contains("BLOQUEADO")
+        || upper.contains("RECHAZADO")
+        || upper.contains("DETENIDA")
+        || upper.contains("AGOTADO")
+    {
+        let reload =
+            upper.contains("RECARGA") || upper.contains("DETENIDA") || upper.contains("FRAME");
+        return (
+            wasos_display::ToastSpec {
+                severity: wasos_display::ToastSeverity::Error,
+                message: alert.to_owned(),
+                action_label: reload.then(|| "Recargar".to_owned()),
+                persistent: true,
+            },
+            reload.then_some(ToastActionKind::Reload),
+        );
+    }
+    if upper.contains("AUTORIZADO")
+        || upper.contains("PURGADA")
+        || upper.contains("SEGUNDO PLANO ACTIVO")
+    {
+        return (
+            wasos_display::ToastSpec {
+                severity: wasos_display::ToastSeverity::Success,
+                message: alert.to_owned(),
+                action_label: None,
+                persistent: false,
+            },
+            None,
+        );
+    }
+    (
+        wasos_display::ToastSpec {
+            severity: wasos_display::ToastSeverity::Info,
+            message: alert.to_owned(),
+            action_label: None,
+            persistent: false,
+        },
+        None,
+    )
+}
+
+fn build_security_popover_spec(
+    host: &Host,
+    tab: &DesktopTab,
+    bg_scheduler: &wasos_protocol::BackgroundTabScheduler,
+) -> wasos_display::SecurityPopoverSpec {
+    let connection_label = if tab.url.starts_with("https://") {
+        "HTTPS verificado (TLS)".to_owned()
+    } else if tab.url.starts_with("http://localhost") || tab.url.starts_with("http://127.0.0.1") {
+        "HTTP local (loopback)".to_owned()
+    } else if tab.url.is_empty() {
+        "Pestaña vacía".to_owned()
+    } else {
+        "Archivo local aislado".to_owned()
+    };
+    let hash_short = tab
+        .badge
+        .split_whitespace()
+        .last()
+        .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .unwrap_or("")
+        .to_owned();
+    let fs_grants = host.fs_stats().map_or(0, |s| s.active_grants);
+    let wasi_lite_enabled = host
+        .session_abi_limits(tab.session)
+        .map(|l| l.wasi_lite_enabled())
+        .unwrap_or(false);
+    let aot_cache_enabled = !std::env::var_os("WASOS_NO_AOT_CACHE").is_some_and(|v| v == "1")
+        && default_aot_cache_dir().is_some();
+    wasos_display::SecurityPopoverSpec {
+        origin_display: tab.origin.as_str().to_owned(),
+        connection_label,
+        hash_short,
+        egress_mode: host.session_egress_mode(tab.session),
+        background_pinned: bg_scheduler.is_pinned(tab.tab),
+        local_ports: host.active_local_ports(tab.session),
+        fs_grants,
+        wasi_lite_enabled,
+        aot_cache_enabled,
+    }
+}
+
+fn compose_sub_rect_over(
+    dst: &mut [u8],
+    dst_w: u32,
+    dst_h: u32,
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    ox: i32,
+    oy: i32,
+) {
+    for sy in 0..src_h {
+        let dy = oy + sy as i32;
+        if dy < 0 || dy >= dst_h as i32 {
+            continue;
+        }
+        for sx in 0..src_w {
+            let dx = ox + sx as i32;
+            if dx < 0 || dx >= dst_w as i32 {
+                continue;
+            }
+            let si = ((sy as usize) * (src_w as usize) + (sx as usize)) * 4;
+            let sa = src[si + 3] as u32;
+            if sa == 0 {
+                continue;
+            }
+            let di = ((dy as usize) * (dst_w as usize) + (dx as usize)) * 4;
+            if sa == 255 {
+                dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
+                continue;
+            }
+            let inv = 255 - sa;
+            dst[di] = ((src[si] as u32 * sa + dst[di] as u32 * inv + 127) / 255) as u8;
+            dst[di + 1] = ((src[si + 1] as u32 * sa + dst[di + 1] as u32 * inv + 127) / 255) as u8;
+            dst[di + 2] = ((src[si + 2] as u32 * sa + dst[di + 2] as u32 * inv + 127) / 255) as u8;
+            dst[di + 3] = (sa + (dst[di + 3] as u32 * inv + 127) / 255).min(255) as u8;
+        }
+    }
 }
 
 struct ActiveNativePick {
@@ -879,6 +1035,10 @@ pub(super) fn run_desktop_window(
     let mut last_ms = window.ticks_ms();
     let mut host_dialog = false;
     let mut address_editing = false;
+    let mut security_popover_open = false;
+    let mut toast_expire_at_ms: Option<u64> = None;
+    let mut last_alert_for_toast: Option<String> = None;
+    let mut last_toast_action: Option<ToastActionKind> = None;
     let mut address_editor = wasos_display::AddressEditor::new();
     let mut pending_confirm: Option<PendingHostConfirm> = None;
     let mut loading_job: Option<ActiveLoadingJob> = None;
@@ -892,6 +1052,7 @@ pub(super) fn run_desktop_window(
     let reset_transient_ui = |window: &mut wasos_display::SdlWindow,
                               host: &Host,
                               address_editing: &mut bool,
+                              security_popover_open: &mut bool,
                               pending_confirm: &mut Option<PendingHostConfirm>,
                               host_dialog: bool,
                               pick_active: bool| {
@@ -900,6 +1061,11 @@ pub(super) fn run_desktop_window(
         if *address_editing {
             *address_editing = false;
             window.set_address_editing(false);
+            had_modal = true;
+        }
+        if *security_popover_open {
+            *security_popover_open = false;
+            window.set_security_popover(None);
             had_modal = true;
         }
         if pending_confirm.take().is_some() {
@@ -921,7 +1087,8 @@ pub(super) fn run_desktop_window(
         usize,
         bool,
         bool,
-        (wasos_protocol::EgressMode, bool, bool),
+        bool,
+        (wasos_protocol::EgressMode, bool, bool, bool, bool),
         (String, String, Option<String>),
         (
             Option<(usize, usize)>,
@@ -930,6 +1097,8 @@ pub(super) fn run_desktop_window(
             Option<wasos_display::ModalHit>,
             Option<wasos_display::ModalHit>,
             Option<wasos_display::ErrorCardHit>,
+            Option<wasos_display::ToastHit>,
+            Option<wasos_display::SecurityPopoverHit>,
             bool,
         ),
     )> = None;
@@ -1005,6 +1174,7 @@ pub(super) fn run_desktop_window(
                             &mut window,
                             &host,
                             &mut address_editing,
+                            &mut security_popover_open,
                             &mut pending_confirm,
                             host_dialog,
                             active_pick.is_some(),
@@ -1051,6 +1221,7 @@ pub(super) fn run_desktop_window(
                         &mut window,
                         &host,
                         &mut address_editing,
+                        &mut security_popover_open,
                         &mut pending_confirm,
                         host_dialog,
                         active_pick.is_some(),
@@ -1080,6 +1251,7 @@ pub(super) fn run_desktop_window(
                         &mut window,
                         &host,
                         &mut address_editing,
+                        &mut security_popover_open,
                         &mut pending_confirm,
                         host_dialog,
                         active_pick.is_some(),
@@ -1134,6 +1306,10 @@ pub(super) fn run_desktop_window(
                     if address_editing || active_pick.is_some() {
                         continue;
                     }
+                    if security_popover_open {
+                        security_popover_open = false;
+                        window.set_security_popover(None);
+                    }
                     host_dialog = !host_dialog;
                     if host_dialog {
                         window.set_mouse_captured(false);
@@ -1142,6 +1318,117 @@ pub(super) fn run_desktop_window(
                         let _ = host.leave_host_dialog();
                     }
                 }
+                DisplayEvent::ToggleSecurityPopover => {
+                    if address_editing
+                        || active_pick.is_some()
+                        || pending_confirm.is_some()
+                        || loading_job.is_some()
+                    {
+                        continue;
+                    }
+                    security_popover_open = !security_popover_open;
+                    if security_popover_open {
+                        window.set_mouse_captured(false);
+                        window.set_security_popover(Some(build_security_popover_spec(
+                            &host,
+                            &tabs[active_idx],
+                            &bg_scheduler,
+                        )));
+                        let _ = host.enter_host_dialog();
+                    } else {
+                        window.set_security_popover(None);
+                        if !host_dialog && active_pick.is_none() {
+                            let _ = host.leave_host_dialog();
+                        }
+                    }
+                }
+                DisplayEvent::CloseSecurityPopover => {
+                    if security_popover_open {
+                        security_popover_open = false;
+                        window.set_security_popover(None);
+                        if !host_dialog
+                            && !address_editing
+                            && active_pick.is_none()
+                            && pending_confirm.is_none()
+                        {
+                            let _ = host.leave_host_dialog();
+                        }
+                    }
+                }
+                DisplayEvent::SetEgressMode(target_mode) => {
+                    let sid = tabs[active_idx].session;
+                    let current = host.session_egress_mode(sid);
+                    if current != target_mode {
+                        host.set_session_egress_mode(sid, target_mode);
+                        let msg = match target_mode {
+                            wasos_protocol::EgressMode::LoopbackOnly => {
+                                "MODO SOLO LOCAL: internet bloqueado, permitido 127.0.0.1 (Ctrl+E)"
+                            }
+                            wasos_protocol::EgressMode::Airgap => {
+                                "MODO AISLADO ACTIVO: toda red bloqueada, incluido 127.0.0.1 (Ctrl+E)"
+                            }
+                            wasos_protocol::EgressMode::Standard => {
+                                "MODO INTERNET (permisos de red previos siguen revocados)"
+                            }
+                        };
+                        tabs[active_idx].alert = Some(msg.to_owned());
+                    }
+                    if security_popover_open {
+                        window.set_security_popover(Some(build_security_popover_spec(
+                            &host,
+                            &tabs[active_idx],
+                            &bg_scheduler,
+                        )));
+                    }
+                }
+                DisplayEvent::ToastAction => match last_toast_action.take() {
+                    Some(ToastActionKind::AllowNetwork) => {
+                        let sid = tabs[active_idx].session;
+                        host.set_session_egress_mode(sid, wasos_protocol::EgressMode::Standard);
+                        tabs[active_idx].alert = None;
+                        let csize = window.content_size();
+                        if is_web_url(&tabs[active_idx].url) {
+                            let target = tabs[active_idx].url.clone();
+                            let known = url_hashes.get(&target).copied();
+                            load_url_into_tab(
+                                &host,
+                                csize,
+                                &mut tabs[active_idx],
+                                &mut url_hashes,
+                                &target,
+                                false,
+                                known,
+                            );
+                        }
+                    }
+                    Some(ToastActionKind::Reload) => {
+                        let csize = window.content_size();
+                        if is_web_url(&tabs[active_idx].url) {
+                            let sid = tabs[active_idx].session;
+                            if let Ok(entry) = host.nav_reload(sid) {
+                                let target = format_entry_url(&entry.origin, &entry.route);
+                                load_url_into_tab(
+                                    &host,
+                                    csize,
+                                    &mut tabs[active_idx],
+                                    &mut url_hashes,
+                                    &target,
+                                    false,
+                                    None,
+                                );
+                            }
+                        } else {
+                            let path_str = tabs[active_idx].url.clone();
+                            load_local_into_tab(&host, csize, &mut tabs[active_idx], &path_str);
+                        }
+                    }
+                    Some(ToastActionKind::Unmute) => {
+                        host.set_audio_session_muted(tabs[active_idx].session, false);
+                        tabs[active_idx].alert = Some("AUDIO ACTIVO".to_owned());
+                    }
+                    None => {}
+                },
+                DisplayEvent::ModalFocusNext | DisplayEvent::ModalFocusPrev => {}
                 DisplayEvent::ToggleAirgap => {
                     let active_tab = &mut tabs[active_idx];
                     let mode = host.cycle_session_egress_mode(active_tab.session);
@@ -1167,7 +1454,7 @@ pub(super) fn run_desktop_window(
                                 }
                             }
                             active_tab.alert = Some(
-                                "MODO ESTANCO ACTIVO: toda red bloqueada, incluido 127.0.0.1 (Ctrl+E)"
+                                "MODO AISLADO ACTIVO: toda red bloqueada, incluido 127.0.0.1 (Ctrl+E)"
                                     .to_owned(),
                             );
                         }
@@ -1238,6 +1525,7 @@ pub(super) fn run_desktop_window(
                             &mut window,
                             &host,
                             &mut address_editing,
+                            &mut security_popover_open,
                             &mut pending_confirm,
                             host_dialog,
                             active_pick.is_some(),
@@ -1253,6 +1541,7 @@ pub(super) fn run_desktop_window(
                             &mut window,
                             &host,
                             &mut address_editing,
+                            &mut security_popover_open,
                             &mut pending_confirm,
                             host_dialog,
                             active_pick.is_some(),
@@ -1307,6 +1596,10 @@ pub(super) fn run_desktop_window(
                 }
                 DisplayEvent::FocusAddressBar => {
                     active_ime_composing = false;
+                    if security_popover_open {
+                        security_popover_open = false;
+                        window.set_security_popover(None);
+                    }
                     if pending_confirm.take().is_some() {
                         window.set_confirm_modal(None);
                     }
@@ -1475,6 +1768,7 @@ pub(super) fn run_desktop_window(
                         &mut window,
                         &host,
                         &mut address_editing,
+                        &mut security_popover_open,
                         &mut pending_confirm,
                         host_dialog,
                         active_pick.is_some(),
@@ -1505,6 +1799,7 @@ pub(super) fn run_desktop_window(
                         &mut window,
                         &host,
                         &mut address_editing,
+                        &mut security_popover_open,
                         &mut pending_confirm,
                         host_dialog,
                         active_pick.is_some(),
@@ -1535,6 +1830,7 @@ pub(super) fn run_desktop_window(
                         &mut window,
                         &host,
                         &mut address_editing,
+                        &mut security_popover_open,
                         &mut pending_confirm,
                         host_dialog,
                         active_pick.is_some(),
@@ -1760,6 +2056,7 @@ pub(super) fn run_desktop_window(
                         &mut window,
                         &host,
                         &mut address_editing,
+                        &mut security_popover_open,
                         &mut pending_confirm,
                         host_dialog,
                         active_pick.is_some(),
@@ -1852,6 +2149,7 @@ pub(super) fn run_desktop_window(
                 &mut window,
                 &host,
                 &mut address_editing,
+                &mut security_popover_open,
                 &mut pending_confirm,
                 host_dialog,
                 active_pick.is_some(),
@@ -2168,6 +2466,7 @@ pub(super) fn run_desktop_window(
         }
 
         let active = &tabs[active_idx];
+        let mut tab_meta = Vec::with_capacity(tabs.len());
         let chrome_tabs: Vec<_> = tabs
             .iter()
             .enumerate()
@@ -2175,26 +2474,16 @@ pub(super) fn run_desktop_window(
                 let muted =
                     host.is_audio_session_muted(item.session) || host.is_audio_global_muted();
                 let egress = host.session_egress_mode(item.session);
-                let mut label = format!("[{}] {}", idx + 1, item.label);
-                match egress {
-                    wasos_protocol::EgressMode::LoopbackOnly => label.push_str(" [LOCAL]"),
-                    wasos_protocol::EgressMode::Airgap => label.push_str(" [ESTANCO]"),
-                    wasos_protocol::EgressMode::Standard => {}
-                }
-                for port in host.active_local_ports(item.session) {
-                    label.push_str(&format!(" [127.0.0.1:{port}]"));
-                }
-                if bg_scheduler.is_pinned(item.tab) {
-                    label.push_str(" [FONDO]");
-                }
-                if item.suspended {
-                    label.push_str(" [Z]");
-                }
-                if muted {
-                    label.push_str(" [MUTE]");
-                }
+                let local_port_active = !host.active_local_ports(item.session).is_empty();
+                tab_meta.push(wasos_display::TabMeta {
+                    egress_mode: egress,
+                    background_pinned: bg_scheduler.is_pinned(item.tab),
+                    suspended: item.suspended,
+                    muted,
+                    local_port_active,
+                });
                 ChromeTabBarItem {
-                    label,
+                    label: item.label.clone(),
                     active: idx == active_idx,
                 }
             })
@@ -2210,7 +2499,38 @@ pub(super) fn run_desktop_window(
             active.badge.clone()
         };
         let now_ms = window.ticks_ms();
+        // Auto-descarte de toasts informativos; errores y bloqueos persisten.
+        if let Some(alert_text) = tabs[active_idx].alert.clone() {
+            if last_alert_for_toast.as_deref() != Some(alert_text.as_str()) {
+                let (spec, act) = classify_alert_toast(&alert_text);
+                toast_expire_at_ms = (!spec.persistent).then_some(now_ms + 4500);
+                last_toast_action = act;
+                last_alert_for_toast = Some(alert_text);
+            } else if let Some(exp) = toast_expire_at_ms
+                && now_ms >= exp
+            {
+                tabs[active_idx].alert = None;
+                toast_expire_at_ms = None;
+                last_alert_for_toast = None;
+                last_toast_action = None;
+            }
+        } else {
+            toast_expire_at_ms = None;
+            last_alert_for_toast = None;
+            last_toast_action = None;
+        }
         let active = &tabs[active_idx];
+        let toast_spec =
+            if pending_confirm.is_none() && loading_job.is_none() && !security_popover_open {
+                active.alert.as_deref().map(|a| classify_alert_toast(a).0)
+            } else {
+                None
+            };
+        window.set_toast(toast_spec.clone());
+        let popover_spec = security_popover_open
+            .then(|| build_security_popover_spec(&host, active, &bg_scheduler));
+        window.set_security_popover(popover_spec.clone());
+
         let is_error_card =
             active.instance.is_none() && (active.badge == "ERROR" || active.gpu_halted);
         let show_allow_net = is_error_card && is_network_block_alert(active.alert.as_deref());
@@ -2263,19 +2583,23 @@ pub(super) fn run_desktop_window(
             caret_alpha,
             hover: None,
             pressed: None,
-            can_go_back: true,
-            can_go_forward: true,
+            can_go_back: host.nav_can_go_back(active.session),
+            can_go_forward: host.nav_can_go_forward(active.session),
             loading_progress: loading_job.as_ref().map(|j| {
                 let cycle = ((j.started_at.elapsed().as_millis() % 1800) as f32) / 1800.0;
                 0.15 + 0.70 * (0.5 - 0.5 * (cycle * 2.0 * std::f32::consts::PI).cos())
             }),
             aot_flash,
-            ui_scale: 1.0,
+            ui_scale: window.ui_scale(),
+            tab_meta,
+            popover_open: security_popover_open,
         };
         window.set_chrome_ui_state(chrome_ui);
         let active_chrome_ui = window.current_chrome_ui_state();
         let modal_ui = window.current_modal_ui_state(now_ms);
         let hover_err = window.hover_error_card();
+        let hover_toast = window.hover_toast();
+        let hover_popover = window.hover_popover();
 
         let mut bar = ChromeBarState {
             address_text: if address_editing {
@@ -2333,10 +2657,13 @@ pub(super) fn run_desktop_window(
             active_idx,
             address_editing,
             host_dialog,
+            security_popover_open,
             (
                 bar.egress_mode,
                 bar.background_pinned,
                 pending_confirm.is_some() || loading_job.is_some(),
+                active_chrome_ui.can_go_back,
+                active_chrome_ui.can_go_forward,
             ),
             (
                 bar.address_text.clone(),
@@ -2350,6 +2677,8 @@ pub(super) fn run_desktop_window(
                 modal_ui.hover,
                 modal_ui.pressed,
                 hover_err,
+                hover_toast,
+                hover_popover,
                 animating,
             ),
         );
@@ -2377,34 +2706,75 @@ pub(super) fn run_desktop_window(
         });
         let modal_rgba = if gpu_local {
             if let Some(spec) = modal_spec.as_ref() {
-                Some(wasos_display::render_confirm_modal_rgba(
+                Some(wasos_display::render_confirm_modal_rgba_focused(
                     w,
                     h - chrome_h,
                     spec,
                     &modal_ui,
+                    window.focused_modal(),
                 ))
+            } else if let Some(job) = loading_job.as_ref() {
+                let elapsed_ms = job.started_at.elapsed().as_millis() as u64;
+                let mib = job.size_bytes as f64 / (1024.0 * 1024.0);
+                let spec = wasos_display::LoadingModalSpec {
+                    badge: "CARGANDO".to_owned(),
+                    title: "Compilando modulo pesado...".to_owned(),
+                    subtitle: format!("{} ({mib:.2} MiB)", job.file_name),
+                    status: "Cranelift en sandbox aislado (la proxima apertura usara cache AOT)"
+                        .to_owned(),
+                    elapsed_ms,
+                    progress: None,
+                };
+                Some(wasos_display::render_loading_modal_rgba(
+                    w,
+                    h - chrome_h,
+                    &spec,
+                    modal_ui.hover == Some(wasos_display::ModalHit::Deny),
+                    modal_ui.pressed == Some(wasos_display::ModalHit::Deny),
+                ))
+            } else if let Some(ref pspec) = popover_spec
+                && let Some(playout) = wasos_display::security_popover_layout(w, h, chrome_h)
+            {
+                let mut layer = vec![0u8; (w as usize) * ((h - chrome_h) as usize) * 4];
+                let pw = playout.rect.w.round().max(1.0) as u32;
+                let ph = playout.rect.h.round().max(1.0) as u32;
+                let prgba = wasos_display::render_security_popover_rgba_default(
+                    &playout,
+                    pspec,
+                    hover_popover,
+                );
+                compose_sub_rect_over(
+                    &mut layer,
+                    w,
+                    h - chrome_h,
+                    &prgba,
+                    pw,
+                    ph,
+                    playout.rect.x.round() as i32,
+                    (playout.rect.y - chrome_h as f32).round() as i32,
+                );
+                Some(layer)
+            } else if let Some(ref tspec) = toast_spec
+                && let Some(tlayout) =
+                    wasos_display::toast_layout(w, h, chrome_h, tspec.action_label.is_some())
+            {
+                let mut layer = vec![0u8; (w as usize) * ((h - chrome_h) as usize) * 4];
+                let tw = tlayout.rect.w.round().max(1.0) as u32;
+                let th = tlayout.rect.h.round().max(1.0) as u32;
+                let trgba = wasos_display::render_toast_rgba_default(tw, th, tspec, hover_toast);
+                compose_sub_rect_over(
+                    &mut layer,
+                    w,
+                    h - chrome_h,
+                    &trgba,
+                    tw,
+                    th,
+                    tlayout.rect.x.round() as i32,
+                    (tlayout.rect.y - chrome_h as f32).round() as i32,
+                );
+                Some(layer)
             } else {
-                loading_job.as_ref().map(|job| {
-                    let elapsed_ms = job.started_at.elapsed().as_millis() as u64;
-                    let mib = job.size_bytes as f64 / (1024.0 * 1024.0);
-                    let spec = wasos_display::LoadingModalSpec {
-                        badge: "CARGANDO".to_owned(),
-                        title: "Compilando modulo pesado...".to_owned(),
-                        subtitle: format!("{} ({mib:.2} MiB)", job.file_name),
-                        status:
-                            "Cranelift en sandbox aislado (la proxima apertura usara cache AOT)"
-                                .to_owned(),
-                        elapsed_ms,
-                        progress: None,
-                    };
-                    wasos_display::render_loading_modal_rgba(
-                        w,
-                        h - chrome_h,
-                        &spec,
-                        modal_ui.hover == Some(wasos_display::ModalHit::Deny),
-                        modal_ui.pressed == Some(wasos_display::ModalHit::Deny),
-                    )
-                })
+                None
             }
         } else {
             None

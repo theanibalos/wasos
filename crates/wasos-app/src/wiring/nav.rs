@@ -75,6 +75,14 @@ impl crate::NavBackend for NavAdapter {
         self.inner.history_len(session)
     }
 
+    fn can_go_back(&self, session: wasos_protocol::SessionId) -> bool {
+        self.inner.can_go_back(session)
+    }
+
+    fn can_go_forward(&self, session: wasos_protocol::SessionId) -> bool {
+        self.inner.can_go_forward(session)
+    }
+
     fn validate_generation(
         &self,
         session: wasos_protocol::SessionId,

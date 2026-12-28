@@ -29,6 +29,8 @@ pub(crate) trait NavBackend {
     fn forward(&mut self, session: SessionId) -> Result<Option<HistoryEntry>, NavError>;
     fn current(&self, session: SessionId) -> Option<HistoryEntry>;
     fn history_len(&self, session: SessionId) -> usize;
+    fn can_go_back(&self, session: SessionId) -> bool;
+    fn can_go_forward(&self, session: SessionId) -> bool;
     fn validate_generation(
         &self,
         session: SessionId,
@@ -173,6 +175,20 @@ impl Host {
         let nav = self.nav.borrow();
         let (_, backend) = nav.as_ref().ok_or(NavError::Unavailable)?;
         Ok(backend.history_len(session))
+    }
+
+    pub fn nav_can_go_back(&self, session: SessionId) -> bool {
+        self.nav
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, backend)| backend.can_go_back(session))
+    }
+
+    pub fn nav_can_go_forward(&self, session: SessionId) -> bool {
+        self.nav
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, backend)| backend.can_go_forward(session))
     }
 
     pub fn nav_validate_generation(

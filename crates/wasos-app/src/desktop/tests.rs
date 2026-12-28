@@ -735,6 +735,37 @@ fn concurrent_background_budget() {
 }
 
 #[test]
+fn ux09_host_nav_can_go_back_and_forward() {
+    let host = boot().unwrap();
+    let origin = VerifiedOrigin::http_loopback("localhost", Some(8080)).unwrap();
+    let tab_id = host.open_tab(origin.clone()).unwrap();
+    let session = host.tab_session(tab_id).unwrap();
+
+    assert!(!host.nav_can_go_back(session));
+    assert!(!host.nav_can_go_forward(session));
+
+    let r1 = wasos_protocol::AppRoute::parse("/a.wasm").unwrap();
+    let r2 = wasos_protocol::AppRoute::parse("/b.wasm").unwrap();
+    host.host_navigate(session, origin.clone(), r1).unwrap();
+    assert!(!host.nav_can_go_back(session));
+    assert!(!host.nav_can_go_forward(session));
+
+    host.host_navigate(session, origin, r2).unwrap();
+    assert!(host.nav_can_go_back(session));
+    assert!(!host.nav_can_go_forward(session));
+
+    host.nav_back(session).unwrap();
+    assert!(!host.nav_can_go_back(session));
+    assert!(host.nav_can_go_forward(session));
+
+    host.nav_forward(session).unwrap();
+    assert!(host.nav_can_go_back(session));
+    assert!(!host.nav_can_go_forward(session));
+
+    host.close_tab(tab_id).unwrap();
+}
+
+#[test]
 fn desktop_pacing_deadlines() {
     let mut clock = FrameClock::default();
     assert_eq!(clock.wait_ns(60.0, 0, 8_000_000), 8_666_667);

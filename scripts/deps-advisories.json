@@ -7,8 +7,8 @@
       "source": "osv-crates.io-rustsec",
       "source_uri": "https://api.osv.dev/v1/querybatch",
       "updated_at": "2026-12-27",
-      "record_count": 252,
-      "sha256": "973efe56738965e682e86987fe1ef5ee260749e43b973efe53871ff219bf7062",
+      "record_count": 261,
+      "sha256": "997b6847fae8004408dfdf0421eebf93f84bdb8380f5de7ba9fd53c76941802c",
       "filter_policy": "exact-crate-version-match"
     },
     "native": {
@@ -21,8 +21,12 @@
     }
   },
   "coverage": {
-    "cargo_lock_sha256": "ac48ac396478d160776c79f610c075629498c67d9649110f6cf16120648f4785",
+    "cargo_lock_sha256": "34ac202e8b23d6d5e1d59bda4b3703987326a3ac530d970095e51f2716a96ce6",
     "rust_packages_queried": [
+      {
+        "name": "ab_glyph_rasterizer",
+        "version": "0.1.10"
+      },
       {
         "name": "addr2line",
         "version": "0.26.1"
@@ -286,6 +290,10 @@
       {
         "name": "foldhash",
         "version": "0.2.0"
+      },
+      {
+        "name": "font-types",
+        "version": "0.12.7"
       },
       {
         "name": "futures",
@@ -604,6 +612,10 @@
         "version": "1.1.0"
       },
       {
+        "name": "read-fonts",
+        "version": "0.47.0"
+      },
+      {
         "name": "redox_syscall",
         "version": "0.5.18"
       },
@@ -696,6 +708,10 @@
         "version": "0.1.5"
       },
       {
+        "name": "skrifa",
+        "version": "0.50.0"
+      },
+      {
         "name": "slab",
         "version": "0.4.12"
       },
@@ -726,6 +742,10 @@
       {
         "name": "syn",
         "version": "3.0.10"
+      },
+      {
+        "name": "synstructure",
+        "version": "0.14.0"
       },
       {
         "name": "target-lexicon",
@@ -1016,12 +1036,28 @@
         "version": "1.0.5"
       },
       {
+        "name": "yoke",
+        "version": "0.8.4"
+      },
+      {
+        "name": "yoke-derive",
+        "version": "0.8.4"
+      },
+      {
         "name": "zerocopy",
         "version": "0.8.66"
       },
       {
         "name": "zerocopy-derive",
         "version": "0.8.66"
+      },
+      {
+        "name": "zerofrom",
+        "version": "0.1.8"
+      },
+      {
+        "name": "zerofrom-derive",
+        "version": "0.1.8"
       },
       {
         "name": "zeroize",

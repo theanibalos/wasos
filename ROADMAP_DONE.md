@@ -762,3 +762,14 @@ El ensayo físico de UX01 se cerró en [M30](docs/evidence/UX01.md).
 - [x] **PERF05 · Cadencia física en Wayland** *(Estable · Validaciones tras REL06)* — Medidos `index.wasm`, `egui_demo.wasm` (`host`/`sdl`/inverso) y `player.wasm` 1080p30 en Hyprland 60 Hz (`60.00 FPS`, `pw-top` `ERR=0`, `active_grants=0`), más sonda `--release` de mezcla (2× 1080p + música en FONDO + `egui_demo`: `59.84 FPS`, `p95=16.959 ms`, `audio_empty_ticks=0/600`, `MIX_EGUI_GUEST_TURN p50=72 µs`), apertura, seek (`av_seek_frame` forward a keyframe), almacenamiento lento (`70.5 ms` en 3 rangos con `20 ms/rango`) y RAM al volver al índice (`procs=1`). Casos `desktop_pacing_deadlines`, `desktop_pacing_stall_attack` y `clipboard_update_coalesces_attack` en verde en local. [Evidencia](docs/evidence/PERF05.md)
 
 - [x] **GPUSEL01 · Selección explícita de tarjeta gráfica** *(Estable · Validaciones tras REL06)* — Añadidos `--list-gpus` y `--gpu-adapter <spec>` / `WASOS_GPU_ADAPTER` *fail-closed* (sin *fallback* silencioso) en host y `--gpu-child` (`4..=8` dígitos hex Vulkan incl. `10005:0000`). Probado físicamente en AMD Radeon `1002:1636` (`60.00 FPS`, `dmabuf=true`) y NVIDIA GTX 1650 `10de:1f99` (`59.99 FPS`, `dmabuf=false`). En Debian: `gpu_adapter_selector_*` (2/2), `gpu_adapter_*` (2/2), `wiring_modules_per_provider`, `remove_{gpu,display,media,abi}` en verde. [Evidencia](docs/evidence/GPUSEL01.md)
+
+## UX · Modernización del cromo nativo (UX05–UX12)
+
+- [x] **UX05 · D/src/theme.rs, D/src/chrome_rgba.rs, D/src/lib.rs (tokens y tema)** ([Evidencia](docs/evidence/UX05_UX12.md))
+- [x] **UX06 · D/Cargo.toml, D/assets/, D/src/font.rs (tipografía real `skrifa` + `ab_glyph_rasterizer` + Open Sans OFL 1.1 + caché 1 MiB)** ([Evidencia](docs/evidence/UX05_UX12.md))
+- [x] **UX07 · D/src/layout.rs, D/src/chrome_rgba.rs, D/src/sdl.rs, A/src/desktop/mod.rs (HiDPI + caché `ChromeRenderKey`)** ([Evidencia](docs/evidence/UX05_UX12.md))
+- [x] **UX08 · D/src/chrome_rgba.rs, A/src/desktop/mod.rs (pestañas con micro-iconos `TabMeta`)** ([Evidencia](docs/evidence/UX05_UX12.md))
+- [x] **UX09 · crates/wasos-nav/src/lib.rs, A/src/host/nav.rs, A/src/wiring/nav.rs, D/src/chrome_rgba.rs, D/src/layout.rs, A/src/desktop/mod.rs (omnibox 3 zonas + historial real)** ([Evidencia](docs/evidence/UX05_UX12.md))
+- [x] **UX10 · D/src/overlay.rs, D/src/chrome_rgba.rs, D/src/sdl.rs, A/src/desktop/mod.rs (toasts separados preservando URL)** ([Evidencia](docs/evidence/UX05_UX12.md))
+- [x] **UX11 · D/src/overlay.rs, D/src/sdl.rs, A/src/desktop/mod.rs (popover de seguridad `Ctrl+I`)** ([Evidencia](docs/evidence/UX05_UX12.md))
+- [x] **UX12 · D/src/chrome_rgba.rs, D/src/sdl.rs, A/src/desktop/mod.rs (modales y errores unificados + foco de teclado)** ([Evidencia](docs/evidence/UX05_UX12.md))

@@ -96,6 +96,7 @@ pub const CHROME_TAB_CLOSE_MIN_TAB_WIDTH: u32 = 40;
 pub const CHROME_AIRGAP_WIDTH: u32 = 82;
 pub const CHROME_BG_PIN_WIDTH: u32 = 68;
 pub const CHROME_DISMISS_ALERT_WIDTH: u32 = 24;
+pub const CHROME_SECURITY_PILL_WIDTH: u32 = 26;
 pub const ADDRESS_MAX_BYTES: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +106,7 @@ pub enum ChromeHit {
     NewTab,
     Airgap,
     BackgroundPin,
+    SecurityPill,
     Back,
     Forward,
     Reload,
@@ -132,9 +134,24 @@ pub fn chrome_addr_rect(win_w: u32, chrome_h: u32) -> (i32, i32, i32, i32) {
     (4, addr_y, addr_w, addr_h)
 }
 
+/// Rectángulo `(x, y, w, h)` de la píldora de identidad/seguridad dentro del omnibox.
+pub fn security_pill_rect(win_w: u32, chrome_h: u32) -> Option<(i32, i32, i32, i32)> {
+    let (ax, ay, aw, ah) = chrome_addr_rect(win_w, chrome_h);
+    (aw >= 140).then_some((
+        ax + 3,
+        ay + 3,
+        CHROME_SECURITY_PILL_WIDTH as i32,
+        (ah - 6).max(12),
+    ))
+}
+
 /// Coordenada X donde comienza el texto de la URL dentro de la barra de direcciones.
-pub fn address_text_origin_x(_win_w: u32, _chrome_h: u32) -> f32 {
-    14.0
+pub fn address_text_origin_x(win_w: u32, chrome_h: u32) -> f32 {
+    if let Some((sx, _, sw, _)) = security_pill_rect(win_w, chrome_h) {
+        (sx + sw + 7) as f32
+    } else {
+        14.0
+    }
 }
 
 /// Coordenada X del botón `×` para descartar una alerta dentro de la barra de direcciones.
@@ -301,6 +318,14 @@ pub fn hit_test_chrome_with_alert(
             return Some(ChromeHit::BackgroundPin);
         }
     }
+    if let Some((sx, sy, sw, sh)) = security_pill_rect(win_w, cfg.chrome_height)
+        && win_x >= sx as f32
+        && win_x < (sx + sw) as f32
+        && win_y >= sy as f32
+        && win_y < (sy + sh) as f32
+    {
+        return Some(ChromeHit::SecurityPill);
+    }
     if has_alert
         && let Some(dx) = dismiss_alert_button_x(win_w, cfg.chrome_height)
         && win_x >= dx as f32
@@ -406,6 +431,26 @@ pub fn map_address_scancode(scancode: u32, down: bool) -> Option<DisplayEvent> {
         SCANCODE_HOME => Some(DisplayEvent::AddressHome),
         SCANCODE_END => Some(DisplayEvent::AddressEnd),
         SCANCODE_ESCAPE => Some(DisplayEvent::AddressCancel),
+        _ => None,
+    }
+}
+
+pub fn map_confirm_scancode_with_mods(
+    scancode: u32,
+    down: bool,
+    shift_held: bool,
+) -> Option<DisplayEvent> {
+    if !down {
+        return None;
+    }
+    match scancode {
+        SCANCODE_RETURN => Some(DisplayEvent::HostConfirm),
+        SCANCODE_ESCAPE => Some(DisplayEvent::HostDeny),
+        SCANCODE_TAB => Some(if shift_held {
+            DisplayEvent::ModalFocusPrev
+        } else {
+            DisplayEvent::ModalFocusNext
+        }),
         _ => None,
     }
 }
@@ -533,6 +578,7 @@ pub fn map_shortcut_scancode_with_mods(
             SCANCODE_B => Some(DisplayEvent::ToggleBackgroundPin),
             SCANCODE_D => Some(DisplayEvent::DuplicateTab),
             SCANCODE_E => Some(DisplayEvent::ToggleAirgap),
+            SCANCODE_I => Some(DisplayEvent::ToggleSecurityPopover),
             SCANCODE_T => Some(DisplayEvent::NewTab),
             SCANCODE_U if shift_held => Some(DisplayEvent::ToggleWasiLite),
             SCANCODE_W => Some(DisplayEvent::CloseActiveTab),

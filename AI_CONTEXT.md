@@ -30,7 +30,7 @@
 | `13` | `wasos-cache` | `ContentCache` | `cache` | `crates/wasos-protocol/src/cache.rs` | `crates/wasos-app/src/wiring/cache.rs` | `crates/wasos-app/src/host/cache.rs` | `blake3`, `libc` |
 | `14` | `wasos-blocks` | `BlockReader` | `blocks` | `crates/wasos-protocol/src/blocks.rs` | `crates/wasos-app/src/wiring/blocks.rs` | `crates/wasos-app/src/host/blocks.rs` | `bao` |
 | `15` | `wasos-worker` | `AbiManager` | `abi` | `crates/wasos-protocol/src/abi.rs` | `crates/wasos-app/src/wiring/abi.rs` | `crates/wasos-app/src/host/abi.rs` | `libc`, `wasmparser`, `wasmtime` |
-| `16` | `wasos-display` | `DisplayProvider` | `display` | `crates/wasos-protocol/src/display.rs` | `crates/wasos-app/src/wiring/display.rs` | `crates/wasos-app/src/host/display.rs` | — |
+| `16` | `wasos-display` | `DisplayProvider` | `display` | `crates/wasos-protocol/src/display.rs` | `crates/wasos-app/src/wiring/display.rs` | `crates/wasos-app/src/host/display.rs` | `ab_glyph_rasterizer`, `skrifa` |
 | `17` | `wasos-gpu` | `GpuService` | `gpu` | `crates/wasos-protocol/src/gpu.rs` | `crates/wasos-app/src/wiring/gpu.rs` | `crates/wasos-app/src/host/gpu.rs` | `ash`, `libc`, `wgpu` |
 | `18` | `wasos-audio` | `AudioService` | `audio` | `crates/wasos-protocol/src/audio.rs` | `crates/wasos-app/src/wiring/audio.rs` | `crates/wasos-app/src/host/audio.rs` | `cpal` |
 | `19` | `wasos-storage` | `StorageService` | `storage` | `crates/wasos-protocol/src/storage.rs` | `crates/wasos-app/src/wiring/storage.rs` | `crates/wasos-app/src/host/storage.rs` | `libc` |
@@ -113,7 +113,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
   - `input.rs`: trait `InputBackend`; pub fn `input_stats`, `input_queued_for`, `focus_session`, `clear_input_focus`, `enter_host_dialog`, `leave_host_dialog` (+18)
   - `media/`: trait `MediaBackend`; pub fn `media_open_mp4_fixture`, `resolve_media_helper_path_with`, `set_async_media_open`, `has_media_backend`, `media_stats`, `configure_media_helper` (+31)
   - `mod.rs`: pub fn `provider_ids`, `active_sessions`, `open_session`, `shutdown`, `id`, `take_result`
-  - `nav.rs`: trait `NavBackend`; pub fn `bind_manifest`, `nav_stats`, `host_navigate`, `app_route`, `nav_reload`, `nav_back` (+5)
+  - `nav.rs`: trait `NavBackend`; pub fn `bind_manifest`, `nav_stats`, `host_navigate`, `app_route`, `nav_reload`, `nav_back` (+7)
   - `net.rs`: trait `NetBackend`; pub fn `net_stats`, `net_grant_count`, `set_session_egress_mode`, `cycle_session_egress_mode`, `set_session_airgap`, `toggle_session_airgap` (+27)
   - `shell.rs`: trait `ShellBackend`; pub fn `open_tab`, `open_tab_job`, `take_tab_result`, `activate_tab`, `close_tab`, `active_tab_id` (+5)
   - `storage.rs`: trait `StorageBackend`; pub fn `is_persistent_origin`, `has_storage_backend`, `storage_is_persistent`, `storage_clear_ephemeral_session`, `storage_stats`, `storage_get` (+7)
@@ -204,6 +204,8 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
 | `wasos-blocks` | `dependencies` | `bao` | `0.13.1` |
 | `wasos-cache` | `dependencies` | `blake3` | `1.8 (std)` |
 | `wasos-cache` | `dependencies` | `libc` | `0.2` |
+| `wasos-display` | `dependencies` | `ab_glyph_rasterizer` | `0.1.10` |
+| `wasos-display` | `dependencies` | `skrifa` | `0.50.0` |
 | `wasos-fs` | `dependencies` | `libc` | `0.2` |
 | `wasos-gpu` | `dependencies` | `ash` | `0.38` |
 | `wasos-gpu` | `dependencies` | `libc` | `0.2` |

@@ -68,6 +68,18 @@ impl NavManager {
             .map_or(0, |nav| nav.entries.len())
     }
 
+    pub fn can_go_back(&self, session: SessionId) -> bool {
+        self.sessions
+            .get(&session.0)
+            .is_some_and(|nav| nav.index > 0)
+    }
+
+    pub fn can_go_forward(&self, session: SessionId) -> bool {
+        self.sessions
+            .get(&session.0)
+            .is_some_and(|nav| nav.index + 1 < nav.entries.len())
+    }
+
     pub fn current(&self, session: SessionId) -> Option<&HistoryEntry> {
         let nav = self.sessions.get(&session.0)?;
         nav.entries.get(nav.index)
