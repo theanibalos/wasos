@@ -31,9 +31,7 @@ Cerrado el 2026-12-29 (`GW01`–`GW08B` y `GW10` verificados en Debian/Xeon y en
 
 ## M49 · Cómputo GPU genérico (WGSL) y carga directa desde FileHandle (IA y cómputo 100% en `.wasm`)
 
-En espera hasta REL06. CMP01–03 quedan fuera de los requisitos de publicación. El motor de inferencia o cómputo corre íntegro dentro del `.wasm` sandboxed, sin helpers nativos de LLM ni acoplamiento en WasOS.
-
-- [ ] **CMP03 · examples/chat/, www/chat.wasm, A/tests/ (inferencia LLM local 100% sandboxed en `.wasm`)** App `.wasm` de chat/inferencia que embebe su propio motor compilado a Wasm (sin helper nativo ni acoplamiento en WasOS), carga un modelo local (p. ej. `.gguf`) mediante selector nativo y `gpu_upload_from_file`, ejecuta cómputo en `wasos-gpu-child` y funciona íntegramente en modo **`ESTANCO`** (`AIR01`) con 0 bytes salientes. `cmp03_wasm_llm_compute_in_airgap` y `cmp03_wasm_llm_exfiltration_and_unconsented_file_attack`.
+Cerrado el 2026-12-29 (`CMP01`–`CMP03` verificados en Debian/Xeon; [CMP01](docs/evidence/CMP01.md), [CMP02](docs/evidence/CMP02.md), [CMP03](docs/evidence/CMP03.md)). CMP01–03 quedan fuera de los requisitos de publicación. El motor de inferencia o cómputo corre íntegro dentro del `.wasm` sandboxed, sin helpers nativos de LLM ni acoplamiento en WasOS.
 
 ## Piezas en espera
 

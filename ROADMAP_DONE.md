@@ -786,3 +786,5 @@ El ensayo físico de UX01 se cerró en [M30](docs/evidence/UX01.md).
 - [x] **CMP01 · P/src/gpu.rs, Q/, W/src/abi/ (readback `read_buffer` y perfil de cuotas sobre `GP07`)** (M49, [evidencia](docs/evidence/CMP01.md)).
 
 - [x] **CMP02 · M49 · P/src/gpu.rs, Q/, A/src/host/, W/src/abi/ (subida directa `FileHandle -> GPU buffer` por bloques)** Subida directa por bloques de `1 MiB` (`wasos_v0::gpu_upload_from_file`, tope `16 MiB`/llamada) sin pasar gigabytes por la RAM lineal `wasm32`, orquestada en el host entre `wasos-fs` y `wasos-gpu` con titularidad, `O_NOFOLLOW`, cuotas VRAM, revocación y liberación garantizada al cerrar la pestaña (`cmp02_file_handle_chunk_upload_to_gpu_buffer`, `cmp02_unowned_file_oob_and_vram_quota_attack`, `remove_gpu`, `gpu_feature --no-default-features`, `./dev --remote gate`). [Evidencia](docs/evidence/CMP02.md)
+
+- [x] **CMP03 · M49 · examples/chat/, www/chat.wasm, A/tests/ (inferencia LLM local 100% sandboxed en `.wasm`)** — [Evidencia](docs/evidence/CMP03.md)
