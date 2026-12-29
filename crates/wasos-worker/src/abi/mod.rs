@@ -563,6 +563,21 @@ impl AbiInstance {
         let instance = linker
             .instantiate(&mut store, &module)
             .map_err(map_wasm_err)?;
+        // El módulo opta por recibir una instantánea en su propia memoria.
+        // La dirección exportada nunca se interpreta como puntero nativo.
+        if let Some(global) = instance.get_global(&mut store, "wasos_gpu_profile") {
+            let addr = global
+                .get(&mut store)
+                .i32()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or(AbiError::InvalidModule)?;
+            let profile = gpu.as_deref().map(|b| b.profile(owner)).unwrap_or_default();
+            instance
+                .get_memory(&mut store, "memory")
+                .ok_or(AbiError::InvalidModule)?
+                .write(&mut store, addr, &profile.encode())
+                .map_err(|_| AbiError::InvalidModule)?;
+        }
         let init_fn = instance
             .get_typed_func::<(i32, i32), ()>(&mut store, "wasos_init")
             .map_err(|_| AbiError::MissingExport)?;

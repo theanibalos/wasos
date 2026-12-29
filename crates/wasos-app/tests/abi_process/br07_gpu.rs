@@ -19,7 +19,7 @@ fn gpu_probe_wasm() -> Vec<u8> {
                 (memory (export "memory") 1)
                 (data (i32.const 1024) "{wgsl_data}")
                 ;; Clear command: op=1 (u8) + r,g,b,a (f32 LE) = 17 bytes
-                (data (i32.const 2048) "\01\00\00\80\3f\00\00\00\00\00\00\00\00\00\00\80\3f")
+                (data (i32.const 2048) "\82\11\00\01\00\00\80\3f\00\00\00\00\00\00\00\00\00\00\80\3f")
                 ;; RGBA 2x2 pixel data (16 bytes)
                 (data (i32.const 2100) "\ff\00\00\ff\00\ff\00\ff\00\00\ff\ff\ff\ff\ff\ff")
 
@@ -88,7 +88,7 @@ fn gpu_probe_wasm() -> Vec<u8> {
                             (local.set $p (call $tpipe (local.get $s) (i32.const 2) (i32.const 0) (i32.const 2200) (i32.const 1)))
                             (global.set $ph (local.get $p))
                             (call $log_i32 (i32.gt_s (local.get $p) (i32.const 0)))
-                            (call $log_i32 (call $sub (i32.const 2048) (i32.const 17)))
+                            (call $log_i32 (call $sub (i32.const 2048) (i32.const 20)))
                         )
                     )
                     ;; dt=2: destroy handles

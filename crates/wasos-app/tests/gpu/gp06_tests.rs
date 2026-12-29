@@ -76,6 +76,8 @@ fn build_depth_wireframe_wasm() -> Vec<u8> {
             buffer: GpuHandle(20), // handle @ 36
         },
         GpuCommand::Draw {
+            first_instance: 0,
+            instance_count: 1,
             vertex_count: 6,
             first_vertex: 0,
         },
@@ -84,6 +86,8 @@ fn build_depth_wireframe_wasm() -> Vec<u8> {
             buffer: GpuHandle(21), // handle @ 54
         },
         GpuCommand::Draw {
+            first_instance: 0,
+            instance_count: 1,
             vertex_count: 6,
             first_vertex: 0,
         },
@@ -93,6 +97,8 @@ fn build_depth_wireframe_wasm() -> Vec<u8> {
             buffer: GpuHandle(22), // handle @ 77
         },
         GpuCommand::Draw {
+            first_instance: 0,
+            instance_count: 1,
             vertex_count: 2,
             first_vertex: 0,
         },
@@ -101,12 +107,14 @@ fn build_depth_wireframe_wasm() -> Vec<u8> {
             buffer: GpuHandle(23), // handle @ 95
         },
         GpuCommand::Draw {
+            first_instance: 0,
+            instance_count: 1,
             vertex_count: 2,
             first_vertex: 0,
         },
     ]);
     // Clear(17) + SetUniformBuffer(9) = 26 -> ub @ 1024+22=1046, etc.
-    assert_eq!(cmds.len(), 108);
+    assert_eq!(cmds.len(), 111);
 
     wat::parse_str(format!(
         r#"(module
@@ -122,7 +130,7 @@ fn build_depth_wireframe_wasm() -> Vec<u8> {
         (data (i32.const 336) "{back_edge}")
         (data (i32.const 384) "{white_u}")
         (data (i32.const 512) "{wgsl}")
-        (data (i32.const 1024) "{cmds}")
+        (data (i32.const 1021) "{cmds}")
         (func $ok (param i32) (if (local.get 0) (then unreachable)))
         (func (export "wasos_init") (param i32 i32)
             (local $sh i32)
@@ -154,7 +162,7 @@ fn build_depth_wireframe_wasm() -> Vec<u8> {
             (i32.store (i32.const 1101) (local.get $v_grn))
             (i32.store (i32.const 1119) (local.get $v_yel)))
         (func (export "wasos_frame") (param i32)
-            (call $ok (call $submit (i32.const 1024) (i32.const 108)))))"#,
+            (call $ok (call $submit (i32.const 1021) (i32.const 111)))))"#,
         near_red = esc(&near_red),
         far_blue = esc(&far_blue),
         front_edge = esc(&front_edge),

@@ -490,7 +490,7 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
     }
 
     let mut cmds = [0u8; 64];
-    let mut cpos = 0usize;
+    let mut cpos = 3usize;
     // Clear
     cmds[cpos] = 1;
     cpos += 1;
@@ -515,11 +515,13 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
     // Draw
     cmds[cpos] = 6;
     cpos += 1;
-    push_cmd_u32(&mut cmds, &mut cpos, st.vertex_count);
+    push_cmd_u32(&mut cmds, &mut cpos, st.vertex_count | (1 << 24));
     push_cmd_u32(&mut cmds, &mut cpos, 0);
 
     unsafe {
         let _ = gpu_write_buffer(st.ubuf, 0, uniform_bytes.as_ptr() as i32, 160);
+        cmds[0] = 0x82;
+        cmds[1..3].copy_from_slice(&((cpos - 3) as u16).to_le_bytes());
         let _ = gpu_submit(cmds.as_ptr() as i32, cpos as i32);
     }
 }

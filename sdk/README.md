@@ -37,6 +37,8 @@ El ejemplo usa un fondo de resolución fija para acotar el coste. El tamaño de 
 
 Para integrar otro motor, puedes conservar solo la subida de datos y el codificador `gpu::CommandBuffer`. También puedes implementar [`wasos_v0`](../docs/GUIA_APPS.md) directamente, como [scene3d](../examples/scene3d/main.rs). Las plantillas son independientes entre sí.
 
+Recompila las aplicaciones GPU anteriores a GW02. Reserva tres bytes adicionales por lote dentro de los 64 KiB. El SDK incluye la cabecera en `CommandBuffer::as_bytes()` y `len()` desde el primer comando válido. Comprueba el resultado de cada operación antes de llamar a `gpu::submit`.
+
 ## Contenido
 
 - **`wasos-sdk/`** — Crate `#![no_std]` con cero dependencias externas que envuelve los **67 imports estándar de `wasos_v0`** (el validador admite además `thread_spawn`/`thread_join` bajo perfil pesado `THR01`, total **69**):

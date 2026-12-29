@@ -170,6 +170,10 @@ struct ProcessGpuAdapter {
 }
 
 impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
+    fn profile(&self, session: wasos_protocol::SessionId) -> wasos_protocol::GpuProfile {
+        self.inner.profile(session)
+    }
+
     fn create_buffer(
         &mut self,
         session: wasos_protocol::SessionId,
@@ -424,6 +428,10 @@ struct GpuAdapter {
 }
 
 impl wasos_protocol::GpuBridge for GpuAdapter {
+    fn profile(&self, session: wasos_protocol::SessionId) -> wasos_protocol::GpuProfile {
+        self.inner.profile(session)
+    }
+
     fn create_buffer(
         &mut self,
         session: wasos_protocol::SessionId,

@@ -1,6 +1,20 @@
 use crate::Host;
 use wasos_protocol::DuplicateProvider;
 
+// Observación local de la frontera del worker. No viaja por la ABI.
+#[cfg(debug_assertions)]
+thread_local! {
+    static GPU_BRIDGE_STATS: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(debug_assertions)]
+impl Host {
+    /// Llamadas GPU y bytes de petición desde la última lectura del hilo de ensayo.
+    pub fn sample_gpu_bridge(enable: bool) -> Option<(usize, usize)> {
+        GPU_BRIDGE_STATS.replace(enable.then_some((0, 0)))
+    }
+}
+
 impl Host {
     pub fn install_abi(&self) -> Result<(), DuplicateProvider> {
         self.install_abi_backend(
@@ -291,6 +305,17 @@ struct ProcessBridgeDispatcher<'a, 'gpu, 'res, 'aud, 'fet, 'ws, 'fs, 'clp, 'med,
 impl wasos_worker::abi_ipc::AbiRpcDispatcher
     for ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_>
 {
+    fn gpu_profile(&self, owner: wasos_protocol::SessionId) -> wasos_protocol::GpuProfile {
+        let Some(gpu) = self.gpu.as_deref() else {
+            return Default::default();
+        };
+        let mut profile = gpu.profile(owner);
+        if self.media.is_some() && profile.features != 0 {
+            profile.features |= wasos_protocol::GpuProfile::VIDEO;
+        }
+        profile
+    }
+
     fn dispatch(
         &mut self,
         owner: wasos_protocol::SessionId,
@@ -333,6 +358,16 @@ impl wasos_worker::abi_ipc::AbiRpcDispatcher
             encode_fetch_error, encode_file_error, encode_gpu_error, encode_input_error,
             encode_local_server_error, encode_media_error, encode_storage_error, encode_ws_error,
         };
+
+        #[cfg(debug_assertions)]
+        if (OP_BRIDGE_GPU_CREATE_BUFFER..=OP_BRIDGE_GPU_CREATE_COMPUTE_PIPELINE).contains(&op)
+            && let Some((calls, bytes)) = GPU_BRIDGE_STATS.get()
+        {
+            GPU_BRIDGE_STATS.set(Some((
+                calls.saturating_add(1),
+                bytes.saturating_add(payload.len()),
+            )));
+        }
 
         match op {
             OP_BRIDGE_ACTIVATION_PROBE => {

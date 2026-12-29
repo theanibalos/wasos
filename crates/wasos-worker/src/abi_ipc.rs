@@ -28,6 +28,9 @@ pub const MAX_ABI_BULK_PAYLOAD_BYTES: usize = MAX_ABI_IPC_BYTES - ABI_IPC_HEADER
 
 pub const fn max_ipc_bytes_for(kind: AbiRpcKind, op: u16) -> usize {
     match (kind, op) {
+        (AbiRpcKind::BridgeCall, OP_BRIDGE_GPU_SUBMIT) => {
+            ABI_IPC_HEADER_BYTES + wasos_protocol::GPU_MAX_CMD_BYTES
+        }
         (AbiRpcKind::HostCommand, OP_SPAWN)
         | (AbiRpcKind::HostReply, OP_REP_SPAWN_OK)
         | (AbiRpcKind::HostReply, OP_REP_PRECOMPILE_OK) => MAX_ABI_AOT_IPC_BYTES,
@@ -628,6 +631,9 @@ impl AbiBridgeOutcome {
 
 /// Despachador de llamadas `BridgeCall` atendidas en el proceso padre.
 pub trait AbiRpcDispatcher {
+    fn gpu_profile(&self, _owner: SessionId) -> wasos_protocol::GpuProfile {
+        wasos_protocol::GpuProfile::default()
+    }
     fn dispatch(&mut self, owner: SessionId, op: u16, payload: &[u8]) -> AbiBridgeOutcome;
 }
 

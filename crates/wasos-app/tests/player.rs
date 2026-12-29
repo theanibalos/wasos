@@ -2317,7 +2317,7 @@ mod mp4_fixture_tests {
                 (call $ok (call $wbuf (global.get $v1) (i32.const 0) (i32.const 64) (i32.const 144)))
                 (call $ok (call $wbuf (global.get $v2) (i32.const 0) (i32.const 208) (i32.const 144)))
                 ;; Build 63-byte command buffer at 352
-                (i32.store8 (i32.const 352) (i32.const 1))
+                (i32.store (i32.const 349) (i32.const 0x01003f82))
                 (f32.store (i32.const 365) (f32.const 1.0))
                 (i32.store8 (i32.const 369) (i32.const 2))
                 (i32.store (i32.const 370) (global.get $p1))
@@ -2325,7 +2325,7 @@ mod mp4_fixture_tests {
                 (i32.store (i32.const 375) (i32.const 0))
                 (i32.store (i32.const 379) (global.get $v1))
                 (i32.store8 (i32.const 383) (i32.const 6))
-                (i32.store (i32.const 384) (i32.const 6))
+                (i32.store (i32.const 384) (i32.const 0x01000006))
                 (i32.store (i32.const 388) (i32.const 0))
                 (i32.store8 (i32.const 392) (i32.const 2))
                 (i32.store (i32.const 393) (global.get $p2))
@@ -2333,10 +2333,10 @@ mod mp4_fixture_tests {
                 (i32.store (i32.const 398) (i32.const 0))
                 (i32.store (i32.const 402) (global.get $v2))
                 (i32.store8 (i32.const 406) (i32.const 6))
-                (i32.store (i32.const 407) (i32.const 6))
+                (i32.store (i32.const 407) (i32.const 0x01000006))
                 (i32.store (i32.const 411) (i32.const 0)))
             (func (export "wasos_frame") (param i32)
-                (call $ok (call $submit (i32.const 352) (i32.const 63)))))"#,
+                (call $ok (call $submit (i32.const 349) (i32.const 66)))))"#,
             wgsl_len = wgsl.len()
         ))
         .unwrap();
@@ -2898,7 +2898,7 @@ struct VsOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
         ;; 2x2 RGBA: rojo brillante en los 4 píxeles
         (data (i32.const 16) "\ff\00\00\ff\ff\00\00\ff\ff\00\00\ff\ff\00\00\ff")
         ;; SetPipeline(2: 5B) + SetVertexBuffer(3: 9B) + SetUniformBuffer(4: 9B) + Draw(6: 9B) = 32B
-        (data (i32.const 32) "\02\00\00\00\00\03\00\00\00\00\00\00\00\00\04\00\00\00\00\00\00\00\00\06\06\00\00\00\00\00\00\00")
+        (data (i32.const 4096) "\82\20\00\02\00\00\00\00\03\00\00\00\00\00\00\00\00\04\00\00\00\00\00\00\00\00\06\06\00\00\01\00\00\00\00")
         (data (i32.const 96) "{verts}")
         (data (i32.const 320) "{ident}")
         (data (i32.const 384) "{rot_y_180}")
@@ -2908,15 +2908,15 @@ struct VsOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
             (i32.store (i32.const 0) (call $create (i32.const 2) (i32.const 2) (i32.const 1)))
             (call $ok (call $write (i32.load (i32.const 0)) (i32.const 8) (i32.const 16) (i32.const 16)))
             ;; layout = 4 (Pos3Normal3Uv2), flags = 3 (depth_test | cull_back), planes_ptr = 0, planes_len = 1
-            (i32.store (i32.const 33) (call $pipeline (call $shader (i32.const 512) (i32.const {}))
+            (i32.store (i32.const 4100) (call $pipeline (call $shader (i32.const 512) (i32.const {}))
                 (i32.const 4) (i32.const 3) (i32.const 0) (i32.const 1)))
-            (i32.store (i32.const 42) (call $buffer (i32.const 1) (i32.const 192)))
-            (call $ok (call $upload (i32.load (i32.const 42)) (i32.const 0) (i32.const 96) (i32.const 192)))
-            (i32.store (i32.const 51) (call $buffer (i32.const 2) (i32.const 64))))
+            (i32.store (i32.const 4109) (call $buffer (i32.const 1) (i32.const 192)))
+            (call $ok (call $upload (i32.load (i32.const 4109)) (i32.const 0) (i32.const 96) (i32.const 192)))
+            (i32.store (i32.const 4118) (call $buffer (i32.const 2) (i32.const 64))))
         (func (export "wasos_frame") (param i32)
-            (call $ok (call $upload (i32.load (i32.const 51)) (i32.const 0)
+            (call $ok (call $upload (i32.load (i32.const 4118)) (i32.const 0)
                 (select (i32.const 320) (i32.const 384) (i32.lt_s (local.get 0) (i32.const 20))) (i32.const 64)))
-            (call $ok (call $submit (i32.const 32) (i32.const 32)))))"#,
+            (call $ok (call $submit (i32.const 4096) (i32.const 35)))))"#,
         wgsl.len()
     ))
     .unwrap();

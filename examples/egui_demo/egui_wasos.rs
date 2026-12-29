@@ -155,12 +155,12 @@ pub mod gpu {
         pub const fn new() -> Self {
             Self {
                 buf: [0u8; N],
-                len: 0,
+                len: 3,
             }
         }
 
         pub fn clear_cmds(&mut self) {
-            self.len = 0;
+            self.len = 3;
         }
 
         fn push_u8(&mut self, v: u8) {
@@ -222,13 +222,13 @@ pub mod gpu {
 
         pub fn draw(&mut self, vertex_count: u32, first_vertex: u32) {
             self.push_u8(6);
-            self.push_u32(vertex_count);
+            self.push_u32(vertex_count | (1 << 24));
             self.push_u32(first_vertex);
         }
 
         pub fn draw_indexed(&mut self, index_count: u32, first_index: u32) {
             self.push_u8(7);
-            self.push_u32(index_count);
+            self.push_u32(index_count | (1 << 24));
             self.push_u32(first_index);
         }
 
@@ -243,7 +243,12 @@ pub mod gpu {
             self.push_u32(height);
         }
 
-        pub fn submit(&self) -> i32 {
+        pub fn submit(&mut self) -> i32 {
+            if self.len <= 3 || self.len > 65536 {
+                return -3;
+            }
+            self.buf[0] = 0x82;
+            self.buf[1..3].copy_from_slice(&((self.len - 3) as u16).to_le_bytes());
             unsafe { abi::gpu_submit(self.buf.as_ptr() as i32, self.len as i32) }
         }
     }

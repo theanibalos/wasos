@@ -7,6 +7,10 @@ use wasos_protocol::{
 };
 
 impl GpuBridge for GpuService {
+    fn profile(&self, session: SessionId) -> wasos_protocol::GpuProfile {
+        wasos_protocol::GpuProfile::from_limits(self.session_limits(session))
+    }
+
     fn create_buffer(
         &mut self,
         session: SessionId,
@@ -441,6 +445,7 @@ impl GpuBridge for GpuService {
                 GpuCommand::Draw {
                     vertex_count,
                     first_vertex,
+                    ..
                 } => {
                     if in_compute_pass {
                         return Err(GpuError::MalformedCommandStream);
@@ -460,6 +465,7 @@ impl GpuBridge for GpuService {
                 GpuCommand::DrawIndexed {
                     index_count,
                     first_index,
+                    ..
                 } => {
                     if in_compute_pass {
                         return Err(GpuError::MalformedCommandStream);

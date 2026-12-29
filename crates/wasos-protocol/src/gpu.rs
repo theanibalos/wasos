@@ -342,6 +342,7 @@ impl GpuLimits {
             || max_pipelines_per_session == 0
             || max_shader_bytes == 0
             || max_cmd_bytes == 0
+            || max_cmd_bytes > GPU_MAX_CMD_BYTES
             || max_draw_calls_per_frame == 0
             || max_vertices_per_frame == 0
             || max_buffer_bytes > max_session_vram_bytes
@@ -538,10 +539,14 @@ pub enum GpuCommand {
     Draw {
         vertex_count: u32,
         first_vertex: u32,
+        first_instance: u32,
+        instance_count: u32,
     },
     DrawIndexed {
         index_count: u32,
         first_index: u32,
+        first_instance: u32,
+        instance_count: u32,
     },
     SetScissorRect {
         x: u32,
@@ -581,8 +586,38 @@ pub enum GpuCommand {
     EndComputePass,
 }
 
+/// El octeto de versión queda fuera de las etiquetas 1..=16.
+/// La longitud LE excluye la cabecera. La cuota incluye los tres bytes.
+pub const GPU_BATCH_VERSION: u8 = 0x82;
+pub const GPU_BATCH_HEADER: usize = 3;
+
+#[inline]
+pub fn validate_gpu_batch(bytes: &[u8]) -> Result<(), GpuError> {
+    match bytes {
+        [GPU_BATCH_VERSION, lo, hi, body @ ..]
+            if !body.is_empty() && body.len() == usize::from(u16::from_le_bytes([*lo, *hi])) =>
+        {
+            Ok(())
+        }
+        _ => Err(GpuError::MalformedCommandStream),
+    }
+}
+
+/// Dos palabras LE, 24 bits de geometría y 8 de instancia por palabra.
+/// Los límites de geometría del perfil pesado caben en 24 bits.
+fn encode_draw(out: &mut Vec<u8>, count: u32, first: u32, instances: u32, start: u32) {
+    if count > 0xffffff || first > 0xffffff || instances > 255 || start > 255 {
+        // Rango de instancias siempre inválido, sin truncar valores del llamador.
+        out.extend_from_slice(&[0xff; 8]);
+        return;
+    }
+    out.extend_from_slice(&(count | instances << 24).to_le_bytes());
+    out.extend_from_slice(&(first | start << 24).to_le_bytes());
+}
+
 pub fn encode_gpu_commands(cmds: &[GpuCommand]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(cmds.len() * 12);
+    let mut out = Vec::with_capacity(GPU_BATCH_HEADER + cmds.len() * 12);
+    out.extend_from_slice(&[GPU_BATCH_VERSION, 0, 0]);
     for cmd in cmds {
         match *cmd {
             GpuCommand::Clear { r, g, b, a } => {
@@ -613,18 +648,32 @@ pub fn encode_gpu_commands(cmds: &[GpuCommand]) -> Vec<u8> {
             GpuCommand::Draw {
                 vertex_count,
                 first_vertex,
+                first_instance,
+                instance_count,
             } => {
                 out.push(6);
-                out.extend_from_slice(&vertex_count.to_le_bytes());
-                out.extend_from_slice(&first_vertex.to_le_bytes());
+                encode_draw(
+                    &mut out,
+                    vertex_count,
+                    first_vertex,
+                    instance_count,
+                    first_instance,
+                );
             }
             GpuCommand::DrawIndexed {
                 index_count,
                 first_index,
+                first_instance,
+                instance_count,
             } => {
                 out.push(7);
-                out.extend_from_slice(&index_count.to_le_bytes());
-                out.extend_from_slice(&first_index.to_le_bytes());
+                encode_draw(
+                    &mut out,
+                    index_count,
+                    first_index,
+                    instance_count,
+                    first_instance,
+                );
             }
             GpuCommand::SetScissorRect {
                 x,
@@ -696,6 +745,10 @@ pub fn encode_gpu_commands(cmds: &[GpuCommand]) -> Vec<u8> {
             }
         }
     }
+    // Un lote excesivo queda inválido sin truncar ni envolver su tamaño.
+    if let Ok(len) = u16::try_from(out.len() - GPU_BATCH_HEADER) {
+        out[1..GPU_BATCH_HEADER].copy_from_slice(&len.to_le_bytes());
+    }
     out
 }
 
@@ -728,8 +781,9 @@ pub fn decode_gpu_commands(bytes: &[u8], limits: &GpuLimits) -> Result<Vec<GpuCo
     if bytes.len() > limits.max_cmd_bytes {
         return Err(GpuError::QuotaExceeded);
     }
+    validate_gpu_batch(bytes)?;
     let mut cmds = Vec::new();
-    let mut pos = 0usize;
+    let mut pos = GPU_BATCH_HEADER;
     let mut draw_calls = 0usize;
     let mut total_vertices = 0u32;
     let mut compute_dispatches = 0usize;
@@ -790,44 +844,46 @@ pub fn decode_gpu_commands(bytes: &[u8], limits: &GpuLimits) -> Result<Vec<GpuCo
                     buffer: GpuHandle(raw),
                 }
             }
-            6 => {
-                let vertex_count = read_u32_le(bytes, &mut pos)?;
-                let first_vertex = read_u32_le(bytes, &mut pos)?;
-                if vertex_count == 0 {
+            6 | 7 => {
+                let a = read_u32_le(bytes, &mut pos)?;
+                let b = read_u32_le(bytes, &mut pos)?;
+                let (count, first) = (a & 0xffffff, b & 0xffffff);
+                let (instance_count, first_instance) = (a >> 24, b >> 24);
+                if count == 0 || instance_count == 0 {
                     return Err(GpuError::MalformedCommandStream);
                 }
-                draw_calls = draw_calls.checked_add(1).ok_or(GpuError::QuotaExceeded)?;
-                total_vertices = total_vertices
-                    .checked_add(vertex_count)
+                if first_instance
+                    .checked_add(instance_count)
+                    .is_none_or(|end| end > 256)
+                {
+                    return Err(GpuError::QuotaExceeded);
+                }
+                let work = count
+                    .checked_mul(instance_count)
                     .ok_or(GpuError::QuotaExceeded)?;
+                total_vertices = total_vertices
+                    .checked_add(work)
+                    .ok_or(GpuError::QuotaExceeded)?;
+                draw_calls = draw_calls.checked_add(1).ok_or(GpuError::QuotaExceeded)?;
                 if draw_calls > limits.max_draw_calls_per_frame
                     || total_vertices > limits.max_vertices_per_frame
                 {
                     return Err(GpuError::QuotaExceeded);
                 }
-                GpuCommand::Draw {
-                    vertex_count,
-                    first_vertex,
-                }
-            }
-            7 => {
-                let index_count = read_u32_le(bytes, &mut pos)?;
-                let first_index = read_u32_le(bytes, &mut pos)?;
-                if index_count == 0 {
-                    return Err(GpuError::MalformedCommandStream);
-                }
-                draw_calls = draw_calls.checked_add(1).ok_or(GpuError::QuotaExceeded)?;
-                total_vertices = total_vertices
-                    .checked_add(index_count)
-                    .ok_or(GpuError::QuotaExceeded)?;
-                if draw_calls > limits.max_draw_calls_per_frame
-                    || total_vertices > limits.max_vertices_per_frame
-                {
-                    return Err(GpuError::QuotaExceeded);
-                }
-                GpuCommand::DrawIndexed {
-                    index_count,
-                    first_index,
+                if tag == 6 {
+                    GpuCommand::Draw {
+                        vertex_count: count,
+                        first_vertex: first,
+                        instance_count,
+                        first_instance,
+                    }
+                } else {
+                    GpuCommand::DrawIndexed {
+                        index_count: count,
+                        first_index: first,
+                        instance_count,
+                        first_instance,
+                    }
                 }
             }
             8 => {
@@ -967,7 +1023,70 @@ pub enum NativeWindowHandle {
     X11 { display: usize, window: u64 },
 }
 
+/// Perfil portable de apertura. Los números son informativos, nunca autorizan
+/// una operación. La sesión y las cuotas vigentes se comprueban en el proveedor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuProfile {
+    pub features: u32,
+    pub buffer_bytes: u32,
+    pub command_bytes: u32,
+    pub draws: u32,
+    pub vertices: u32,
+}
+
+impl GpuProfile {
+    pub const RENDER: u32 = 1;
+    pub const VIDEO: u32 = 2;
+    pub const BYTES: usize = 20;
+
+    pub fn from_limits(l: GpuLimits) -> Self {
+        // El perfil se limita a las operaciones de renderizado comunes a los
+        // tres niveles de dispositivo solicitados por el proveedor.
+        let ceiling = GpuLimits::heavy_app_profile();
+        Self {
+            features: Self::RENDER,
+            buffer_bytes: l.max_buffer_bytes.min(ceiling.max_buffer_bytes) as u32,
+            command_bytes: l.max_cmd_bytes.min(GPU_MAX_CMD_BYTES) as u32,
+            draws: l
+                .max_draw_calls_per_frame
+                .min(ceiling.max_draw_calls_per_frame) as u32,
+            vertices: l.max_vertices_per_frame.min(ceiling.max_vertices_per_frame),
+        }
+    }
+
+    pub fn negotiate(
+        mut self,
+        required: u32,
+        optional: u32,
+        min_buffer: u32,
+    ) -> Result<Self, GpuError> {
+        if self.features == 0 || required & !self.features != 0 || min_buffer > self.buffer_bytes {
+            return Err(GpuError::Unavailable);
+        }
+        self.features &= required | optional;
+        Ok(self)
+    }
+
+    pub fn encode(self) -> [u8; Self::BYTES] {
+        let mut bytes = [0; Self::BYTES];
+        for (slot, n) in bytes.chunks_exact_mut(4).zip([
+            self.features,
+            self.buffer_bytes,
+            self.command_bytes,
+            self.draws,
+            self.vertices,
+        ]) {
+            slot.copy_from_slice(&n.to_le_bytes());
+        }
+        bytes
+    }
+}
+
 pub trait GpuBridge {
+    fn profile(&self, _session: SessionId) -> GpuProfile {
+        GpuProfile::default()
+    }
+
     fn create_buffer(
         &mut self,
         session: SessionId,

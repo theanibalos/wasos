@@ -238,7 +238,7 @@ fn background_gpu_inflight_retire_and_resume() {
             (global $last_rc (mut i32) (i32.const 0))
             ;; GpuCommand::Clear(r=0.1, g=0.8, b=0.2, a=1.0): op=1u8 + 4x f32 (17 bytes)
             (data (i32.const 0)
-                "\01"
+                "\82\11\00\01"
                 "\cd\cc\cc\3d"
                 "\cd\cc\4c\3f"
                 "\cd\cc\4c\3e"
@@ -247,7 +247,7 @@ fn background_gpu_inflight_retire_and_resume() {
             (func (export "wasos_init") (param i32 i32))
             (func (export "wasos_frame") (param i32)
                 (local $rc i32)
-                (local.set $rc (call $submit (i32.const 0) (i32.const 17)))
+                (local.set $rc (call $submit (i32.const 0) (i32.const 20)))
                 (global.set $last_rc (local.get $rc))
                 (if (i32.ne (local.get $rc) (i32.const 0))
                     (then unreachable)

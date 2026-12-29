@@ -773,3 +773,4 @@ El ensayo físico de UX01 se cerró en [M30](docs/evidence/UX01.md).
 - [x] **UX10 · D/src/overlay.rs, D/src/chrome_rgba.rs, D/src/sdl.rs, A/src/desktop/mod.rs (toasts separados preservando URL)** ([Evidencia](docs/evidence/UX05_UX12.md))
 - [x] **UX11 · D/src/overlay.rs, D/src/sdl.rs, A/src/desktop/mod.rs (popover de seguridad `Ctrl+I`)** ([Evidencia](docs/evidence/UX05_UX12.md))
 - [x] **UX12 · D/src/chrome_rgba.rs, D/src/sdl.rs, A/src/desktop/mod.rs (modales y errores unificados + foco de teclado)** ([Evidencia](docs/evidence/UX05_UX12.md))
+- [x] **Gateway GPU con WebGPU y extensiones WasOS · GW01 · Coste de referencia**. Medir una escena WASM reproducible y el progreso de otra sesión bajo saturación. [Evidencia](docs/evidence/GW01.md).

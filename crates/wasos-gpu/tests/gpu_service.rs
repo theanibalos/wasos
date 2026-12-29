@@ -101,6 +101,8 @@ fn gpu_render_triangle() {
             buffer: ubuf,
         },
         GpuCommand::Draw {
+            first_instance: 0,
+            instance_count: 1,
             vertex_count: 3,
             first_vertex: 0,
         },
@@ -241,6 +243,8 @@ fn gpu_security_guards() {
 
     // 4. Draw fuera de rango de vértices o sin pipeline.
     let no_pl = encode_gpu_commands(&[GpuCommand::Draw {
+        first_instance: 0,
+        instance_count: 1,
         vertex_count: 3,
         first_vertex: 0,
     }]);
@@ -255,6 +259,8 @@ fn gpu_security_guards() {
             buffer: vbuf,
         },
         GpuCommand::Draw {
+            first_instance: 0,
+            instance_count: 1,
             vertex_count: 4,
             first_vertex: 0,
         },
@@ -282,6 +288,8 @@ fn gpu_security_guards() {
             buffer: ubuf,
         },
         GpuCommand::Draw {
+            first_instance: 0,
+            instance_count: 1,
             vertex_count: 3,
             first_vertex: 0,
         },

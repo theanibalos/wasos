@@ -58,10 +58,14 @@ fn gpu_types() {
             buffer: GpuHandle(5),
         },
         GpuCommand::Draw {
+            first_instance: 0,
+            instance_count: 1,
             vertex_count: 36,
             first_vertex: 0,
         },
         GpuCommand::DrawIndexed {
+            first_instance: 0,
+            instance_count: 1,
             index_count: 12,
             first_index: 6,
         },
@@ -109,11 +113,11 @@ fn malformed_gpu_commands() {
 
     // Stream truncado y opcodes desconocidos
     assert_eq!(
-        decode_gpu_commands(&[1, 0, 0], &limits),
+        decode_gpu_commands(&[0x82, 3, 0, 1, 0, 0], &limits),
         Err(GpuError::MalformedCommandStream)
     );
     assert_eq!(
-        decode_gpu_commands(&[99, 0, 0, 0, 0], &limits),
+        decode_gpu_commands(&[0x82, 5, 0, 99, 0, 0, 0, 0], &limits),
         Err(GpuError::MalformedCommandStream)
     );
 
@@ -177,14 +181,20 @@ fn malformed_gpu_commands() {
 
     let too_many_draws = encode_gpu_commands(&[
         GpuCommand::Draw {
+            first_instance: 0,
+            instance_count: 1,
             vertex_count: 3,
             first_vertex: 0,
         },
         GpuCommand::Draw {
+            first_instance: 0,
+            instance_count: 1,
             vertex_count: 3,
             first_vertex: 0,
         },
         GpuCommand::Draw {
+            first_instance: 0,
+            instance_count: 1,
             vertex_count: 3,
             first_vertex: 0,
         },
@@ -196,10 +206,14 @@ fn malformed_gpu_commands() {
 
     let overflow_verts = encode_gpu_commands(&[
         GpuCommand::Draw {
+            first_instance: 0,
+            instance_count: 1,
             vertex_count: u32::MAX,
             first_vertex: 0,
         },
         GpuCommand::Draw {
+            first_instance: 0,
+            instance_count: 1,
             vertex_count: 1,
             first_vertex: 0,
         },
@@ -305,4 +319,67 @@ fn malformed_gpu_texture_commands() {
     );
     bytes[0] = 99;
     assert_eq!(decode(&bytes), Err(GpuError::MalformedCommandStream));
+}
+
+#[test]
+fn gw02_decode_cost() {
+    let limits = GpuLimits::default();
+    let clear = GpuCommand::Clear {
+        r: 0.,
+        g: 0.,
+        b: 0.,
+        a: 1.,
+    };
+    for count in [1, 8] {
+        let bytes = encode_gpu_commands(&vec![clear.clone(); count]);
+        let start = std::time::Instant::now();
+        for _ in 0..100_000 {
+            let decoded = decode_gpu_commands(std::hint::black_box(&bytes), &limits).unwrap();
+            assert_eq!(std::hint::black_box(decoded).len(), count);
+        }
+        println!(
+            "GW02 decode bytes={} ns/batch={:.2}",
+            bytes.len(),
+            start.elapsed().as_nanos() as f64 / 100_000.
+        );
+    }
+}
+
+#[test]
+fn gw02_batch_boundaries() {
+    let limits = GpuLimits::default();
+    let mut batch =
+        encode_gpu_commands(&[GpuCommand::BeginComputePass, GpuCommand::EndComputePass]);
+    assert_eq!(batch, [0x82, 2, 0, 13, 16]);
+    let malformed = |bytes: &[u8]| {
+        assert_eq!(
+            decode_gpu_commands(bytes, &limits),
+            Err(GpuError::MalformedCommandStream)
+        )
+    };
+    for n in 0..batch.len() {
+        malformed(&batch[..n]);
+    }
+    malformed(&batch[3..]);
+    malformed(&[0x82, 0, 0]);
+    for v in 0..=255 {
+        if v != 0x82 {
+            batch[0] = v;
+            malformed(&batch);
+        }
+    }
+    batch[0] = 0x82;
+    batch.extend_from_within(..);
+    malformed(&batch);
+    batch[1] = 7;
+    malformed(&batch);
+    let mut max = vec![16; limits.max_cmd_bytes];
+    max[..3].copy_from_slice(&[0x82, 0xfd, 0xff]);
+    assert_eq!(decode_gpu_commands(&max, &limits).unwrap().len(), 65533);
+    max.push(16);
+    max[1] = 0xfe;
+    assert_eq!(
+        decode_gpu_commands(&max, &limits),
+        Err(GpuError::QuotaExceeded)
+    );
 }

@@ -211,7 +211,7 @@ fn build_webgpu_subset_wasm() -> Vec<u8> {
             (call $emit_u8 (i32.const 12)) (call $emit_u32 (i32.const 0)) (call $emit_u32 (global.get $bg_ro))
             (call $emit_u8 (i32.const 3)) (call $emit_u32 (i32.const 0)) (call $emit_u32 (global.get $vb_col))
             (call $emit_u8 (i32.const 5)) (call $emit_u32 (global.get $ib))
-            (call $emit_u8 (i32.const 7)) (call $emit_u32 (i32.const 6)) (call $emit_u32 (i32.const 0))
+            (call $emit_u8 (i32.const 7)) (call $emit_u32 (i32.const 0x01000006)) (call $emit_u32 (i32.const 0))
             (call $emit_u8 (i32.const 10))
             ;; 3) Main pass: muestrea rt_col en pantalla
             (call $emit_u8 (i32.const 1))
@@ -220,8 +220,10 @@ fn build_webgpu_subset_wasm() -> Vec<u8> {
             (call $emit_u8 (i32.const 12)) (call $emit_u32 (i32.const 0)) (call $emit_u32 (global.get $bg_rt))
             (call $emit_u8 (i32.const 3)) (call $emit_u32 (i32.const 0)) (call $emit_u32 (global.get $vb_uv))
             (call $emit_u8 (i32.const 5)) (call $emit_u32 (global.get $ib))
-            (call $emit_u8 (i32.const 7)) (call $emit_u32 (i32.const 6)) (call $emit_u32 (i32.const 0))
-            (if (call $sub (i32.const 4352) (i32.sub (global.get $cp) (i32.const 4352))) (then unreachable))))"#,
+            (call $emit_u8 (i32.const 7)) (call $emit_u32 (i32.const 0x01000006)) (call $emit_u32 (i32.const 0))
+            (i32.store8 (i32.const 4349) (i32.const 0x82))
+            (i32.store16 (i32.const 4350) (i32.sub (global.get $cp) (i32.const 4352)))
+            (if (call $sub (i32.const 4349) (i32.sub (global.get $cp) (i32.const 4349))) (then unreachable))))"#,
         vcol_esc = esc(&verts_col),
         idx_esc = esc(&indices),
         vuv_esc = esc(&verts_uv),
@@ -507,6 +509,8 @@ fn gpu_webgpu_subset_quota_and_oom_attack() {
     let draw_in_compute = encode_gpu_commands(&[
         GpuCommand::BeginComputePass,
         GpuCommand::Draw {
+            first_instance: 0,
+            instance_count: 1,
             vertex_count: 3,
             first_vertex: 0,
         },

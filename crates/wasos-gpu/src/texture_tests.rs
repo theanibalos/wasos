@@ -59,6 +59,8 @@ fn quad(svc: &mut GpuService, session: SessionId, planes: &[GpuHandle]) -> Vec<u
         GpuCommand::SetPipeline(pipeline),
         GpuCommand::SetVertexBuffer { slot: 0, buffer },
         GpuCommand::Draw {
+            first_instance: 0,
+            instance_count: 1,
             vertex_count: 6,
             first_vertex: 0,
         },

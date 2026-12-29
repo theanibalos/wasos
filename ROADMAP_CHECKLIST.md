@@ -4,13 +4,28 @@ Trabajar en la primera fila abierta. Consultar [AGENTS.md](AGENTS.md) para el fl
 
 **Límites de laboratorio** · Usar módulos y muestras controlados. La prueba de publicación se hace en entornos de prueba autorizados. Mantener la restricción hasta completar la integración y la decisión humana de publicación. Mantener permisos, cuotas, revocación y contención de fallos desde el primer cambio.
 
-[Plan de vídeo local](docs/VIDEO_LOCAL.md) · [Portabilidad (Windows y Android)](docs/PORTABILIDAD.md) · [Registro de seguridad](SECURITY.md#registro-por-componente).
+[Plan de vídeo local](docs/VIDEO_LOCAL.md) · [Plan de LLM local](docs/LLM_LOCAL.md) · [Portabilidad (Windows y Android)](docs/PORTABILIDAD.md) · [Registro de seguridad](SECURITY.md#registro-por-componente).
 
 P = wasos-protocol, W = wasos-worker, A = wasos-app, D = wasos-display, Q = wasos-gpu, todos bajo `crates/`.
 
 ## Beta pública · Aplicaciones desconocidas en Linux x86_64
 
 Cerrada tras `REL06` (aprobación humana el 2026-12-27 para `linux-x86_64-third-party-v1`, [Evidencia](docs/evidence/REL06.md)).
+
+## Gateway GPU con WebGPU y extensiones WasOS
+
+[Fichas y verificación por ID](docs/ENTREGAS.md#gateway-gpu). Adelanto autorizado mientras GP09 sigue abierto. Validar el gateway en AMD y NVIDIA físicas. Intel queda sin cobertura y pendiente en GP09 hasta disponer de hardware. GW01 usa GP07–08 y Aurora. GW08 no depende de CMP01 (el caso de caída durante `read_buffer` se verifica en CMP01). Cerrar cada ID de forma secuencial antes de abrir el siguiente. Cada fila exige caso válido, ataque, comparación de rendimiento, retirada y evidencia. No integrar si amplía la superficie de ataque, reduce el rendimiento o falta evidencia para decidir. Consultar el [checklist de relevo del gateway](docs/GATEWAY_RELEVO.md) para distinguir casos aprobados y cierres pendientes. Carga física suspendida por el usuario.
+
+- [ ] **GW02 · Formato GPU único** (en curso, [evidencia](docs/evidence/GW02.md)). Sustituir el formato anterior, migrar productores y rechazar lotes obsoletos sin traducirlos.
+- [ ] **GW03 · Capacidades por sesión** (perfiles y revocación probados). Conceder únicamente funciones y límites disponibles y autorizados.
+- [ ] **GW04 · Envío acotado** (límites en verificación). Aplicar el límite de bytes antes de copiar o reservar en cada frontera del envío.
+- [ ] **GW05 · Adaptador Rust** (subconjunto Rust probado). Renderizar un triángulo con `wgpu-wasos` desde WASM por el proveedor 22.
+- [ ] **GW06 · Instancias** (instancias probadas). Dibujar geometría repetida con un envío agrupado y trabajo acotado.
+- [ ] **GW07 · Extensión de vídeo** (pendiente). Componer planos de vídeo de solo lectura y dibujo estándar en el mismo lote.
+- [ ] **GW08 · Pérdida del dispositivo** (parcial, sin bloqueo de CMP01). Invalidar recursos y operaciones pendientes sin interrumpir una sesión sana.
+- [ ] **GW08B · Recursos y errores en wgpu-wasos** (pendiente). Ampliar el adaptador a bind groups, uniforms, texturas, samplers, profundidad, layouts de vértices flexibles y ámbitos de error recuperables antes de integrar librerías externas.
+- [ ] **GW09 · Compatibilidad real** (pausado). Renderizar una interfaz con `egui-wgpu` sin modificar su renderizador.
+- [ ] **GW10 · Retirada de la API GPU anterior** (migración parcial). Requiere que GW07 y GW08B cubran las operaciones usadas por los consumidores actuales; migrar el resto y verificar que solo se distribuye la interfaz nueva con sus extensiones.
 
 ## Estable · Validaciones tras REL06
 
@@ -25,13 +40,13 @@ Cerrada tras `REL06` (aprobación humana el 2026-12-27 para `linux-x86_64-third-
 - [ ] **STAB04 · Auditoría independiente**. Revisar aislamiento del host, permisos, IPC y auxiliares. Registrar alcance, hallazgos, correcciones verificadas y riesgos residuales con responsable.
 - [ ] **REL10 · Validar la estable**. Exigir todas las validaciones anteriores de esta fase, repetir la puerta de REL06 sobre la candidata firmada y registrar la decisión humana para la matriz soportada.
 
-## M49 · Inferencia LLM local (BYOM) mediante helper nativo confinado
+## M49 · Cómputo GPU genérico (WGSL) y carga directa desde FileHandle (IA y cómputo 100% en `.wasm`)
 
-En espera hasta REL06. LLM01–03 quedan fuera de los requisitos de publicación.
+En espera hasta REL06. CMP01–03 quedan fuera de los requisitos de publicación. El motor de inferencia o cómputo corre íntegro dentro del `.wasm` sandboxed, sin helpers nativos de LLM ni acoplamiento en WasOS.
 
-- [ ] **LLM01 · P/src/llm.rs, P/src/abi.rs, wasos-llm (contrato y stub)** Definir el contrato mínimo `llm_*` en `wasos-protocol` (`llm_load_model`, `llm_generate_start`, `llm_generate_poll`, `llm_cancel`, `llm_close`) desacoplado de `llama.cpp`, operando exclusivamente sobre un `FileHandle` read-only elegido por el usuario (sin rutas crudas desde el guest), con cuotas de contexto/tokens/tiempo y retirada limpia cuando no existe el proveedor `llm`. `llm01_contract_roundtrip_and_streaming` y `llm01_missing_owner_raw_path_and_quota_attack`. Retirar `llm`.
-- [ ] **LLM02 · crates/wasos-llm/, crates/wasos-llm/helper/ (proceso auxiliar `llama.cpp` CPU/Vulkan)** Implementar `wasos-llm-helper` como subproceso nativo desechable (mismo patrón que `wasos-media-helper`), recibiendo únicamente el descriptor read-only del `.gguf` (`O_NOFOLLOW`), ejecutando en namespace sin red (`CLONE_NEWNET` en Linux; equivalente en otras plataformas según [docs/PORTABILIDAD.md](docs/PORTABILIDAD.md)), con `mmap`/offload nativo (sin límite de 4 GiB de `wasm32`), streaming de tokens por IPC, cancelación y liberación garantizada de RAM/VRAM al cerrar la pestaña o ante crash. Mantener CUDA/ROCm como backend opcional bajo demanda para no inflar el instalador base. `llm02_helper_loads_gguf_and_streams_tokens` y `llm02_helper_no_network_no_fs_escape_and_crash_cleanup_attack`. Retirar `llm`.
-- [ ] **LLM03 · examples/chat/, www/chat.wasm, A/tests/** App `chat.wasm` minimalista (~30–50 KB) que permita elegir un `.gguf` local (descargado de Hugging Face o propio) con el selector nativo, conversar con streaming de tokens y funcionar íntegramente en modo **`ESTANCO`** (`AIR01`) con 0 bytes salientes y cero instalación de Python/Ollama/llama.cpp. `llm03_chat_wasm_pick_gguf_and_stream_in_airgap` y `llm03_chat_wasm_exfiltration_and_unconsented_file_attack`.
+- [ ] **CMP01 · P/src/gpu.rs, Q/, W/src/abi/ (readback `read_buffer` y perfil de cuotas sobre `GP07`)** Partir del subconjunto de cómputo WebGPU `GP07` ya existente (`Storage`, `create_bind_group`, `create_compute_pipeline`, `DispatchWorkgroups` validados por `naga` en `wasos-gpu-child`) para añadir lectura acotada `read_buffer` (GPU → `.wasm`) y un perfil de cuotas de VRAM, tamaño de buffer y dispatches de cómputo aprobado por el usuario, sin API específica de LLM ni dependencias de motores externos. Aplicar límites de workgroup, timeout por dispatch, cancelación y recuperación limpia ante caída del hijo GPU. `cmp01_wgsl_compute_pipeline_and_readback` y `cmp01_compute_oob_workgroup_timeout_and_crash_attack`. Retirar `gpu`.
+- [ ] **CMP02 · P/src/gpu.rs, Q/, A/src/host/, W/src/abi/ (subida directa `FileHandle -> GPU buffer` por bloques)** Permitir que un `.wasm` suba rangos (`offset`, `len`) desde un `FileHandle` read-only elegido por el usuario directamente a un buffer GPU (`gpu_upload_from_file`) sin copiar gigabytes a la RAM lineal de `wasm32`, respetando titularidad, `O_NOFOLLOW`, cuotas de VRAM, revocación y liberación garantizada al cerrar la pestaña. `cmp02_file_handle_chunk_upload_to_gpu_buffer` y `cmp02_unowned_file_oob_and_vram_quota_attack`. Retirar `gpu`.
+- [ ] **CMP03 · examples/chat/, www/chat.wasm, A/tests/ (inferencia LLM local 100% sandboxed en `.wasm`)** App `.wasm` de chat/inferencia que embebe su propio motor compilado a Wasm (sin helper nativo ni acoplamiento en WasOS), carga un modelo local (p. ej. `.gguf`) mediante selector nativo y `gpu_upload_from_file`, ejecuta cómputo en `wasos-gpu-child` y funciona íntegramente en modo **`ESTANCO`** (`AIR01`) con 0 bytes salientes. `cmp03_wasm_llm_compute_in_airgap` y `cmp03_wasm_llm_exfiltration_and_unconsented_file_attack`.
 
 ## Piezas en espera
 

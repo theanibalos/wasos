@@ -427,7 +427,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f }
                 (call $ok (call $wbuf (global.get $ub) (i32.const 0) (i32.const 336) (i32.const 16)))
                 ;; Build command buffer at 2048:
                 ;; 0..17 Clear(0,0,0,1)
-                (i32.store8 (i32.const 2048) (i32.const 1))
+                (i32.store (i32.const 2045) (i32.const 0x01008182))
                 (f32.store (i32.const 2061) (f32.const 1.0))
                 ;; 17..26 SetUniformBuffer(0, ub)
                 (i32.store8 (i32.const 2065) (i32.const 4))
@@ -440,7 +440,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f }
                 (i32.store (i32.const 2080) (i32.const 0))
                 (i32.store (i32.const 2084) (global.get $v_red))
                 (i32.store8 (i32.const 2088) (i32.const 6))
-                (i32.store (i32.const 2089) (i32.const 6))
+                (i32.store (i32.const 2089) (i32.const 0x01000006))
                 (i32.store (i32.const 2093) (i32.const 0))
                 ;; 49..66 SetScissorRect(0, 0, 32, 64)
                 (i32.store8 (i32.const 2097) (i32.const 8))
@@ -455,7 +455,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f }
                 (i32.store (i32.const 2120) (i32.const 0))
                 (i32.store (i32.const 2124) (global.get $v_blu))
                 (i32.store8 (i32.const 2128) (i32.const 6))
-                (i32.store (i32.const 2129) (i32.const 6))
+                (i32.store (i32.const 2129) (i32.const 0x01000006))
                 (i32.store (i32.const 2133) (i32.const 0))
                 ;; 89..106 SetScissorRect(0, 0, 64, 64)
                 (i32.store8 (i32.const 2137) (i32.const 8))
@@ -470,10 +470,10 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f }
                 (i32.store (i32.const 2160) (i32.const 0))
                 (i32.store (i32.const 2164) (global.get $v_grn))
                 (i32.store8 (i32.const 2168) (i32.const 6))
-                (i32.store (i32.const 2169) (i32.const 2))
+                (i32.store (i32.const 2169) (i32.const 0x01000002))
                 (i32.store (i32.const 2173) (i32.const 0)))
             (func (export "wasos_frame") (param i32)
-                (call $ok (call $submit (i32.const 2048) (i32.const 129)))))"#,
+                (call $ok (call $submit (i32.const 2045) (i32.const 132)))))"#,
             red_data = esc(&red_quad),
             blu_data = esc(&blue_quad),
             grn_data = esc(&green_line),
@@ -558,6 +558,8 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f }
                 buffer: GpuHandle(1),
             },
             GpuCommand::Draw {
+                first_instance: 0,
+                instance_count: 1,
                 vertex_count: 3,
                 first_vertex: 0,
             },
@@ -597,9 +599,9 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f }
                 (call $expect (call $submit (i32.const 256) (i32.const {zw_len})) (i32.const -3))
                 (call $expect (call $submit (i32.const 320) (i32.const {ov_len})) (i32.const -3))
                 (call $expect (call $submit (i32.const 384) (i32.const {tw_len})) (i32.const -3))
-                ;; Patch handles in off_target command stream (SetPipeline at +35, SetVertexBuffer at +44).
-                (i32.store (i32.const 483) (local.get $pl))
-                (i32.store (i32.const 492) (local.get $vb)))
+                ;; Patch handles in off_target command stream (SetPipeline at +38, SetVertexBuffer at +47).
+                (i32.store (i32.const 486) (local.get $pl))
+                (i32.store (i32.const 495) (local.get $vb)))
             (func (export "wasos_frame") (param i32)
                 (call $expect (call $submit (i32.const 448) (i32.const {ot_len})) (i32.const 0))))"#,
             tri_data = esc(&tri),
@@ -634,6 +636,8 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f }
                 buffer: GpuHandle(1),
             },
             GpuCommand::Draw {
+                first_instance: 0,
+                instance_count: 1,
                 vertex_count: 6,
                 first_vertex: 0,
             },
@@ -663,10 +667,10 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f }
                 (local.set $ub (call $buf (i32.const 2) (i32.const 16)))
                 (call $ok (call $wbuf (local.get $vb) (i32.const 0) (i32.const 0) (i32.const 144)))
                 (call $ok (call $wbuf (local.get $ub) (i32.const 0) (i32.const 160) (i32.const 16)))
-                ;; SetUniformBuffer(0, ub) at 256+5, SetPipeline(pl) at 256+10, SetVertexBuffer(0, vb) at 256+19
-                (i32.store (i32.const 261) (local.get $ub))
-                (i32.store (i32.const 266) (local.get $pl))
-                (i32.store (i32.const 275) (local.get $vb)))
+                ;; SetUniformBuffer(0, ub) at 259+5, SetPipeline(pl) at 259+10, SetVertexBuffer(0, vb) at 259+19
+                (i32.store (i32.const 264) (local.get $ub))
+                (i32.store (i32.const 269) (local.get $pl))
+                (i32.store (i32.const 278) (local.get $vb)))
             (func (export "wasos_frame") (param i32)
                 (call $ok (call $submit (i32.const 256) (i32.const {ok_len})))))"#,
             grn_data = esc(&green_quad),
@@ -1012,3 +1016,27 @@ mod gp07_tests;
 ))]
 #[path = "gpu/sdk_glass.rs"]
 mod sdk_glass;
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "gpu",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "display"
+))]
+#[path = "gpu/gw01.rs"]
+mod gw01;
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "gpu",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "display"
+))]
+#[path = "gpu/gateway.rs"]
+mod gateway;
