@@ -220,6 +220,14 @@ impl Host {
         Ok(validated)
     }
 
+    /// Aplica el perfil de cómputo WGSL consentido (`CMP01`) a una sesión.
+    pub fn enable_session_compute_gpu_profile(
+        &self,
+        session: SessionId,
+    ) -> Result<wasos_protocol::GpuLimits, GpuError> {
+        self.grant_session_gpu_limits(session, wasos_protocol::GpuLimits::compute_profile())
+    }
+
     pub fn revoke_session_gpu_limits(&self, session: SessionId) {
         if let Some((_, backend)) = self.gpu.borrow_mut().as_mut() {
             backend.clear_session_limits(session);

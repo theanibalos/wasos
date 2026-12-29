@@ -1424,6 +1424,25 @@ pub mod gpu {
         }
     }
 
+    pub fn read_buffer(handle: u32, offset: u32, dst: &mut [u8]) -> i32 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe {
+                super::raw::gpu_read_buffer(
+                    handle as i32,
+                    offset as i32,
+                    dst.as_mut_ptr() as i32,
+                    dst.len() as i32,
+                )
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (handle, offset, dst);
+            -1
+        }
+    }
+
     /// Sube vértices o uniformes sin copiar a un buffer intermedio.
     /// El desplazamiento está en bytes. El llamante respeta el layout WGSL.
     pub fn write_f32(handle: i32, offset_bytes: i32, values: &[f32]) -> i32 {

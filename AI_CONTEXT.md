@@ -118,7 +118,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
   - `data.rs`: trait `DataBackend`; pub fn `data_plane_stats`, `session_buffer_bytes`, `allocate_buffer`, `write_buffer`, `read_buffer`, `seal_buffer` (+5)
   - `display.rs`: trait `DisplayBackend`; pub fn `display_stats`, `remove_display`
   - `fs.rs`: trait `FsBackend`; pub fn `fs_stats`, `fs_active_dir_grants`, `grant_dir`, `list_dir`, `open_dir_file`, `revoke_dir` (+18)
-  - `gpu.rs`: trait `GpuBackend`; pub fn `has_gpu_backend`, `is_gpu_process`, `gpu_stats`, `gpu_budget_stats`, `gpu_child_pid`, `kill_gpu_child` (+15)
+  - `gpu.rs`: trait `GpuBackend`; pub fn `has_gpu_backend`, `is_gpu_process`, `gpu_stats`, `gpu_budget_stats`, `gpu_child_pid`, `kill_gpu_child` (+16)
   - `https.rs`: trait `HttpsBackend`; pub fn `https_stats`, `add_https_trusted_ca`, `add_https_system_roots`, `https_download`, `remove_https`
   - `input.rs`: trait `InputBackend`; pub fn `input_stats`, `input_queued_for`, `focus_session`, `clear_input_focus`, `enter_host_dialog`, `leave_host_dialog` (+18)
   - `media/`: trait `MediaBackend`; pub fn `media_open_mp4_fixture`, `resolve_media_helper_path_with`, `set_async_media_open`, `has_media_backend`, `media_stats`, `configure_media_helper` (+31)
@@ -145,6 +145,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
   - `nav_request` `(i32, i32, i32) -> i32`
   - `gpu_create_buffer` `(i32, i32) -> i32`
   - `gpu_write_buffer` `(i32, i32, i32, i32) -> i32`
+  - `gpu_read_buffer` `(i32, i32, i32, i32) -> i32`
   - `gpu_create_texture` `(i32, i32, i32) -> i32`
   - `gpu_write_texture` `(i32, i32, i32, i32) -> i32`
   - `gpu_create_texture_pipeline` `(i32, i32, i32, i32, i32) -> i32`

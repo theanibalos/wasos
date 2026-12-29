@@ -61,6 +61,7 @@ impl GpuBridge for GpuService {
             GpuBufferUsage::Storage => {
                 wgpu::BufferUsages::STORAGE
                     | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC
                     | wgpu::BufferUsages::VERTEX
                     | wgpu::BufferUsages::INDEX
             }
@@ -496,6 +497,167 @@ impl GpuBridge for GpuService {
         self.total_command_submissions += 1;
         self.total_inflight_work += 1;
         Ok(())
+    }
+
+    fn read_buffer(
+        &mut self,
+        session: SessionId,
+        handle: GpuHandle,
+        offset: usize,
+        len: usize,
+    ) -> Result<Vec<u8>, GpuError> {
+        if handle.0 == 0 || len == 0 || !offset.is_multiple_of(4) || !len.is_multiple_of(4) {
+            return Err(GpuError::InvalidArgument);
+        }
+        if len > wasos_protocol::GPU_MAX_READBACK_BYTES {
+            return Err(GpuError::QuotaExceeded);
+        }
+        let end = offset.checked_add(len).ok_or(GpuError::InvalidArgument)?;
+
+        {
+            let state = self.state.as_ref().ok_or(GpuError::DeviceUnavailable)?;
+            let res = state
+                .buffers
+                .get(&handle.0)
+                .ok_or(GpuError::InvalidHandle)?;
+            if res.owner != session {
+                return Err(GpuError::PermissionDenied);
+            }
+            if res.usage != GpuBufferUsage::Storage || end > res.size {
+                return Err(GpuError::InvalidArgument);
+            }
+        }
+
+        let (compute_cmds, drained_entire_pending) = {
+            if let Some(pending) = self.pending_frames.get_mut(&session.0) {
+                if pending
+                    .iter()
+                    .any(|c| matches!(c, GpuCommand::BeginComputePass))
+                {
+                    let mut compute = Vec::new();
+                    let mut remaining = Vec::new();
+                    let mut in_compute = false;
+                    for cmd in pending.drain(..) {
+                        match cmd {
+                            GpuCommand::BeginComputePass => {
+                                in_compute = true;
+                                compute.push(cmd);
+                            }
+                            GpuCommand::EndComputePass => {
+                                compute.push(cmd);
+                                in_compute = false;
+                            }
+                            other if in_compute => compute.push(other),
+                            other => remaining.push(other),
+                        }
+                    }
+                    let drained = remaining.is_empty();
+                    if !drained {
+                        *pending = remaining;
+                    }
+                    (compute, drained)
+                } else {
+                    (Vec::new(), false)
+                }
+            } else {
+                (Vec::new(), false)
+            }
+        };
+        if drained_entire_pending {
+            self.pending_frames.remove(&session.0);
+            if let Some(c) = self.session_counts.get_mut(&session.0) {
+                c.inflight_work = c.inflight_work.saturating_sub(1);
+            }
+            self.total_inflight_work = self.total_inflight_work.saturating_sub(1);
+        }
+
+        let state = self.state.as_ref().ok_or(GpuError::DeviceUnavailable)?;
+        let res = state
+            .buffers
+            .get(&handle.0)
+            .ok_or(GpuError::InvalidHandle)?;
+
+        let mut encoder = state
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("wasos-read-buffer"),
+            });
+        if !compute_cmds.is_empty() {
+            let mut idx = 0usize;
+            while idx < compute_cmds.len() {
+                if matches!(compute_cmds[idx], GpuCommand::BeginComputePass) {
+                    idx += 1;
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("wasos-readback-compute"),
+                        timestamp_writes: None,
+                    });
+                    let mut bound = false;
+                    while idx < compute_cmds.len() {
+                        let cmd = compute_cmds[idx];
+                        idx += 1;
+                        match cmd {
+                            GpuCommand::EndComputePass => break,
+                            GpuCommand::SetComputePipeline(h) => {
+                                if let Some(cp) = state.compute_pipelines.get(&h.0) {
+                                    pass.set_pipeline(&cp.pipeline);
+                                    bound = true;
+                                }
+                            }
+                            GpuCommand::SetBindGroup { group, bind_group } => {
+                                if let Some(bg) = state.bind_groups.get(&bind_group.0) {
+                                    pass.set_bind_group(group, &bg.group, &[]);
+                                }
+                            }
+                            GpuCommand::DispatchWorkgroups { x, y, z } => {
+                                if bound {
+                                    pass.dispatch_workgroups(x, y, z);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                } else {
+                    idx += 1;
+                }
+            }
+        }
+
+        let staging = state.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wasos-readback-staging"),
+            size: len as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_buffer_to_buffer(&res.buffer, offset as u64, &staging, 0, len as u64);
+        let submission_index = state.queue.submit([encoder.finish()]);
+
+        let status = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let status_cb = std::sync::Arc::clone(&status);
+        staging.map_async(wgpu::MapMode::Read, .., move |r| {
+            *status_cb.lock().unwrap() = Some(r.is_ok());
+        });
+        state
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index,
+                timeout: Some(std::time::Duration::from_millis(
+                    self.budget.watchdog_timeout_ms,
+                )),
+            })
+            .map_err(|err| match err {
+                wgpu::PollError::Timeout => GpuError::TimedOut,
+                _ => GpuError::RenderFailed,
+            })?;
+        if !status.lock().unwrap().unwrap_or(false) {
+            return Err(GpuError::RenderFailed);
+        }
+        let data = staging
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|_| GpuError::RenderFailed)?
+            .to_vec();
+        staging.unmap();
+        Ok(data)
     }
 
     fn destroy_handle(&mut self, session: SessionId, handle: GpuHandle) -> Result<(), GpuError> {

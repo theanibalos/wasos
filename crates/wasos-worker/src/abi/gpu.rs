@@ -4,10 +4,10 @@ use super::{AbiHostState, guest_bytes, guest_memory};
 use wasmtime::{Caller, Linker};
 use wasos_protocol::{
     ABI_MODULE, AbiError, GPU_MAX_BIND_GROUP_ENTRIES, GPU_MAX_BIND_GROUPS_PER_PIPELINE,
-    GPU_MAX_COMPUTE_ENTRY_BYTES, GPU_PIPELINE_FLAG_ALPHA_BLEND, GPU_PIPELINE_FLAG_CULL_BACK,
-    GPU_PIPELINE_FLAG_DEPTH_TEST, GPU_PIPELINE_FLAG_LINE_LIST, GPU_PIPELINE_FLAGS_MASK,
-    GpuBindEntryKind, GpuBindGroupEntry, GpuBufferUsage, GpuError, GpuHandle, GpuPipelineDesc,
-    GpuTextureDesc, GpuTextureFormat, GpuVertexLayout,
+    GPU_MAX_COMPUTE_ENTRY_BYTES, GPU_MAX_READBACK_BYTES, GPU_PIPELINE_FLAG_ALPHA_BLEND,
+    GPU_PIPELINE_FLAG_CULL_BACK, GPU_PIPELINE_FLAG_DEPTH_TEST, GPU_PIPELINE_FLAG_LINE_LIST,
+    GPU_PIPELINE_FLAGS_MASK, GpuBindEntryKind, GpuBindGroupEntry, GpuBufferUsage, GpuError,
+    GpuHandle, GpuPipelineDesc, GpuTextureDesc, GpuTextureFormat, GpuVertexLayout,
 };
 
 fn gpu_pipeline_desc(shader: i32, layout: i32, flags: i32) -> Option<GpuPipelineDesc> {
@@ -119,6 +119,68 @@ pub(super) fn register_gpu_hostcalls(linker: &mut Linker<AbiHostState>) -> Resul
                 };
                 match res {
                     Ok(()) => 0,
+                    Err(err) => map_gpu_err_code(err),
+                }
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
+    linker
+        .func_wrap(
+            ABI_MODULE,
+            "gpu_read_buffer",
+            |mut caller: Caller<'_, AbiHostState>,
+             handle_raw: i32,
+             offset_raw: i32,
+             dst_ptr: i32,
+             len: i32|
+             -> i32 {
+                let (Ok(handle_u32), Ok(offset), Ok(start), Ok(byte_len)) = (
+                    u32::try_from(handle_raw),
+                    usize::try_from(offset_raw),
+                    usize::try_from(dst_ptr),
+                    usize::try_from(len),
+                ) else {
+                    return -2;
+                };
+                if handle_u32 == 0
+                    || byte_len == 0
+                    || !offset.is_multiple_of(4)
+                    || !byte_len.is_multiple_of(4)
+                {
+                    return -1;
+                }
+                if byte_len > GPU_MAX_READBACK_BYTES {
+                    return -4;
+                }
+                let Some(end) = start.checked_add(byte_len) else {
+                    return -2;
+                };
+                let Some(mem) = guest_memory(&mut caller) else {
+                    return -2;
+                };
+                if end > mem.data_size(&caller) {
+                    return -2;
+                }
+                let session = caller.data().session;
+                let Some(bridge_ptr) = caller.data().gpu_bridge else {
+                    return -1;
+                };
+                // SAFETY: `HostBridgeScope` mantiene válido `bridge_ptr` durante la llamada al host.
+                let res = unsafe {
+                    (&mut *bridge_ptr).read_buffer(session, GpuHandle(handle_u32), offset, byte_len)
+                };
+                match res {
+                    Ok(bytes) if bytes.len() == byte_len => {
+                        let data = mem.data_mut(&mut caller);
+                        if let Some(dst) = data.get_mut(start..end) {
+                            dst.copy_from_slice(&bytes);
+                            0
+                        } else {
+                            -2
+                        }
+                    }
+                    Ok(_) => -1,
                     Err(err) => map_gpu_err_code(err),
                 }
             },

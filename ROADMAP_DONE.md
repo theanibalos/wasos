@@ -783,3 +783,4 @@ El ensayo físico de UX01 se cerró en [M30](docs/evidence/UX01.md).
 - [x] **GW08 · Pérdida del dispositivo** (Gateway GPU, [evidencia](docs/evidence/GW08.md)). Invalidar recursos y operaciones pendientes sin interrumpir una sesión sana.
 - [x] **GW08B · Recursos y errores en wgpu-wasos** (Gateway GPU, [evidencia](docs/evidence/GW08B.md)). Ampliar el adaptador a bind groups, uniforms, texturas, samplers, profundidad, layouts de vértices flexibles y ámbitos de error recuperables antes de integrar librerías externas.
 - [x] **GW10 · Retirada de la API GPU anterior** (Gateway GPU, [evidencia](docs/evidence/GW10.md)). Requiere que GW07 y GW08B cubran las operaciones usadas por los consumidores actuales; migrar el resto y verificar que solo se distribuye la interfaz nueva con sus extensiones.
+- [x] **CMP01 · P/src/gpu.rs, Q/, W/src/abi/ (readback `read_buffer` y perfil de cuotas sobre `GP07`)** (M49, [evidencia](docs/evidence/CMP01.md)).

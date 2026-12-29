@@ -344,14 +344,14 @@ impl wasos_worker::abi_ipc::AbiRpcDispatcher
             OP_BRIDGE_GPU_CREATE_COMPUTE_PIPELINE, OP_BRIDGE_GPU_CREATE_PIPELINE,
             OP_BRIDGE_GPU_CREATE_RENDER_TARGET, OP_BRIDGE_GPU_CREATE_SHADER,
             OP_BRIDGE_GPU_CREATE_TEXTURE, OP_BRIDGE_GPU_CREATE_TEXTURE_PIPELINE,
-            OP_BRIDGE_GPU_DESTROY, OP_BRIDGE_GPU_SUBMIT, OP_BRIDGE_GPU_WRITE_BUFFER,
-            OP_BRIDGE_GPU_WRITE_TEXTURE, OP_BRIDGE_LOCAL_ACCEPT, OP_BRIDGE_LOCAL_CLOSE_CONN,
-            OP_BRIDGE_LOCAL_CLOSE_LISTENER, OP_BRIDGE_LOCAL_LISTEN, OP_BRIDGE_LOCAL_RECV,
-            OP_BRIDGE_LOCAL_SEND, OP_BRIDGE_MEDIA_CLOSE, OP_BRIDGE_MEDIA_INFO,
-            OP_BRIDGE_MEDIA_OPEN, OP_BRIDGE_MEDIA_OPEN_FILE, OP_BRIDGE_MEDIA_POLL_FRAME,
-            OP_BRIDGE_MEDIA_RELEASE_FRAME, OP_BRIDGE_MEDIA_SEEK, OP_BRIDGE_MEDIA_SET_PAUSED,
-            OP_BRIDGE_MEDIA_SET_VOLUME, OP_BRIDGE_MEDIA_VIDEO_PLANES, OP_BRIDGE_RESOURCE_INFO,
-            OP_BRIDGE_RESOURCE_READ_CANCEL, OP_BRIDGE_RESOURCE_READ_POLL,
+            OP_BRIDGE_GPU_DESTROY, OP_BRIDGE_GPU_READ_BUFFER, OP_BRIDGE_GPU_SUBMIT,
+            OP_BRIDGE_GPU_WRITE_BUFFER, OP_BRIDGE_GPU_WRITE_TEXTURE, OP_BRIDGE_LOCAL_ACCEPT,
+            OP_BRIDGE_LOCAL_CLOSE_CONN, OP_BRIDGE_LOCAL_CLOSE_LISTENER, OP_BRIDGE_LOCAL_LISTEN,
+            OP_BRIDGE_LOCAL_RECV, OP_BRIDGE_LOCAL_SEND, OP_BRIDGE_MEDIA_CLOSE,
+            OP_BRIDGE_MEDIA_INFO, OP_BRIDGE_MEDIA_OPEN, OP_BRIDGE_MEDIA_OPEN_FILE,
+            OP_BRIDGE_MEDIA_POLL_FRAME, OP_BRIDGE_MEDIA_RELEASE_FRAME, OP_BRIDGE_MEDIA_SEEK,
+            OP_BRIDGE_MEDIA_SET_PAUSED, OP_BRIDGE_MEDIA_SET_VOLUME, OP_BRIDGE_MEDIA_VIDEO_PLANES,
+            OP_BRIDGE_RESOURCE_INFO, OP_BRIDGE_RESOURCE_READ_CANCEL, OP_BRIDGE_RESOURCE_READ_POLL,
             OP_BRIDGE_RESOURCE_READ_START, OP_BRIDGE_STORAGE_DELETE, OP_BRIDGE_STORAGE_GET,
             OP_BRIDGE_STORAGE_SET, OP_BRIDGE_WS_CLOSE, OP_BRIDGE_WS_OPEN, OP_BRIDGE_WS_RECV,
             OP_BRIDGE_WS_RESOLVE_URL, OP_BRIDGE_WS_SEND, encode_audio_error, encode_block_error,
@@ -1442,6 +1442,36 @@ impl wasos_worker::abi_ipc::AbiRpcDispatcher
                     u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
                 match bridge.write_buffer(owner, h, offset, &payload[8..]) {
                     Ok(()) => AbiBridgeOutcome::Ok(vec![1]),
+                    Err(err) => AbiBridgeOutcome::Ok(vec![2, encode_gpu_error(err)]),
+                }
+            }
+            OP_BRIDGE_GPU_READ_BUFFER => {
+                if payload.len() != 12 {
+                    return AbiBridgeOutcome::InvalidInput;
+                }
+                let Some(bridge) = self.gpu.as_deref_mut() else {
+                    return AbiBridgeOutcome::Unavailable;
+                };
+                let h = GpuHandle(u32::from_le_bytes([
+                    payload[0], payload[1], payload[2], payload[3],
+                ]));
+                let offset =
+                    u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
+                let len =
+                    u32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]) as usize;
+                if len > wasos_protocol::GPU_MAX_READBACK_BYTES {
+                    return AbiBridgeOutcome::Ok(vec![
+                        2,
+                        encode_gpu_error(GpuError::QuotaExceeded),
+                    ]);
+                }
+                match bridge.read_buffer(owner, h, offset, len) {
+                    Ok(bytes) => {
+                        let mut out = Vec::with_capacity(1 + bytes.len());
+                        out.push(1);
+                        out.extend_from_slice(&bytes);
+                        AbiBridgeOutcome::Ok(out)
+                    }
                     Err(err) => AbiBridgeOutcome::Ok(vec![2, encode_gpu_error(err)]),
                 }
             }

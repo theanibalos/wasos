@@ -1040,3 +1040,15 @@ mod gw01;
 ))]
 #[path = "gpu/gateway.rs"]
 mod gateway;
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "gpu",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "display"
+))]
+#[path = "gpu/cmp01_tests.rs"]
+mod cmp01_tests;

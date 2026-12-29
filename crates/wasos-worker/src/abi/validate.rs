@@ -134,6 +134,10 @@ impl ValidatedAbiModule {
                     sig.params() == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
                         && sig.results() == [ValType::I32]
                 }
+                "gpu_read_buffer" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
                 "gpu_create_texture" => {
                     sig.params() == [ValType::I32, ValType::I32, ValType::I32]
                         && sig.results() == [ValType::I32]

@@ -55,6 +55,7 @@ const OP_CREATE_RENDER_TARGET: u16 = 21;
 const OP_CREATE_BIND_GROUP: u16 = 22;
 const OP_CREATE_BIND_GROUP_PIPELINE: u16 = 23;
 const OP_CREATE_COMPUTE_PIPELINE: u16 = 24;
+const OP_READ_BUFFER: u16 = 25;
 #[cfg(target_os = "linux")]
 pub(crate) const GPU_SHM_FD: i32 = 3;
 #[cfg(target_os = "linux")]
@@ -1023,6 +1024,45 @@ impl GpuBridge for ProcessGpuService {
         Ok(())
     }
 
+    fn read_buffer(
+        &mut self,
+        session: SessionId,
+        handle: GpuHandle,
+        offset: usize,
+        len: usize,
+    ) -> Result<Vec<u8>, GpuError> {
+        if handle.0 == 0 || len == 0 || !offset.is_multiple_of(4) || !len.is_multiple_of(4) {
+            return Err(GpuError::InvalidArgument);
+        }
+        if len > wasos_protocol::GPU_MAX_READBACK_BYTES {
+            return Err(GpuError::QuotaExceeded);
+        }
+        let end = offset.checked_add(len).ok_or(GpuError::InvalidArgument)?;
+        if self.failed {
+            return Err(GpuError::DeviceUnavailable);
+        }
+        match self.handles.get(&handle.0) {
+            Some((owner, HandleKind::Buffer { size })) if *owner == session => {
+                if end > *size {
+                    return Err(GpuError::InvalidArgument);
+                }
+            }
+            Some(_) => return Err(GpuError::PermissionDenied),
+            None => return Err(GpuError::InvalidHandle),
+        }
+        let len_u32 = u32::try_from(len).map_err(|_| GpuError::QuotaExceeded)?;
+        let mut payload = Vec::with_capacity(24);
+        payload.extend_from_slice(&session.0.to_le_bytes());
+        payload.extend_from_slice(&handle.0.to_le_bytes());
+        payload.extend_from_slice(&(offset as u64).to_le_bytes());
+        payload.extend_from_slice(&len_u32.to_le_bytes());
+        let resp = self.call_for_session(session, OP_READ_BUFFER, &payload)?;
+        if resp.len() != len {
+            return Err(GpuError::RenderFailed);
+        }
+        Ok(resp)
+    }
+
     fn create_texture(
         &mut self,
         session: SessionId,
@@ -1565,6 +1605,19 @@ fn handle_child_op(
             let offset = read_u64(p, 12)? as usize;
             svc.write_buffer(session, handle, offset, &p[20..])?;
             Ok(Vec::new())
+        }
+        OP_READ_BUFFER => {
+            if p.len() != 24 {
+                return Err(GpuError::InvalidArgument);
+            }
+            let session = SessionId(read_u64(p, 0)?);
+            let handle = GpuHandle(read_u32(p, 8)?);
+            let offset = read_u64(p, 12)? as usize;
+            let len = read_u32(p, 20)? as usize;
+            if len > wasos_protocol::GPU_MAX_READBACK_BYTES {
+                return Err(GpuError::QuotaExceeded);
+            }
+            svc.read_buffer(session, handle, offset, len)
         }
         OP_CREATE_TEXTURE => {
             if p.len() != 20 {

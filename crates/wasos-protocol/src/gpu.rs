@@ -31,6 +31,15 @@ pub const GPU_HEAVY_MAX_COMPUTE_DISPATCHES_PER_FRAME: usize = 64;
 pub const GPU_HEAVY_MAX_WORKGROUPS_PER_DIM: u32 = 1024;
 pub const GPU_HEAVY_MAX_TOTAL_WORKGROUPS_PER_FRAME: u64 = 65_536;
 
+/// Límites de readback acotado y perfil de cómputo consentido (CMP01).
+pub const GPU_MAX_READBACK_BYTES: usize = 4 * 1024 * 1024;
+pub const GPU_COMPUTE_MAX_BUFFER_BYTES: usize = 256 * 1024 * 1024;
+pub const GPU_COMPUTE_MAX_SESSION_VRAM_BYTES: usize = 2 * 1024 * 1024 * 1024;
+pub const GPU_COMPUTE_MAX_TOTAL_VRAM_BYTES: usize = 4 * 1024 * 1024 * 1024;
+pub const GPU_COMPUTE_MAX_DISPATCHES_PER_FRAME: usize = 256;
+pub const GPU_COMPUTE_MAX_WORKGROUPS_PER_DIM: u32 = 4096;
+pub const GPU_COMPUTE_MAX_TOTAL_WORKGROUPS_PER_FRAME: u64 = 262_144;
+
 /// Flags de pipeline compatibles con `wasos_v0::gpu_create_pipeline`.
 pub const GPU_PIPELINE_FLAG_DEPTH_TEST: u32 = 1 << 0;
 pub const GPU_PIPELINE_FLAG_CULL_BACK: u32 = 1 << 1;
@@ -375,9 +384,9 @@ impl GpuLimits {
         if max_compute_dispatches_per_frame == 0
             || max_workgroups_per_dim == 0
             || max_total_workgroups_per_frame == 0
-            || max_workgroups_per_dim > GPU_HEAVY_MAX_WORKGROUPS_PER_DIM
-            || max_total_workgroups_per_frame > GPU_HEAVY_MAX_TOTAL_WORKGROUPS_PER_FRAME
-            || max_compute_dispatches_per_frame > GPU_HEAVY_MAX_COMPUTE_DISPATCHES_PER_FRAME
+            || max_workgroups_per_dim > GPU_COMPUTE_MAX_WORKGROUPS_PER_DIM
+            || max_total_workgroups_per_frame > GPU_COMPUTE_MAX_TOTAL_WORKGROUPS_PER_FRAME
+            || max_compute_dispatches_per_frame > GPU_COMPUTE_MAX_DISPATCHES_PER_FRAME
         {
             return Err(GpuError::InvalidLimits);
         }
@@ -404,6 +413,25 @@ impl GpuLimits {
             self.max_workgroups_per_dim,
             self.max_total_workgroups_per_frame,
         )
+    }
+
+    /// Perfil GPU ampliado para cómputo WGSL (CMP01), solo asignable por el host con consentimiento.
+    pub const fn compute_profile() -> Self {
+        Self {
+            max_buffer_bytes: GPU_COMPUTE_MAX_BUFFER_BYTES,
+            max_session_vram_bytes: GPU_COMPUTE_MAX_SESSION_VRAM_BYTES,
+            max_total_vram_bytes: GPU_COMPUTE_MAX_TOTAL_VRAM_BYTES,
+            max_buffers_per_session: 512,
+            max_shaders_per_session: 64,
+            max_pipelines_per_session: 64,
+            max_shader_bytes: GPU_MAX_SHADER_BYTES,
+            max_cmd_bytes: GPU_MAX_CMD_BYTES,
+            max_draw_calls_per_frame: 4096,
+            max_vertices_per_frame: 8_000_000,
+            max_compute_dispatches_per_frame: GPU_COMPUTE_MAX_DISPATCHES_PER_FRAME,
+            max_workgroups_per_dim: GPU_COMPUTE_MAX_WORKGROUPS_PER_DIM,
+            max_total_workgroups_per_frame: GPU_COMPUTE_MAX_TOTAL_WORKGROUPS_PER_FRAME,
+        }
     }
 
     /// Perfil GPU ampliado para apps pesadas (CAD 3D, emuladores), solo asignable por el host.
@@ -1155,5 +1183,15 @@ pub trait GpuBridge {
         desc: GpuPipelineDesc,
     ) -> Result<GpuHandle, GpuError>;
     fn submit_commands(&mut self, session: SessionId, cmd_bytes: &[u8]) -> Result<(), GpuError>;
+    /// Lee un rango acotado y alineado a 4 bytes de un buffer `Storage` de la propia sesión (CMP01).
+    fn read_buffer(
+        &mut self,
+        _session: SessionId,
+        _handle: GpuHandle,
+        _offset: usize,
+        _len: usize,
+    ) -> Result<Vec<u8>, GpuError> {
+        Err(GpuError::Unavailable)
+    }
     fn destroy_handle(&mut self, session: SessionId, handle: GpuHandle) -> Result<(), GpuError>;
 }

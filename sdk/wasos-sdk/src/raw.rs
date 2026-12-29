@@ -18,6 +18,7 @@ unsafe extern "C" {
     // GPU
     pub fn gpu_create_buffer(usage: i32, size: i32) -> i32;
     pub fn gpu_write_buffer(handle: i32, offset: i32, ptr: i32, len: i32) -> i32;
+    pub fn gpu_read_buffer(handle: i32, offset: i32, dst_ptr: i32, len: i32) -> i32;
     pub fn gpu_create_texture(width: i32, height: i32, format: i32) -> i32;
     pub fn gpu_write_texture(handle: i32, bytes_per_row: i32, ptr: i32, len: i32) -> i32;
     pub fn gpu_create_texture_pipeline(
