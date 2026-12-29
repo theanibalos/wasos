@@ -29,6 +29,9 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: rust:1.99.1-bookworm
+    defaults:
+      run:
+        shell: bash
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
