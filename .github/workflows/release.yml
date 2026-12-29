@@ -27,6 +27,8 @@ jobs:
   release:
     name: Build & Publish Linux x86_64
     runs-on: ubuntu-latest
+    container:
+      image: rust:1.99.1-bookworm
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
@@ -37,13 +39,14 @@ jobs:
           set -euo pipefail
           command -v cargo >/dev/null
           command -v rustc >/dev/null
+          cargo fmt --version >/dev/null 2>&1 || rustup component add rustfmt
           if command -v apt-get >/dev/null 2>&1; then
             SUDO=""
             if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
               SUDO="sudo"
             fi
             missing=()
-            for pkg in patchelf pkg-config libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libasound2-dev; do
+            for pkg in patchelf pkg-config python3 file libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libasound2-dev; do
               dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
             done
             if [ "${#missing[@]}" -gt 0 ]; then
@@ -97,7 +100,7 @@ jobs:
             VERSION="${GITHUB_REF_NAME}"
           fi
           ./scripts/package-release.sh "$VERSION" --skip-build
-          ./scripts/package-appimage.sh "$VERSION" --skip-build
+          WASOS_MAX_GLIBC=2.36 ./scripts/package-appimage.sh "$VERSION" --skip-build
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tarball=dist/wasos-${VERSION}-linux-x86_64.tar.gz" >> "$GITHUB_OUTPUT"
           echo "appimage=dist/WasOS-${VERSION}-x86_64.AppImage" >> "$GITHUB_OUTPUT"
@@ -117,7 +120,7 @@ jobs:
           # Buscar si ya existe un release para este tag (idempotente)
           REL_JSON="$(curl -sfS -H "$AUTH" "${API}/releases/tags/${VERSION}" || true)"
           if [ -z "$REL_JSON" ]; then
-            PAYLOAD="$(python3 -c 'import json,os,re; v=os.environ["VERSION"]; pre=bool(re.search(r"-(alpha|beta|rc)", v, re.I)); print(json.dumps({"tag_name": v, "name": f"WasOS {v}", "body": f"Release automatizado WasOS {v} (linux-x86_64, GPL-3.0-or-later).", "draft": False, "prerelease": pre}))')"
+            PAYLOAD="$(python3 -c 'import json,os; v=os.environ["VERSION"]; print(json.dumps({"tag_name": v, "name": f"WasOS {v}", "body": f"Release automatizado WasOS {v} (linux-x86_64, Debian 12+/glibc 2.36, GPL-3.0-or-later).", "draft": False, "prerelease": False, "make_latest": "true"}))')"
             REL_JSON="$(curl -sfS -X POST -H "$AUTH" -H "Content-Type: application/json" -d "$PAYLOAD" "${API}/releases")"
           fi
 
