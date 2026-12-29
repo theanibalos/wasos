@@ -15,7 +15,7 @@ El original local H.264 de 1280 × 720 a 24 fps con AAC permanece intacto. A pet
 - `crates/wasos-blocks/examples/player.rs` prepara una muestra reproducible o un archivo local de confianza. FFmpeg se ejecuta fuera de WasOS sin aislamiento. El módulo nunca recibe la ruta. Los derivados de `target/player-media/` quedan fuera de Git y son legibles a través del servicio local.
 - `infra/docker-compose.yml`, `infra/nginx.conf` e `infra/test_lab.py` montan los derivados en solo lectura y verifican nombres permitidos, HTTP 200 y rangos 206. Las solicitudes de MP4, otros manifiestos, sufijos imprevistos y archivos privados devuelven 404. Se mantuvo activo el laboratorio preexistente.
 - `crates/wasos-app/tests/player.rs` incluye el caso válido y la retirada del paquete en un servidor efímero. Ante la ausencia del paquete aparece el cuadro de error, sin envío GPU ni audio escrito. Tras cerrar quedan cero recursos de bloques y bytes reservados. AV03 cubre pausa, reanudación, corrupción y separación entre pestañas.
-- Guía y seguimiento en [Desarrollo](../DESARROLLO.md#vídeo-de-laboratorio-lab02), [Entregas](../ENTREGAS.md#lab02), [Vídeo local](../VIDEO_LOCAL.md), [Seguridad](../../SECURITY.md) y [checklist](../../ROADMAP_CHECKLIST.md).
+- Guía y seguimiento en [Desarrollo](../DESARROLLO.md#vídeo-de-laboratorio-lab02), [Vídeo local](../VIDEO_LOCAL.md), [Seguridad](../../SECURITY.md) y [checklist](../../ROADMAP_CHECKLIST.md).
 
 ## Reproducción local
 

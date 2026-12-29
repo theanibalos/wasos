@@ -38,7 +38,7 @@ fn video() -> Vec<u8> {
         (memory (export "memory") 1)
         (data (i32.const 16) "\4c\4c\4c\4c\54\ff")
         ;; SetPipeline, SetVertexBuffer, Draw. Los handles se rellenan en init.
-        (data (i32.const 32) "\02\00\00\00\00\03\00\00\00\00\00\00\00\00\06\03\00\00\00\00\00\00\00")
+        (data (i32.const 4096) "\82\17\00\02\00\00\00\00\03\00\00\00\00\00\00\00\00\06\03\00\00\01\00\00\00\00")
         (data (i32.const 64) "{vertices}")
         (data (i32.const 256) "{}")
         (func $ok (param i32) (if (local.get 0) (then unreachable)))
@@ -46,15 +46,15 @@ fn video() -> Vec<u8> {
             (i32.store (i32.const 0) (call $create (i32.const 2) (i32.const 2) (i32.const 2)))
             (i32.store (i32.const 4) (call $create (i32.const 1) (i32.const 1) (i32.const 2)))
             (i32.store (i32.const 8) (call $create (i32.const 1) (i32.const 1) (i32.const 2)))
-            (i32.store (i32.const 33) (call $pipeline (call $shader (i32.const 256) (i32.const {}))
+            (i32.store (i32.const 4100) (call $pipeline (call $shader (i32.const 256) (i32.const {}))
                 (i32.const 1) (i32.const 0) (i32.const 0) (i32.const 3)))
-            (i32.store (i32.const 42) (call $buffer (i32.const 1) (i32.const 72)))
-            (call $ok (call $upload (i32.load (i32.const 42)) (i32.const 0) (i32.const 64) (i32.const 72))))
+            (i32.store (i32.const 4109) (call $buffer (i32.const 1) (i32.const 72)))
+            (call $ok (call $upload (i32.load (i32.const 4109)) (i32.const 0) (i32.const 64) (i32.const 72))))
         (func (export "wasos_frame") (param i32)
             (call $ok (call $write (i32.load (i32.const 0)) (i32.const 2) (i32.const 16) (i32.const 4)))
             (call $ok (call $write (i32.load (i32.const 4)) (i32.const 1) (i32.const 20) (i32.const 1)))
             (call $ok (call $write (i32.load (i32.const 8)) (i32.const 1) (i32.const 21) (i32.const 1)))
-            (call $ok (call $submit (i32.const 32) (i32.const 23)))
+            (call $ok (call $submit (i32.const 4096) (i32.const 26)))
             ;; Segundo fotograma verde.
             (i32.store (i32.const 16) (i32.const 0x96969696))
             (i32.store16 (i32.const 20) (i32.const 0x152c))))"#,
@@ -220,7 +220,7 @@ struct VsOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
         ;; 2x2 RGBA cuadrantes: TL=rojo, TR=verde, BL=azul, BR=blanco
         (data (i32.const 16) "\ff\00\00\ff\00\ff\00\ff\00\00\ff\ff\ff\ff\ff\ff")
         ;; Comandos: SetPipeline(0x02), SetVertexBuffer(0x03), SetUniformBuffer(0x04), Draw(0x06)
-        (data (i32.const 32) "\02\00\00\00\00\03\00\00\00\00\00\00\00\00\04\00\00\00\00\00\00\00\00\06\06\00\00\00\00\00\00\00")
+        (data (i32.const 4096) "\82\20\00\02\00\00\00\00\03\00\00\00\00\00\00\00\00\04\00\00\00\00\00\00\00\00\06\06\00\00\01\00\00\00\00")
         (data (i32.const 64) "{verts}")
         (data (i32.const 192) "{ident}")
         (data (i32.const 256) "{rot180}")
@@ -230,15 +230,15 @@ struct VsOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
             (i32.store (i32.const 0) (call $create (i32.const 2) (i32.const 2) (i32.const 1)))
             (call $ok (call $write (i32.load (i32.const 0)) (i32.const 8) (i32.const 16) (i32.const 16)))
             ;; layout = 3 (Pos3Uv2), 1 plano RGBA
-            (i32.store (i32.const 33) (call $pipeline (call $shader (i32.const 512) (i32.const {}))
+            (i32.store (i32.const 4100) (call $pipeline (call $shader (i32.const 512) (i32.const {}))
                 (i32.const 3) (i32.const 0) (i32.const 0) (i32.const 1)))
-            (i32.store (i32.const 42) (call $buffer (i32.const 1) (i32.const 120)))
-            (call $ok (call $upload (i32.load (i32.const 42)) (i32.const 0) (i32.const 64) (i32.const 120)))
-            (i32.store (i32.const 51) (call $buffer (i32.const 2) (i32.const 64))))
+            (i32.store (i32.const 4109) (call $buffer (i32.const 1) (i32.const 120)))
+            (call $ok (call $upload (i32.load (i32.const 4109)) (i32.const 0) (i32.const 64) (i32.const 120)))
+            (i32.store (i32.const 4118) (call $buffer (i32.const 2) (i32.const 64))))
         (func (export "wasos_frame") (param i32)
-            (call $ok (call $upload (i32.load (i32.const 51)) (i32.const 0)
+            (call $ok (call $upload (i32.load (i32.const 4118)) (i32.const 0)
                 (select (i32.const 192) (i32.const 256) (i32.lt_s (local.get 0) (i32.const 20))) (i32.const 64)))
-            (call $ok (call $submit (i32.const 32) (i32.const 32)))))"#,
+            (call $ok (call $submit (i32.const 4096) (i32.const 35)))))"#,
         wgsl.len()
     ))
     .unwrap();
@@ -301,17 +301,17 @@ fn gpu_uv_binding_attack() {
         (import "wasos_v0" "gpu_create_buffer" (func $buffer (param i32 i32) (result i32)))
         (import "wasos_v0" "gpu_submit" (func $submit (param i32 i32) (result i32)))
         (memory (export "memory") 1)
-        (data (i32.const 32) "\02\00\00\00\00\03\00\00\00\00\00\00\00\00\06\03\00\00\00\00\00\00\00")
+        (data (i32.const 4096) "\82\17\00\02\00\00\00\00\03\00\00\00\00\00\00\00\00\06\03\00\00\01\00\00\00\00")
         (data (i32.const 256) "{wgsl}")
         (func $expect (param i32 i32) (if (i32.ne (local.get 0) (local.get 1)) (then unreachable)))
         (func (export "wasos_init") (param i32 i32)
             (i32.store (i32.const 0) (call $create (i32.const 2) (i32.const 2) (i32.const 1)))
-            (i32.store (i32.const 33) (call $pipeline (call $shader (i32.const 256) (i32.const {}))
+            (i32.store (i32.const 4100) (call $pipeline (call $shader (i32.const 256) (i32.const {}))
                 (i32.const 3) (i32.const 0) (i32.const 0) (i32.const 1)))
-            (i32.store (i32.const 42) (call $buffer (i32.const 1) (i32.const 48))))
+            (i32.store (i32.const 4109) (call $buffer (i32.const 1) (i32.const 48))))
         (func (export "wasos_frame") (param i32)
             ;; Rechazado antes de enviar comandos (InvalidArgument -> -1).
-            (call $expect (call $submit (i32.const 32) (i32.const 23)) (i32.const -1))))"#,
+            (call $expect (call $submit (i32.const 4096) (i32.const 26)) (i32.const -1))))"#,
         wgsl.len()
     ))
     .unwrap();

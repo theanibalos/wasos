@@ -391,6 +391,19 @@ impl Drop for ProcessGpuService {
     }
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    static GPU_IPC_STATS: std::cell::Cell<Option<(usize, usize, Duration)>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(debug_assertions)]
+impl ProcessGpuService {
+    /// Intercambios, bytes de petición y espera de submit en el hilo de ensayo.
+    pub fn sample_ipc(enable: bool) -> Option<(usize, usize, Duration)> {
+        GPU_IPC_STATS.replace(enable.then_some((0, 0, Duration::ZERO)))
+    }
+}
+
 impl ProcessGpuService {
     pub fn new(
         program: PathBuf,
@@ -628,7 +641,20 @@ impl ProcessGpuService {
         let corr = self.next_corr();
         let deadline = Instant::now() + Duration::from_millis(self.budget.watchdog_timeout_ms);
         let child = self.child.as_mut().ok_or(GpuError::DeviceUnavailable)?;
-        match child.exchange(op, corr, payload, deadline) {
+        #[cfg(debug_assertions)]
+        let sample = GPU_IPC_STATS.get();
+        #[cfg(debug_assertions)]
+        let submit_start = (sample.is_some() && op == OP_SUBMIT_COMMANDS).then(Instant::now);
+        let reply = child.exchange(op, corr, payload, deadline);
+        #[cfg(debug_assertions)]
+        if let Some((calls, bytes, elapsed)) = sample {
+            GPU_IPC_STATS.set(Some((
+                calls.saturating_add(1),
+                bytes.saturating_add(payload.len()),
+                elapsed.saturating_add(submit_start.map_or(Duration::ZERO, |t| t.elapsed())),
+            )));
+        }
+        match reply {
             Ok(inner) => inner,
             Err(err) => {
                 if let Some(dead) = self.child.take() {
@@ -929,6 +955,10 @@ impl ProcessGpuService {
 }
 
 impl GpuBridge for ProcessGpuService {
+    fn profile(&self, session: SessionId) -> wasos_protocol::GpuProfile {
+        wasos_protocol::GpuProfile::from_limits(self.session_limits(session))
+    }
+
     fn create_buffer(
         &mut self,
         session: SessionId,
@@ -1273,6 +1303,7 @@ impl GpuBridge for ProcessGpuService {
         if cmd_bytes.len() > sess_limits.max_cmd_bytes {
             return Err(GpuError::QuotaExceeded);
         }
+        wasos_protocol::validate_gpu_batch(cmd_bytes)?;
         let mut payload = Vec::with_capacity(8 + cmd_bytes.len());
         payload.extend_from_slice(&session.0.to_le_bytes());
         payload.extend_from_slice(cmd_bytes);
@@ -1373,13 +1404,47 @@ pub fn run_gpu_child_stdio() -> ExitCode {
         ]);
         let len = u32::from_le_bytes([header[12], header[13], header[14], header[15]]) as usize;
 
-        if ver != IPC_VERSION || corr == 0 || len > IPC_MAX_PAYLOAD {
+        if ver != IPC_VERSION
+            || corr == 0
+            || len > IPC_MAX_PAYLOAD
+            || (op == OP_SUBMIT_COMMANDS
+                && !(12..=8 + wasos_protocol::GPU_MAX_CMD_BYTES).contains(&len))
+        {
             return ExitCode::FAILURE;
         }
-        let mut payload = vec![0u8; len];
-        if len > 0 && read_exact_blocking(stdin_fd, &mut payload).ok() != Some(true) {
-            return ExitCode::FAILURE;
-        }
+        // Los lotes pequeños caben en la pila. Para los grandes, validar la
+        // sesión del prefijo antes de reservar el resto del mensaje.
+        let mut prefix = [0u8; 1024];
+        let mut storage;
+        let payload: &[u8] = if op == OP_SUBMIT_COMMANDS {
+            let n = len.min(prefix.len());
+            if read_exact_blocking(stdin_fd, &mut prefix[..n]).ok() != Some(true) {
+                return ExitCode::FAILURE;
+            }
+            let Some(svc) = service.as_ref() else {
+                return ExitCode::FAILURE;
+            };
+            let session = SessionId(u64::from_le_bytes(prefix[..8].try_into().unwrap()));
+            if len - 8 > svc.session_limits(session).max_cmd_bytes {
+                return ExitCode::FAILURE;
+            }
+            if len == n {
+                &prefix[..n]
+            } else {
+                storage = vec![0u8; len];
+                storage[..n].copy_from_slice(&prefix[..n]);
+                if read_exact_blocking(stdin_fd, &mut storage[n..]).ok() != Some(true) {
+                    return ExitCode::FAILURE;
+                }
+                &storage
+            }
+        } else {
+            storage = vec![0u8; len];
+            if len > 0 && read_exact_blocking(stdin_fd, &mut storage).ok() != Some(true) {
+                return ExitCode::FAILURE;
+            }
+            &storage
+        };
 
         if op == OP_SHUTDOWN {
             if let Some(svc) = service.as_mut() {
@@ -1391,7 +1456,7 @@ pub fn run_gpu_child_stdio() -> ExitCode {
 
         let mut pending_dmabuf_fd: Option<std::os::unix::io::OwnedFd> = None;
         let result: Result<Vec<u8>, GpuError> = match op {
-            OP_INIT => match decode_init_payload(&payload) {
+            OP_INIT => match decode_init_payload(payload) {
                 Ok((limits, budget)) => {
                     GpuService::with_limits_and_budget(limits, budget).map(|svc| {
                         service = Some(svc);
@@ -1407,9 +1472,9 @@ pub fn run_gpu_child_stdio() -> ExitCode {
                         Err(GpuError::InvalidArgument)
                     } else {
                         match (
-                            read_u64(&payload, 0),
-                            read_u32(&payload, 8),
-                            read_u32(&payload, 12),
+                            read_u64(payload, 0),
+                            read_u32(payload, 8),
+                            read_u32(payload, 12),
                         ) {
                             (Ok(s), Ok(w), Ok(h)) => svc
                                 .render_session_dmabuf(SessionId(s), w, h)
@@ -1442,12 +1507,12 @@ pub fn run_gpu_child_stdio() -> ExitCode {
                 Some(svc) => handle_child_op(
                     svc,
                     op,
-                    &payload,
+                    payload,
                     shm_child.as_mut(),
                     upload_shm_child.as_ref(),
                 ),
                 #[cfg(not(target_os = "linux"))]
-                Some(svc) => handle_child_op(svc, op, &payload),
+                Some(svc) => handle_child_op(svc, op, payload),
                 None => Err(GpuError::DeviceUnavailable),
             },
         };

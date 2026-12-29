@@ -773,3 +773,13 @@ El ensayo físico de UX01 se cerró en [M30](docs/evidence/UX01.md).
 - [x] **UX10 · D/src/overlay.rs, D/src/chrome_rgba.rs, D/src/sdl.rs, A/src/desktop/mod.rs (toasts separados preservando URL)** ([Evidencia](docs/evidence/UX05_UX12.md))
 - [x] **UX11 · D/src/overlay.rs, D/src/sdl.rs, A/src/desktop/mod.rs (popover de seguridad `Ctrl+I`)** ([Evidencia](docs/evidence/UX05_UX12.md))
 - [x] **UX12 · D/src/chrome_rgba.rs, D/src/sdl.rs, A/src/desktop/mod.rs (modales y errores unificados + foco de teclado)** ([Evidencia](docs/evidence/UX05_UX12.md))
+- [x] **Gateway GPU con WebGPU y extensiones WasOS · GW01 · Coste de referencia**. Medir una escena WASM reproducible y el progreso de otra sesión bajo saturación. [Evidencia](docs/evidence/GW01.md).
+- [x] **GW02 · Formato GPU único** (Gateway GPU, [evidencia](docs/evidence/GW02.md)). Sustituir el formato anterior, migrar productores y rechazar lotes obsoletos sin traducirlos.
+- [x] **GW03 · Capacidades por sesión** (Gateway GPU, [evidencia](docs/evidence/GW03.md)). Conceder únicamente funciones y límites disponibles y autorizados.
+- [x] **GW04 · Envío acotado** (Gateway GPU, [evidencia](docs/evidence/GW04.md)). Aplicar el límite de bytes antes de copiar o reservar en cada frontera del envío.
+- [x] **GW05 · Adaptador Rust** (Gateway GPU, [evidencia](docs/evidence/GW05.md)). Renderizar un triángulo con `wgpu-wasos` desde WASM por el proveedor 22.
+- [x] **GW06 · Instancias** (Gateway GPU, [evidencia](docs/evidence/GW06.md)). Dibujar geometría repetida con un envío agrupado y trabajo acotado.
+- [x] **GW07 · Extensión de vídeo** (Gateway GPU, [evidencia](docs/evidence/GW07.md)). Componer planos de vídeo de solo lectura y dibujo estándar en el mismo lote.
+- [x] **GW08 · Pérdida del dispositivo** (Gateway GPU, [evidencia](docs/evidence/GW08.md)). Invalidar recursos y operaciones pendientes sin interrumpir una sesión sana.
+- [x] **GW08B · Recursos y errores en wgpu-wasos** (Gateway GPU, [evidencia](docs/evidence/GW08B.md)). Ampliar el adaptador a bind groups, uniforms, texturas, samplers, profundidad, layouts de vértices flexibles y ámbitos de error recuperables antes de integrar librerías externas.
+- [x] **GW10 · Retirada de la API GPU anterior** (Gateway GPU, [evidencia](docs/evidence/GW10.md)). Requiere que GW07 y GW08B cubran las operaciones usadas por los consumidores actuales; migrar el resto y verificar que solo se distribuye la interfaz nueva con sus extensiones.

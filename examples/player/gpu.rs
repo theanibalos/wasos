@@ -95,7 +95,9 @@ pub unsafe fn update_mp4_quad(st: &mut State) {
 
 #[inline(never)]
 pub unsafe fn submit_pipeline(pipeline: i32, vbuf: i32) -> bool {
-    let mut t = [0u8; 40];
+    let mut batch = [0u8; 43];
+    batch[..3].copy_from_slice(&[0x82, 40, 0]);
+    let mut t = &mut batch[3..];
     let p = t.as_mut_ptr();
     unsafe {
         *p = 1; // Clear(0,0,0,1)
@@ -105,8 +107,8 @@ pub unsafe fn submit_pipeline(pipeline: i32, vbuf: i32) -> bool {
         *p.add(22) = 3; // SetVertexBuffer
         write_u32_le(&mut t, 27, vbuf as u32);
         *p.add(31) = 6; // Draw(6, 0)
-        write_u32_le(&mut t, 32, 6);
-        gpu_submit(p as i32, 40) == 0
+        write_u32_le(&mut t, 32, 6 | (1 << 24));
+        gpu_submit(batch.as_ptr() as i32, batch.len() as i32) == 0
     }
 }
 

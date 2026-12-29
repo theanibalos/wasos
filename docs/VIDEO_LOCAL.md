@@ -2,7 +2,7 @@
 
 **Objetivo** · El usuario abre una app Wasm local y ve y oye un MP4 H.264 + AAC dentro de su superficie. La misma interfaz permite a un blog y a un juego presentar el vídeo con diseños distintos. El [checklist M27](../ROADMAP_CHECKLIST.md) mantiene el orden y las pruebas. Este documento describe una propuesta, sin cerrar IDs.
 
-**Dos pruebas distintas** · [LAB02](ENTREGAS.md#lab02) muestra vídeo raw de 64 × 64 con sonido desde el laboratorio local. [MED05A](ENTREGAS.md#med05a) es la primera reproducción directa de un MP4 sin servidor. [MED06](ENTREGAS.md#med06) permite elegirlo en el escritorio.
+**Dos pruebas distintas** · [LAB02](evidence/LAB02.md) muestra vídeo raw de 64 × 64 con sonido desde el laboratorio local. [MED05A](evidence/MED05A.md) es la primera reproducción directa de un MP4 sin servidor. [MED06](evidence/MED06.md) permite elegirlo en el escritorio.
 
 ## Decisión propuesta para MED00
 

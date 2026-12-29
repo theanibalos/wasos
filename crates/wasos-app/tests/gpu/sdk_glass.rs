@@ -1,6 +1,6 @@
 use wasos_protocol::{AbiEvent, AbiEventKind, GpuLimits, Rect, VerifiedOrigin};
 
-fn run(restrict: bool) {
+pub(super) fn build_aurora() -> Vec<u8> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let target = root.join("target/sdk-test");
     assert!(
@@ -27,6 +27,11 @@ fn run(restrict: bool) {
     let wasm = std::fs::read(target.join("wasm32-unknown-unknown/release/wasos_template_gpu.wasm"))
         .unwrap();
     println!("Aurora: {} bytes", wasm.len());
+    wasm
+}
+
+fn run(restrict: bool) {
+    let wasm = build_aurora();
     let host = wasos_app::boot().unwrap();
     let tab = host
         .open_tab(VerifiedOrigin::http_loopback("localhost", Some(8080)).unwrap())

@@ -179,6 +179,29 @@ impl Host {
         Ok(backend.session_limits(session))
     }
 
+    pub fn gpu_session_profile(
+        &self,
+        session: SessionId,
+        required: u32,
+        optional: u32,
+        min_buffer: u32,
+    ) -> Result<wasos_protocol::GpuProfile, GpuError> {
+        if !self.sessions.borrow().contains_key(&session.0) {
+            return Err(GpuError::PermissionDenied);
+        }
+        let mut profile = self
+            .gpu
+            .borrow()
+            .as_ref()
+            .ok_or(GpuError::Unavailable)?
+            .1
+            .profile(session);
+        if self.has_media_backend() {
+            profile.features |= wasos_protocol::GpuProfile::VIDEO;
+        }
+        profile.negotiate(required, optional, min_buffer)
+    }
+
     pub fn grant_session_gpu_limits(
         &self,
         session: SessionId,

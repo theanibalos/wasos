@@ -98,6 +98,10 @@ Export opcional:
 - `gpu_submit(ptr: i32, len: i32) -> i32` (opcodes `1..=8`: `Clear`, `SetPipeline`, `SetVertexBuffer`, `SetUniformBuffer`, `SetIndexBuffer`, `Draw`, `DrawIndexed`, `SetScissorRect`; opcodes `9..=16` de `GP07`: `BeginRenderPassOffscreen`, `EndRenderPass`, `SetViewport`, `SetBindGroup`, `BeginComputePass`, `SetComputePipeline`, `DispatchWorkgroups`, `EndComputePass`)
 - `gpu_destroy(handle: i32) -> i32`
 
+Cada envío GPU comienza por `0x82` y la longitud exacta del cuerpo como `u16` little-endian. El cuerpo contiene al menos un comando. Los tres bytes de cabecera cuentan en `len` y en la cuota de 65 536 bytes. Un único `Clear` usa la cabecera `82 11 00` seguida del opcode `01` y cuatro `f32` little-endian, 20 bytes en total. Las versiones desconocidas, los lotes truncados y las operaciones desconocidas dan `-3` sin ejecutar el prefijo válido. Recompila los módulos anteriores con el SDK actual.
+
+En `Draw` y `DrawIndexed`, los 24 bits inferiores de cada palabra LE indican cantidad e inicio de la geometría. Los ocho superiores indican cantidad de instancias e instancia inicial, respectivamente. Para una sola instancia se usa `0..1`.
+
 ### Audio PCM
 
 Usa el reloj del stream para sincronizar la animación y libera el stream al terminar.

@@ -86,6 +86,14 @@ unsafe impl<T> Sync for AppCell<T> {}
 #[macro_export]
 macro_rules! export_app {
     ($app_ty:ty, $init:expr $(,)?) => {
+        $crate::export_app!($app_ty, $init, std);
+        #[cfg(target_arch = "wasm32")]
+        #[panic_handler]
+        fn wasos_panic(_info: &core::panic::PanicInfo<'_>) -> ! {
+            core::arch::wasm32::unreachable()
+        }
+    };
+    ($app_ty:ty, $init:expr, std $(,)?) => {
         static WASOS_APP_INSTANCE: $crate::AppCell<$app_ty> = $crate::AppCell::new($init);
 
         #[unsafe(no_mangle)]
@@ -99,12 +107,6 @@ macro_rules! export_app {
         pub extern "C" fn wasos_frame(dt_ms: i32) {
             let dt = dt_ms.max(0) as u32;
             WASOS_APP_INSTANCE.with_mut(|app| $crate::App::frame(app, dt));
-        }
-
-        #[cfg(target_arch = "wasm32")]
-        #[panic_handler]
-        fn wasos_panic(_info: &core::panic::PanicInfo<'_>) -> ! {
-            core::arch::wasm32::unreachable()
         }
     };
     ($app_ty:ty, $init:expr, on_demand $(,)?) => {
@@ -1140,7 +1142,9 @@ pub mod media {
     }
 }
 
-/// API GPU opcional (`gpu_*`, WGSL/wgpu).
+/// Transporte interno GPU (`gpu_*`, protocolo `0x82`) reservado para `wgpu-wasos`.
+/// La API pública recomendada de GPU es el crate `wgpu-wasos`.
+#[doc(hidden)]
 pub mod gpu {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     #[repr(i32)]
@@ -1213,6 +1217,17 @@ pub mod gpu {
             Self { buf, pos: 0 }
         }
 
+        /// Continúa el mismo lote en almacenamiento ampliado por el adaptador.
+        #[doc(hidden)]
+        pub fn resume(buf: &'a mut [u8], pos: usize) -> Self {
+            let pos = if pos <= buf.len() && (pos == 0 || pos >= 4) {
+                pos
+            } else {
+                buf.len()
+            };
+            Self { buf, pos }
+        }
+
         pub fn len(&self) -> usize {
             self.pos
         }
@@ -1226,16 +1241,19 @@ pub mod gpu {
         }
 
         fn push_bytes(&mut self, tag: u8, fields: &[u32]) -> bool {
+            // v2 (0x82) + tamaño del cuerpo en u16 LE, dentro de los 64 KiB.
+            let start = self.pos.max(3);
             let need = 1 + fields.len() * 4;
-            if self
-                .pos
+            if start
                 .checked_add(need)
-                .is_none_or(|end| end > self.buf.len())
+                .is_none_or(|end| end > self.buf.len() || end > 65536)
             {
                 return false;
             }
-            self.buf[self.pos] = tag;
-            let mut off = self.pos + 1;
+            self.buf[0] = 0x82;
+            self.buf[1..3].copy_from_slice(&((start + need - 3) as u16).to_le_bytes());
+            self.buf[start] = tag;
+            let mut off = start + 1;
             for f in fields {
                 self.buf[off..off + 4].copy_from_slice(&f.to_le_bytes());
                 off += 4;
@@ -1264,12 +1282,42 @@ pub mod gpu {
             self.push_bytes(5, &[buffer as u32])
         }
 
-        pub fn draw(&mut self, vertex_count: u32, first_vertex: u32) -> bool {
-            self.push_bytes(6, &[vertex_count, first_vertex])
+        fn draw_range(
+            &mut self,
+            tag: u8,
+            count: u32,
+            first: u32,
+            instances: core::ops::Range<u32>,
+        ) -> bool {
+            let Some(n) = instances.end.checked_sub(instances.start) else {
+                return false;
+            };
+            if n == 0
+                || n > 255
+                || instances.end > 256
+                || count == 0
+                || count > 0xffffff
+                || first > 0xffffff
+            {
+                return false;
+            }
+            self.push_bytes(tag, &[count | (n << 24), first | (instances.start << 24)])
         }
-
-        pub fn draw_indexed(&mut self, index_count: u32, first_index: u32) -> bool {
-            self.push_bytes(7, &[index_count, first_index])
+        pub fn draw(
+            &mut self,
+            vertex_count: u32,
+            first_vertex: u32,
+            instances: core::ops::Range<u32>,
+        ) -> bool {
+            self.draw_range(6, vertex_count, first_vertex, instances)
+        }
+        pub fn draw_indexed(
+            &mut self,
+            index_count: u32,
+            first_index: u32,
+            instances: core::ops::Range<u32>,
+        ) -> bool {
+            self.draw_range(7, index_count, first_index, instances)
         }
 
         pub fn set_scissor_rect(&mut self, x: u32, y: u32, width: u32, height: u32) -> bool {
@@ -1746,23 +1794,39 @@ mod tests {
     }
 
     #[test]
+    fn sdk_gpu_batch_limits() {
+        let mut tiny = [0; 3];
+        let mut cmd = super::gpu::CommandBuffer::new(&mut tiny);
+        assert!(!cmd.end_compute_pass());
+        assert!(cmd.as_bytes().is_empty());
+        let mut full = [0; 65537];
+        let mut cmd = super::gpu::CommandBuffer::new(&mut full);
+        for _ in 3..65536 {
+            assert!(cmd.end_compute_pass());
+        }
+        assert!(!cmd.end_compute_pass());
+        assert_eq!(cmd.len(), 65536);
+        assert_eq!(&cmd.as_bytes()[..3], &[0x82, 0xfd, 0xff]);
+    }
+
+    #[test]
     fn sdk_gpu_command_buffer_encoding() {
         use super::gpu;
 
-        let mut raw = [0u8; 40];
+        let mut raw = [0u8; 43];
         let mut cmd = gpu::CommandBuffer::new(&mut raw);
         assert!(cmd.is_empty());
         assert!(cmd.clear(0.0, 0.5, 1.0, 1.0));
         assert!(cmd.set_pipeline(7));
         assert!(cmd.set_vertex_buffer(0, 3));
-        assert!(cmd.draw(6, 0));
-        assert_eq!(cmd.len(), 17 + 5 + 9 + 9);
-        assert_eq!(cmd.as_bytes()[0], 1);
-        assert_eq!(cmd.as_bytes()[17], 2);
-        assert_eq!(cmd.as_bytes()[22], 3);
-        assert_eq!(cmd.as_bytes()[31], 6);
-        assert!(!cmd.draw_indexed(3, 0));
-        assert_eq!(cmd.len(), 40);
+        assert!(cmd.draw(6, 0, 0..1));
+        assert_eq!(cmd.len(), 3 + 17 + 5 + 9 + 9);
+        assert_eq!(&cmd.as_bytes()[..4], &[0x82, 40, 0, 1]);
+        assert_eq!(cmd.as_bytes()[20], 2);
+        assert_eq!(cmd.as_bytes()[25], 3);
+        assert_eq!(cmd.as_bytes()[34], 6);
+        assert!(!cmd.draw_indexed(3, 0, 0..1));
+        assert_eq!(cmd.len(), 43);
         assert_eq!(gpu::PIPELINE_DEPTH_TEST | gpu::PIPELINE_LINE_LIST, 0b1001);
     }
 

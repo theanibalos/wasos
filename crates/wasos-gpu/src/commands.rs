@@ -106,19 +106,30 @@ fn encode_render_pass_body<'a>(
             GpuCommand::Draw {
                 vertex_count,
                 first_vertex,
+                first_instance,
+                instance_count,
             } => {
                 *idx += 1;
                 if bound_pipeline && !scissor_empty {
-                    pass.draw(first_vertex..(first_vertex + vertex_count), 0..1);
+                    pass.draw(
+                        first_vertex..(first_vertex + vertex_count),
+                        first_instance..first_instance + instance_count,
+                    );
                 }
             }
             GpuCommand::DrawIndexed {
                 index_count,
                 first_index,
+                first_instance,
+                instance_count,
             } => {
                 *idx += 1;
                 if bound_pipeline && !scissor_empty {
-                    pass.draw_indexed(first_index..(first_index + index_count), 0, 0..1);
+                    pass.draw_indexed(
+                        first_index..(first_index + index_count),
+                        0,
+                        first_instance..first_instance + instance_count,
+                    );
                 }
             }
             GpuCommand::SetViewport {

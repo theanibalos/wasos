@@ -46,6 +46,7 @@ fn map_gpu_err_code(err: GpuError) -> i32 {
         GpuError::QuotaExceeded => -4,
         GpuError::ShaderInvalid | GpuError::MalformedCommandStream => -3,
         GpuError::PermissionDenied => -5,
+        GpuError::DeviceUnavailable | GpuError::TimedOut => -12,
         _ => -1,
     }
 }
@@ -104,7 +105,9 @@ pub(super) fn register_gpu_hostcalls(linker: &mut Linker<AbiHostState>) -> Resul
                     let Some(slice) = data.get(start..end) else {
                         return -2;
                     };
-                    slice.to_vec()
+                    // Memory excluye memoria compartida. Durante el préstamo
+                    // síncrono el guest está suspendido y no puede mutar el lote.
+                    slice
                 };
                 let session = caller.data().session;
                 let Some(bridge_ptr) = caller.data().gpu_bridge else {
@@ -480,14 +483,22 @@ pub(super) fn register_gpu_hostcalls(linker: &mut Linker<AbiHostState>) -> Resul
                     let Some(slice) = data.get(start..end) else {
                         return -2;
                     };
-                    slice.to_vec()
+                    if byte_len > wasos_protocol::GPU_MAX_CMD_BYTES {
+                        return map_gpu_err_code(GpuError::QuotaExceeded);
+                    }
+                    if let Err(err) = wasos_protocol::validate_gpu_batch(slice) {
+                        return map_gpu_err_code(err);
+                    }
+                    // Memory excluye memoria compartida. Durante el préstamo
+                    // síncrono el guest está suspendido y no puede mutar el lote.
+                    slice
                 };
                 let session = caller.data().session;
                 let Some(bridge_ptr) = caller.data().gpu_bridge else {
                     return -1;
                 };
                 // SAFETY: `GpuBridgeScope` mantiene válido `bridge_ptr` durante la llamada al host.
-                let res = unsafe { (&mut *bridge_ptr).submit_commands(session, &cmd_bytes) };
+                let res = unsafe { (&mut *bridge_ptr).submit_commands(session, cmd_bytes) };
                 match res {
                     Ok(()) => {
                         caller.data_mut().gpu_submitted = true;

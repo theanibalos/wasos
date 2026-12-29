@@ -136,7 +136,7 @@ impl Glass {
             c.set_pipeline(self.pipelines[i])
                 && c.set_bind_group(0, self.groups[i])
                 && c.set_vertex_buffer(0, self.vertices)
-                && c.draw(3, 0)
+                && c.draw(3, 0, 0..1)
         };
         gpu::write_f32(self.uniform, 0, scene) == 0
             && c.begin_render_pass_offscreen(self.target, 0, 0., 0., 0., 1.)

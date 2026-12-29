@@ -369,6 +369,11 @@ fn gpu_process_crash_attack() {
             .is_some()
     );
 
+    let before = host
+        .surface_framebuffer(s_2d, surf_2d)
+        .unwrap()
+        .expect("primer frame 2D");
+
     // Simular caída abrupta del proceso auxiliar GPU.
     assert!(host.kill_gpu_child());
     assert_eq!(host.gpu_child_pid(), None);
@@ -381,15 +386,26 @@ fn gpu_process_crash_attack() {
     // La pestaña 2D, las sesiones y la barra confiable siguen operativas en CPU.
     assert_eq!(host.tab_session(t_3d), Ok(s_3d));
     assert_eq!(host.tab_session(t_2d), Ok(s_2d));
-    assert!(
-        host.step_interactive_session(s_2d, inst_2d, surf_2d, 16, 32)
-            .is_ok(),
-        "la pestaña 2D debe seguir ejecutando frames tras caída del auxiliar GPU"
+    // El índice solo redibuja si cambia. Forzar scroll después de la caída
+    // distingue una presentación nueva de la reutilización del último frame.
+    use wasos_protocol::{InputEvent, KeyAction};
+    assert_eq!(
+        host.dispatch_input(InputEvent::key(4, KeyAction::Down).unwrap()),
+        Ok(s_2d)
     );
+    let report = host
+        .step_interactive_session(s_2d, inst_2d, surf_2d, 16, 32)
+        .unwrap();
+    assert!(report.presented.is_some());
     let fb = host
         .surface_framebuffer(s_2d, surf_2d)
         .unwrap()
         .expect("fb 2D");
+    assert_eq!(fb.len(), before.len());
+    assert!(
+        fb != before,
+        "el scroll debe cambiar los píxeles tras la caída"
+    );
     let chrome = render_chrome_rgba(
         320,
         56,

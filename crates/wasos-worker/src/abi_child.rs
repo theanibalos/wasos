@@ -350,10 +350,33 @@ fn read_frame_deadline(
     stdout: &mut ChildPipeOut,
     deadline: Instant,
 ) -> Result<AbiRpcFrame, AbiIpcError> {
+    read_limited_frame(stdout, deadline, || 0)
+}
+fn read_limited_frame(
+    stdout: &mut ChildPipeOut,
+    deadline: Instant,
+    limit: impl FnOnce() -> usize,
+) -> Result<AbiRpcFrame, AbiIpcError> {
     let mut raw_header = [0u8; ABI_IPC_HEADER_BYTES];
     read_exact_deadline(stdout, &mut raw_header, deadline)?;
     let header = AbiRpcHeader::decode(&raw_header)?;
     let len = header.payload_len as usize;
+    if header.kind == AbiRpcKind::BridgeCall && header.op == OP_BRIDGE_GPU_SUBMIT {
+        let max = limit();
+        if max != 0 && len > max {
+            let mut scratch = [0u8; 1024];
+            let mut left = len;
+            while left != 0 {
+                let n = left.min(scratch.len());
+                read_exact_deadline(stdout, &mut scratch[..n], deadline)?;
+                left -= n;
+            }
+            return Ok(AbiRpcFrame {
+                header,
+                payload: Vec::new(),
+            });
+        }
+    }
     let mut payload = vec![0u8; len];
     if len > 0 {
         read_exact_deadline(stdout, &mut payload, deadline)?;
@@ -432,7 +455,9 @@ const SPAWN_AOT_FLAG_CAPTURE: u8 = 0x01;
 const SPAWN_AOT_FLAG_PRECOMPILED: u8 = 0x02;
 const SPAWN_FLAG_WASI_LITE: u8 = 0x04;
 
+#[allow(clippy::too_many_arguments)]
 fn encode_spawn(
+    profile: wasos_protocol::GpuProfile,
     owner: SessionId,
     width: u32,
     height: u32,
@@ -459,7 +484,7 @@ fn encode_spawn(
         flags |= SPAWN_FLAG_WASI_LITE;
     }
     let mut out = Vec::with_capacity(
-        77 + wasm.len()
+        117 + wasm.len()
             + if precompiled.is_some() {
                 4 + pre_len
             } else {
@@ -481,6 +506,7 @@ fn encode_spawn(
     out.extend_from_slice(&(limits.max_log_bytes as u32).to_le_bytes());
     out.extend_from_slice(&(limits.max_logs_per_frame as u32).to_le_bytes());
     out.extend_from_slice(&limits.max_guest_threads.to_le_bytes());
+    out.extend_from_slice(&profile.encode());
     push_bytes(&mut out, wasm)?;
     out.push(flags);
     if let Some(cwasm) = precompiled {
@@ -497,6 +523,7 @@ fn decode_spawn(
     u32,
     u32,
     AbiLimits,
+    wasos_protocol::GpuProfile,
     Vec<u8>,
     Option<Vec<u8>>,
     bool,
@@ -519,6 +546,13 @@ fn decode_spawn(
     let max_log_bytes = c.read_u32()? as usize;
     let max_logs_per_frame = c.read_u32()? as usize;
     let max_guest_threads = c.read_u32()?;
+    let profile = wasos_protocol::GpuProfile {
+        features: c.read_u32()?,
+        buffer_bytes: c.read_u32()?,
+        command_bytes: c.read_u32()?,
+        draws: c.read_u32()?,
+        vertices: c.read_u32()?,
+    };
     let wasm = c
         .read_bytes(max_module_bytes.min(wasos_protocol::ABI_MAX_MODULE_BYTES))?
         .to_vec();
@@ -554,7 +588,16 @@ fn decode_spawn(
     .and_then(|l| l.with_max_guest_threads(max_guest_threads))
     .map(|l| l.with_wasi_lite(wasi_lite))
     .map_err(|_| invalid_data("límites ABI inválidos"))?;
-    Ok((owner, width, height, limits, wasm, precompiled, capture_aot))
+    Ok((
+        owner,
+        width,
+        height,
+        limits,
+        profile,
+        wasm,
+        precompiled,
+        capture_aot,
+    ))
 }
 
 fn encode_spawn_ok(aot_used: bool, artifact: Option<&[u8]>) -> io::Result<Vec<u8>> {
@@ -1143,11 +1186,27 @@ impl<'a, R: Read, W: Write> ChildIpcBus<'a, R, W> {
     }
 
     fn rpc_call(&self, op: u16, payload: Vec<u8>) -> Result<AbiBridgeOutcome, ()> {
+        self.rpc_slice(op, &payload)
+    }
+
+    fn rpc_slice(&self, op: u16, payload: &[u8]) -> Result<AbiBridgeOutcome, ()> {
         let mut guard = self.io.try_borrow_mut().map_err(|_| ())?;
         let (input, output, next_corr) = &mut *guard;
         let corr = **next_corr;
         **next_corr = corr.checked_add(1).ok_or(())?;
-        write_frame(*output, AbiRpcKind::BridgeCall, op, corr, payload).map_err(|_| ())?;
+        let header = AbiRpcHeader::new(
+            AbiRpcClass::for_payload_len(payload.len()),
+            AbiRpcKind::BridgeCall,
+            op,
+            corr,
+            payload.len(),
+        )
+        .map_err(|_| ())?;
+        output
+            .write_all(&header.encode())
+            .and_then(|_| output.write_all(payload))
+            .and_then(|_| output.flush())
+            .map_err(|_| ())?;
         let reply = read_frame(*input).map_err(|_| ())?.ok_or(())?;
         if reply.header.kind != AbiRpcKind::BridgeReply
             || reply.header.op != op
@@ -2318,9 +2377,12 @@ impl<R: Read, W: Write> StorageAbiBridge for ChildStorageBridge<'_, R, W> {
     }
 }
 
-struct ChildGpuBridge<'a, R: Read, W: Write>(&'a ChildIpcBus<'a, R, W>);
+struct ChildGpuBridge<'a, R: Read, W: Write>(&'a ChildIpcBus<'a, R, W>, wasos_protocol::GpuProfile);
 
 impl<R: Read, W: Write> GpuBridge for ChildGpuBridge<'_, R, W> {
+    fn profile(&self, _: SessionId) -> wasos_protocol::GpuProfile {
+        self.1
+    }
     fn create_buffer(
         &mut self,
         _session: SessionId,
@@ -2665,7 +2727,7 @@ impl<R: Read, W: Write> GpuBridge for ChildGpuBridge<'_, R, W> {
     fn submit_commands(&mut self, _session: SessionId, cmd_bytes: &[u8]) -> Result<(), GpuError> {
         match self
             .0
-            .rpc_call(OP_BRIDGE_GPU_SUBMIT, cmd_bytes.to_vec())
+            .rpc_slice(OP_BRIDGE_GPU_SUBMIT, cmd_bytes)
             .map_err(|_| GpuError::DeviceUnavailable)?
         {
             AbiBridgeOutcome::Ok(d) if d.as_slice() == [1] => Ok(()),
@@ -2980,7 +3042,7 @@ fn serve_abi_stdio_with_shm_and_threads(
                     )?;
                     continue;
                 }
-                let (owner, width, height, limits, wasm, precompiled, capture_aot) =
+                let (owner, width, height, limits, profile, wasm, precompiled, capture_aot) =
                     decode_spawn(&payload)?;
                 if limits.max_guest_threads > thread_pool.capacity() {
                     write_frame(
@@ -2995,7 +3057,7 @@ fn serve_abi_stdio_with_shm_and_threads(
                 let inherited_bytes = inherited_aot.take();
                 let spawn_res = {
                     let bus = ChildIpcBus::new(input, output, &mut next_bridge_corr);
-                    let mut child_gpu = ChildGpuBridge(&bus);
+                    let mut child_gpu = ChildGpuBridge(&bus, profile);
                     let mut child_resources = ChildResourceBridge(&bus);
                     let mut child_audio = ChildAudioBridge(&bus);
                     let mut child_fetch = ChildFetchBridge(&bus);
@@ -3076,7 +3138,7 @@ fn serve_abi_stdio_with_shm_and_threads(
                 inst.set_gamepad_states(gamepads);
                 let step_res = {
                     let bus = ChildIpcBus::new(input, output, &mut next_bridge_corr);
-                    let mut child_gpu = ChildGpuBridge(&bus);
+                    let mut child_gpu = ChildGpuBridge(&bus, Default::default());
                     let mut child_resources = ChildResourceBridge(&bus);
                     let mut child_audio = ChildAudioBridge(&bus);
                     let mut child_fetch = ChildFetchBridge(&bus);
@@ -3136,7 +3198,7 @@ fn serve_abi_stdio_with_shm_and_threads(
                 }
             }
             OP_PRECOMPILE_AOT => {
-                let (_owner, _width, _height, limits, wasm, _precompiled, _capture_aot) =
+                let (_owner, _width, _height, limits, _profile, wasm, _precompiled, _capture_aot) =
                     decode_spawn(&payload)?;
                 let compile_res =
                     ValidatedAbiModule::parse_with_limits(&wasm, &limits).and_then(|validated| {
@@ -3341,8 +3403,12 @@ impl ChildProcess {
 
         loop {
             let stdout = self.stdout.as_mut().ok_or(AbiError::ExecutionFailed)?;
-            let incoming =
-                read_frame_deadline(stdout, deadline).map_err(|_| AbiError::ExecutionFailed)?;
+            let incoming = read_limited_frame(stdout, deadline, || {
+                dispatcher
+                    .as_deref()
+                    .map_or(0, |d| d.gpu_profile(owner).command_bytes as usize)
+            })
+            .map_err(|_| AbiError::ExecutionFailed)?;
             match incoming.header.kind {
                 AbiRpcKind::HostReply => {
                     if incoming.header.correlation_id != cmd_corr {
@@ -3363,14 +3429,22 @@ impl ChildProcess {
                         return Err(AbiError::ExecutionFailed);
                     }
                     bytes_in_turn = bytes_in_turn
-                        .checked_add(incoming.payload.len())
+                        .checked_add(incoming.header.payload_len as usize)
                         .ok_or(AbiError::ExecutionFailed)?;
                     if bytes_in_turn > rpc_limits.max_bytes_per_turn {
                         return Err(AbiError::ExecutionFailed);
                     }
-                    let outcome = match dispatcher.as_deref_mut() {
-                        Some(d) => d.dispatch(owner, incoming.header.op, &incoming.payload),
-                        None => AbiBridgeOutcome::Unavailable,
+                    let outcome = if incoming.payload.len() != incoming.header.payload_len as usize
+                    {
+                        AbiBridgeOutcome::Ok(vec![
+                            2,
+                            crate::abi_ipc::encode_gpu_error(GpuError::QuotaExceeded),
+                        ])
+                    } else {
+                        match dispatcher.as_deref_mut() {
+                            Some(d) => d.dispatch(owner, incoming.header.op, &incoming.payload),
+                            None => AbiBridgeOutcome::Unavailable,
+                        }
                     };
                     let reply_payload = outcome.encode_reply_payload();
                     bytes_in_turn = bytes_in_turn
@@ -3470,8 +3544,17 @@ pub fn precompile_aot_in_child_cancellable(
 ) -> Result<Vec<u8>, AbiError> {
     use std::sync::atomic::Ordering;
     let effective_limits = limits.validate()?;
-    let payload = encode_spawn(SessionId(0), 1, 1, effective_limits, wasm, None, true)
-        .map_err(|_| AbiError::InvalidModule)?;
+    let payload = encode_spawn(
+        Default::default(),
+        SessionId(0),
+        1,
+        1,
+        effective_limits,
+        wasm,
+        None,
+        true,
+    )
+    .map_err(|_| AbiError::InvalidModule)?;
     let args = vec![OsString::from("--abi-child")];
     let mut process = ChildProcess::spawn(
         &program.to_path_buf(),
@@ -3803,6 +3886,10 @@ impl ProcessAbiManager {
             precompiled
         };
         let payload = encode_spawn(
+            dispatcher
+                .as_deref()
+                .map(|d| d.gpu_profile(owner))
+                .unwrap_or_default(),
             owner,
             width,
             height,
@@ -4080,7 +4167,17 @@ mod tests {
         )
         .unwrap();
         let limits = AbiLimits::default();
-        let spawn = encode_spawn(SessionId(1), 4, 4, limits, &wasm, None, false).unwrap();
+        let spawn = encode_spawn(
+            Default::default(),
+            SessionId(1),
+            4,
+            4,
+            limits,
+            &wasm,
+            None,
+            false,
+        )
+        .unwrap();
         let step = encode_step(16, 100, &[]).unwrap();
 
         let mut input = Vec::new();
@@ -4125,7 +4222,17 @@ mod tests {
             )
             .unwrap();
             let limits = AbiLimits::default();
-            let spawn = encode_spawn(SessionId(1), 4, 4, limits, &wasm, None, false).unwrap();
+            let spawn = encode_spawn(
+                Default::default(),
+                SessionId(1),
+                4,
+                4,
+                limits,
+                &wasm,
+                None,
+                false,
+            )
+            .unwrap();
             let step = encode_step(16, 100, &[]).unwrap();
             let mut input = Vec::new();
             write_frame(&mut input, AbiRpcKind::HostCommand, OP_SPAWN, 10, spawn).unwrap();

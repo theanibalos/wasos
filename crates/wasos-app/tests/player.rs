@@ -2317,7 +2317,7 @@ mod mp4_fixture_tests {
                 (call $ok (call $wbuf (global.get $v1) (i32.const 0) (i32.const 64) (i32.const 144)))
                 (call $ok (call $wbuf (global.get $v2) (i32.const 0) (i32.const 208) (i32.const 144)))
                 ;; Build 63-byte command buffer at 352
-                (i32.store8 (i32.const 352) (i32.const 1))
+                (i32.store (i32.const 349) (i32.const 0x01003f82))
                 (f32.store (i32.const 365) (f32.const 1.0))
                 (i32.store8 (i32.const 369) (i32.const 2))
                 (i32.store (i32.const 370) (global.get $p1))
@@ -2325,7 +2325,7 @@ mod mp4_fixture_tests {
                 (i32.store (i32.const 375) (i32.const 0))
                 (i32.store (i32.const 379) (global.get $v1))
                 (i32.store8 (i32.const 383) (i32.const 6))
-                (i32.store (i32.const 384) (i32.const 6))
+                (i32.store (i32.const 384) (i32.const 0x01000006))
                 (i32.store (i32.const 388) (i32.const 0))
                 (i32.store8 (i32.const 392) (i32.const 2))
                 (i32.store (i32.const 393) (global.get $p2))
@@ -2333,10 +2333,10 @@ mod mp4_fixture_tests {
                 (i32.store (i32.const 398) (i32.const 0))
                 (i32.store (i32.const 402) (global.get $v2))
                 (i32.store8 (i32.const 406) (i32.const 6))
-                (i32.store (i32.const 407) (i32.const 6))
+                (i32.store (i32.const 407) (i32.const 0x01000006))
                 (i32.store (i32.const 411) (i32.const 0)))
             (func (export "wasos_frame") (param i32)
-                (call $ok (call $submit (i32.const 352) (i32.const 63)))))"#,
+                (call $ok (call $submit (i32.const 349) (i32.const 66)))))"#,
             wgsl_len = wgsl.len()
         ))
         .unwrap();
@@ -2451,6 +2451,133 @@ mod mp4_fixture_tests {
         assert_eq!(host.media_playback_stats().active_plane_textures, 0);
         assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
         assert_eq!(host.media_stats().unwrap().active_helpers, 0);
+        host.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(live_children().is_empty());
+    }
+
+    fn build_gateway_guest(package: &str) -> Vec<u8> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let target = root.join("target/gateway-guest");
+        let status = std::process::Command::new(env!("CARGO"))
+            .current_dir(&root)
+            .args([
+                "build",
+                "--locked",
+                "--manifest-path",
+                "sdk/wgpu-wasos/Cargo.toml",
+                "-p",
+                package,
+                "--target",
+                "wasm32-unknown-unknown",
+                "--release",
+                "--target-dir",
+            ])
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::read(
+            target
+                .join("wasm32-unknown-unknown/release")
+                .join(format!("{}.wasm", package.replace('-', "_"))),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn gw07_video_extension_overlay() {
+        let _guard = CHILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = FIX_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("wasos-gw07-ok-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mp4 = generate_solid_mp4(&dir, "red.mp4", "red");
+        let helper = helper_binary();
+        let wasm = build_gateway_guest("gateway-video");
+
+        let host = wasos_app::boot().unwrap();
+        let origin = VerifiedOrigin::local("gw07.wasm").unwrap();
+        let tab = host.open_tab(origin.clone()).unwrap();
+        let session = host.tab_session(tab).unwrap();
+        let nav_gen = host
+            .host_navigate(
+                session,
+                origin,
+                wasos_protocol::AppRoute::parse("/gw07.wasm").unwrap(),
+            )
+            .unwrap()
+            .generation;
+        let (_pb, src) = host
+            .media_open_mp4_fixture(session, nav_gen, &mp4, &helper)
+            .unwrap();
+
+        let app = host.spawn_abi_app(session, &wasm, 64, 64).unwrap();
+        let ev = wasos_protocol::AbiEvent {
+            kind: wasos_protocol::AbiEventKind::MouseDown,
+            a: src as u32,
+            b: 0,
+            c: 1,
+        };
+        let rep = host.step_abi_app(session, app, 16, 16, vec![ev]).unwrap();
+        assert!(rep.gpu_submitted);
+        let px = host.render_gpu_offscreen(session, 64, 64).unwrap();
+        // Esquina inferior izquierda: vídeo rojo. Esquina superior derecha: overlay azul.
+        let vid = &px[(48 * 64 + 16) * 4..][..4];
+        let ovl = &px[(8 * 64 + 56) * 4..][..4];
+        assert!(vid[0] > 180 && vid[2] < 80, "video pixel={vid:?}");
+        assert!(ovl[2] > 200 && ovl[0] < 40, "overlay pixel={ovl:?}");
+
+        host.close_tab(tab).unwrap();
+        assert_eq!(host.media_playback_stats().active_playbacks, 0);
+        assert_eq!(host.media_playback_stats().active_plane_textures, 0);
+        assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+        host.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(live_children().is_empty());
+    }
+
+    #[test]
+    fn gw07_video_plane_attack() {
+        let _guard = CHILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = FIX_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("wasos-gw07-atk-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mp4 = generate_solid_mp4(&dir, "red.mp4", "red");
+        let helper = helper_binary();
+        let wasm = build_gateway_guest("gateway-video");
+
+        let host = wasos_app::boot().unwrap();
+        let origin = VerifiedOrigin::local("gw07atk.wasm").unwrap();
+        let tab = host.open_tab(origin.clone()).unwrap();
+        let session = host.tab_session(tab).unwrap();
+        let nav_gen = host
+            .host_navigate(
+                session,
+                origin,
+                wasos_protocol::AppRoute::parse("/gw07atk.wasm").unwrap(),
+            )
+            .unwrap()
+            .generation;
+        let (_pb, src) = host
+            .media_open_mp4_fixture(session, nav_gen, &mp4, &helper)
+            .unwrap();
+
+        let app = host.spawn_abi_app(session, &wasm, 64, 64).unwrap();
+        let ev = wasos_protocol::AbiEvent {
+            kind: wasos_protocol::AbiEventKind::MouseDown,
+            a: src as u32,
+            b: 1,
+            c: 1,
+        };
+        let rep = host.step_abi_app(session, app, 16, 16, vec![ev]).unwrap();
+        assert!(!rep.gpu_submitted);
+
+        host.close_tab(tab).unwrap();
+        assert_eq!(host.media_playback_stats().active_playbacks, 0);
+        assert_eq!(host.media_playback_stats().active_plane_textures, 0);
+        assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
         host.shutdown();
         let _ = fs::remove_dir_all(&dir);
         assert!(live_children().is_empty());
@@ -2898,7 +3025,7 @@ struct VsOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
         ;; 2x2 RGBA: rojo brillante en los 4 píxeles
         (data (i32.const 16) "\ff\00\00\ff\ff\00\00\ff\ff\00\00\ff\ff\00\00\ff")
         ;; SetPipeline(2: 5B) + SetVertexBuffer(3: 9B) + SetUniformBuffer(4: 9B) + Draw(6: 9B) = 32B
-        (data (i32.const 32) "\02\00\00\00\00\03\00\00\00\00\00\00\00\00\04\00\00\00\00\00\00\00\00\06\06\00\00\00\00\00\00\00")
+        (data (i32.const 4096) "\82\20\00\02\00\00\00\00\03\00\00\00\00\00\00\00\00\04\00\00\00\00\00\00\00\00\06\06\00\00\01\00\00\00\00")
         (data (i32.const 96) "{verts}")
         (data (i32.const 320) "{ident}")
         (data (i32.const 384) "{rot_y_180}")
@@ -2908,15 +3035,15 @@ struct VsOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
             (i32.store (i32.const 0) (call $create (i32.const 2) (i32.const 2) (i32.const 1)))
             (call $ok (call $write (i32.load (i32.const 0)) (i32.const 8) (i32.const 16) (i32.const 16)))
             ;; layout = 4 (Pos3Normal3Uv2), flags = 3 (depth_test | cull_back), planes_ptr = 0, planes_len = 1
-            (i32.store (i32.const 33) (call $pipeline (call $shader (i32.const 512) (i32.const {}))
+            (i32.store (i32.const 4100) (call $pipeline (call $shader (i32.const 512) (i32.const {}))
                 (i32.const 4) (i32.const 3) (i32.const 0) (i32.const 1)))
-            (i32.store (i32.const 42) (call $buffer (i32.const 1) (i32.const 192)))
-            (call $ok (call $upload (i32.load (i32.const 42)) (i32.const 0) (i32.const 96) (i32.const 192)))
-            (i32.store (i32.const 51) (call $buffer (i32.const 2) (i32.const 64))))
+            (i32.store (i32.const 4109) (call $buffer (i32.const 1) (i32.const 192)))
+            (call $ok (call $upload (i32.load (i32.const 4109)) (i32.const 0) (i32.const 96) (i32.const 192)))
+            (i32.store (i32.const 4118) (call $buffer (i32.const 2) (i32.const 64))))
         (func (export "wasos_frame") (param i32)
-            (call $ok (call $upload (i32.load (i32.const 51)) (i32.const 0)
+            (call $ok (call $upload (i32.load (i32.const 4118)) (i32.const 0)
                 (select (i32.const 320) (i32.const 384) (i32.lt_s (local.get 0) (i32.const 20))) (i32.const 64)))
-            (call $ok (call $submit (i32.const 32) (i32.const 32)))))"#,
+            (call $ok (call $submit (i32.const 4096) (i32.const 35)))))"#,
         wgsl.len()
     ))
     .unwrap();
