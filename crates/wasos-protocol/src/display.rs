@@ -110,6 +110,8 @@ pub enum DisplayEvent {
     ToggleBackgroundPin,
     ToggleWasiLite,
     PurgeAotCache,
+    OpenGpuMenu,
+    SelectGpuRow(usize),
     ToggleSecurityPopover,
     CloseSecurityPopover,
     ToastAction,

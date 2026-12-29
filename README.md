@@ -121,6 +121,31 @@ rustup target add wasm32-unknown-unknown
 ./dev down
 ```
 
+## Elegir la tarjeta gráfica en Linux
+
+En el escritorio con GPU aislada, abre el indicador de seguridad de la barra superior o pulsa **Ctrl+I**. Pulsa **Elegir GPU** y selecciona una tarjeta por su nombre, **Automática**, **Rendimiento** o **Ahorro**. El menú marca la selección actual. La opción Software corresponde a un adaptador de CPU.
+
+Guarda tu trabajo antes de confirmar **Reiniciar**. Se cerrarán todas las pestañas y WasOS volverá a abrir la página o archivo de arranque con el mismo perfil de seguridad. **Cancelar** conserva la sesión. La elección se mantiene hasta salir del programa.
+
+También puedes consultar los adaptadores Vulkan por terminal. Para aplicaciones de terceros conserva `--third-party`.
+
+```sh
+./target/wasos-desktop --list-gpus
+./target/wasos-desktop --desktop --third-party --gpu-adapter performance
+```
+
+| Opción de `--gpu-adapter` | Selección del auxiliar GPU |
+|---|---|
+| `auto` (predeterminada) | Al inicializar, prefiere bajo consumo salvo que haya una sesión con perfil pesado. Admite renderizado por software. El operador puede forzar la preferencia con `WASOS_GPU_HIGH_PERF=1` o `0`. |
+| `performance` | Prueba primero las dedicadas y después las integradas. |
+| `eco` | Prueba primero las integradas y después las dedicadas. |
+| `10de:1f99` (ejemplo) | Solo tarjetas con el ID de fabricante y dispositivo indicado por `--list-gpus`. |
+| `index:0` o `name:GeForce` | Solo el índice indicado o los nombres que contienen el texto. El índice puede cambiar al reiniciar. |
+
+La tarjeta se elige al abrir el dispositivo, sin cambiarla durante la ejecución según los FPS. Los perfiles `performance` y `eco` respetan el orden de Vulkan dentro de cada tipo. Si ninguna dedicada o integrada puede abrirse, el servicio devuelve GPU no disponible. El tipo de tarjeta orienta la elección, pero los FPS y el consumo dependen de la aplicación y del transporte a la pantalla.
+
+Con el auxiliar aislado, la opción de arranque prevalece sobre `WASOS_GPU_ADAPTER`. En el laboratorio también puedes usar `WASOS_GPU_ADAPTER=eco ./dev run`. Reinicia el escritorio para cambiar la selección.
+
 ## Compilación remota (opcional)
 
 Con un host Debian remoto configurado en `infra/builder/` (ignorado por Git), ejecuta `./dev --remote build` y abre el resultado con `./target/wasos-desktop --desktop` (o `./dev --remote up` para compilar en remoto y abrir aquí). Los modos `check`, `browser` y `test` ejecutan las comprobaciones en el servidor sin compilar en el portátil.

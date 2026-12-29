@@ -405,6 +405,8 @@ pub struct SecurityPopoverSpec {
     pub fs_grants: usize,
     pub wasi_lite_enabled: bool,
     pub aot_cache_enabled: bool,
+    pub gpu_available: bool,
+    pub gpu_rows: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -415,6 +417,8 @@ pub enum SecurityPopoverHit {
     ToggleBackgroundPin,
     ToggleWasiLite,
     PurgeAot,
+    OpenGpuMenu,
+    GpuRow(usize),
     Outside,
 }
 
@@ -428,6 +432,7 @@ pub struct SecurityPopoverLayout {
     pub bg_pin_btn: RectF,
     pub wasi_lite_btn: RectF,
     pub purge_aot_btn: RectF,
+    pub gpu_btn: RectF,
 }
 
 pub const SECURITY_POPOVER_W: f32 = 324.0;
@@ -512,6 +517,12 @@ pub fn security_popover_layout(
         bg_pin_btn,
         wasi_lite_btn,
         purge_aot_btn,
+        gpu_btn: RectF {
+            x: close_btn.x - 89.0,
+            y: 10.0,
+            w: 81.0,
+            h: 26.0,
+        },
     })
 }
 
@@ -552,6 +563,38 @@ pub fn hit_test_security_popover(
     }
 }
 
+fn gpu_row(layout: &SecurityPopoverLayout, index: usize) -> RectF {
+    let step = ((layout.rect.h - 70.0) / 6.0).min(46.0);
+    RectF {
+        x: 16.0,
+        y: 56.0 + index as f32 * step,
+        w: layout.rect.w - 32.0,
+        h: step - 4.0,
+    }
+}
+
+impl SecurityPopoverSpec {
+    pub fn hit(&self, w: u32, h: u32, chrome: u32, x: f32, y: f32) -> SecurityPopoverHit {
+        let hit = hit_test_security_popover(w, h, chrome, x, y);
+        if matches!(hit, SecurityPopoverHit::Outside | SecurityPopoverHit::Close) {
+            return hit;
+        }
+        let Some(layout) = security_popover_layout(w, h, chrome) else {
+            return SecurityPopoverHit::Outside;
+        };
+        let (x, y) = (x - layout.rect.x, y - layout.rect.y);
+        if let Some(rows) = &self.gpu_rows {
+            return (0..rows.len().min(6))
+                .find(|&i| gpu_row(&layout, i).contains(x, y))
+                .map_or(SecurityPopoverHit::Card, SecurityPopoverHit::GpuRow);
+        }
+        if self.gpu_available && layout.gpu_btn.contains(x, y) {
+            return SecurityPopoverHit::OpenGpuMenu;
+        }
+        hit
+    }
+}
+
 /// Rasteriza únicamente el rectángulo del popover (`w * h * 4` bytes).
 pub fn render_security_popover_rgba(
     layout: &SecurityPopoverLayout,
@@ -589,16 +632,48 @@ pub fn render_security_popover_rgba(
         p.card_border,
     );
 
+    let show_gpu = spec.gpu_available && spec.gpu_rows.is_none();
+    if show_gpu {
+        let r = layout.gpu_btn;
+        let bg = if hover == Some(SecurityPopoverHit::OpenGpuMenu) {
+            p.control_hover
+        } else {
+            p.ok_bg
+        };
+        c.fill_rounded_rect(r.x, r.y, r.w, r.h, theme.radii.md, bg);
+        let text = "Elegir GPU";
+        let width = measure_text_weighted(text, 11.4, FontWeight::SemiBold);
+        c.draw_text(
+            r.x + (r.w - width) * 0.5,
+            r.y + 7.0,
+            text,
+            11.4,
+            FontWeight::SemiBold,
+            p.ok_fg,
+            r.x,
+            r.x + r.w,
+        );
+    }
     // Cabecera: título + botón cerrar.
     c.draw_text(
         pad,
         14.0,
-        "Seguridad de la pestaña",
+        if spec.gpu_rows.is_some() {
+            "Tarjeta gráfica del host"
+        } else if show_gpu {
+            "Seguridad"
+        } else {
+            "Seguridad de la pestaña"
+        },
         13.2,
         FontWeight::SemiBold,
         p.text_primary,
         pad,
-        layout.close_btn.x - 6.0,
+        if show_gpu {
+            layout.gpu_btn.x - 4.0
+        } else {
+            layout.close_btn.x - 6.0
+        },
     );
     let close_bg = if hover == Some(SecurityPopoverHit::Close) {
         with_alpha(p.danger_bg, 220)
@@ -623,6 +698,42 @@ pub fn render_security_popover_rgba(
             p.text_secondary
         },
     );
+
+    if let Some(rows) = &spec.gpu_rows {
+        c.draw_text(
+            pad,
+            35.0,
+            "El cambio requiere reiniciar WasOS",
+            10.8,
+            FontWeight::Regular,
+            p.text_secondary,
+            pad,
+            pad + inner_w,
+        );
+        for (i, label) in rows.iter().take(6).enumerate() {
+            let r = gpu_row(layout, i);
+            let selected = label.starts_with("Actual · ");
+            let bg = if hover == Some(SecurityPopoverHit::GpuRow(i)) {
+                p.control_hover
+            } else if selected {
+                p.ok_bg
+            } else {
+                p.control_bg
+            };
+            c.fill_rounded_rect(r.x, r.y, r.w, r.h, theme.radii.md, bg);
+            c.draw_text(
+                r.x + 9.0,
+                r.y + (r.h - 11.4) * 0.5,
+                &clip_text_with_ellipsis(label, 11.4, r.w - 18.0),
+                11.4,
+                FontWeight::SemiBold,
+                if selected { p.ok_fg } else { p.text_primary },
+                r.x + 6.0,
+                r.x + r.w - 6.0,
+            );
+        }
+        return buf;
+    }
 
     // Caja de origen verificado + estado de conexión/hash.
     c.fill_rounded_rect(pad, 42.0, inner_w, 40.0, theme.radii.md, p.inset_bg);

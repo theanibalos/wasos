@@ -36,6 +36,8 @@ const MAX_GPU_ADAPTER_SPEC_LEN: usize = 64;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GpuAdapterSelector {
     Auto,
+    Performance,
+    Eco,
     Index(usize),
     VendorDevice { vendor: u32, device: u32 },
     Name(String),
@@ -56,15 +58,28 @@ impl GpuAdapterSelector {
     pub fn canonical(&self) -> Option<String> {
         match self {
             Self::Auto => None,
+            Self::Performance => Some("performance".into()),
+            Self::Eco => Some("eco".into()),
             Self::Index(i) => Some(format!("index:{i}")),
             Self::VendorDevice { vendor, device } => Some(format!("{vendor:04x}:{device:04x}")),
             Self::Name(needle) => Some(format!("name:{needle}")),
         }
     }
 
+    // Solo los perfiles físicos cambian el orden de enumeración de Vulkan.
+    fn hardware_rank(&self, kind: wgpu::DeviceType) -> Option<u8> {
+        use wgpu::DeviceType::{DiscreteGpu, IntegratedGpu};
+        match (self, kind) {
+            (Self::Performance, DiscreteGpu) | (Self::Eco, IntegratedGpu) => Some(0),
+            (Self::Performance, IntegratedGpu) | (Self::Eco, DiscreteGpu) => Some(1),
+            _ => None,
+        }
+    }
+
     pub fn matches(&self, index: usize, info: &wgpu::AdapterInfo) -> bool {
         match self {
             Self::Auto => true,
+            Self::Performance | Self::Eco => self.hardware_rank(info.device_type).is_some(),
             Self::Index(target) => index == *target,
             Self::VendorDevice { vendor, device } => {
                 info.vendor == *vendor && info.device == *device
@@ -103,6 +118,12 @@ pub fn parse_adapter_selector(raw: &str) -> Result<GpuAdapterSelector, GpuError>
         || trimmed.chars().any(|c| c.is_control() || c == ';')
     {
         return Err(GpuError::InvalidArgument);
+    }
+    if trimmed.eq_ignore_ascii_case("performance") {
+        return Ok(GpuAdapterSelector::Performance);
+    }
+    if trimmed.eq_ignore_ascii_case("eco") {
+        return Ok(GpuAdapterSelector::Eco);
     }
     if let Some((prefix, value)) = trimmed.split_once(':') {
         let lower = prefix.to_ascii_lowercase();
@@ -160,6 +181,21 @@ pub(crate) fn env_adapter_selector() -> Result<GpuAdapterSelector, GpuError> {
             parse_adapter_selector(text)
         }
     }
+}
+
+pub fn list_gpu_adapters_confined() -> Result<Vec<GpuAdapterSummary>, GpuError> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        let conf = crate::sandbox::harden_gpu_child(false, false);
+        if !conf.is_strictly_confined() {
+            return Err(GpuError::DeviceUnavailable);
+        }
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    {
+        let _ = crate::sandbox::harden_gpu_child(false, false);
+    }
+    list_gpu_adapters()
 }
 
 pub fn list_gpu_adapters() -> Result<Vec<GpuAdapterSummary>, GpuError> {
@@ -1092,10 +1128,18 @@ fn request_adapter_and_device_with_selector(
 ) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), GpuError> {
     if *selector != GpuAdapterSelector::Auto {
         let adapters = block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+        let mut candidates = Vec::new();
         for (index, adapter) in adapters.into_iter().enumerate() {
-            if !selector.matches(index, &adapter.get_info()) {
-                continue;
+            let info = adapter.get_info();
+            if selector.matches(index, &info) {
+                candidates.push((
+                    selector.hardware_rank(info.device_type).unwrap_or(0),
+                    adapter,
+                ));
             }
+        }
+        candidates.sort_by_key(|(rank, _)| *rank);
+        for (_, adapter) in candidates {
             if let Some(surf) = surface
                 && !adapter.is_surface_supported(surf)
             {
@@ -1141,7 +1185,28 @@ fn request_adapter_and_device_with_selector(
 }
 
 #[test]
+fn gpu_adapter_selector_profiles() {
+    use wgpu::DeviceType::*;
+    for (spec, first, second) in [
+        ("performance", DiscreteGpu, IntegratedGpu),
+        ("eco", IntegratedGpu, DiscreteGpu),
+    ] {
+        let selector = parse_adapter_selector(spec).unwrap();
+        assert_eq!(selector.hardware_rank(first), Some(0));
+        assert_eq!(selector.hardware_rank(second), Some(1));
+        for kind in [Cpu, VirtualGpu, Other] {
+            assert_eq!(selector.hardware_rank(kind), None);
+        }
+    }
+}
+
+#[test]
 fn gpu_adapter_selector_valid() {
+    assert_eq!(
+        validate_gpu_adapter("Performance").unwrap().as_deref(),
+        Some("performance")
+    );
+    assert_eq!(validate_gpu_adapter("eco").unwrap().as_deref(), Some("eco"));
     assert_eq!(
         parse_adapter_selector("").unwrap(),
         GpuAdapterSelector::Auto
@@ -1190,6 +1255,8 @@ fn gpu_adapter_selector_valid() {
 #[test]
 fn gpu_adapter_selector_invalid_attack() {
     for bad in [
+        "performance;auto",
+        "eco:0",
         "index:64",
         "index:-1",
         "index:abc",
@@ -1219,6 +1286,21 @@ fn gpu_adapter_selector_invalid_attack() {
     );
 
     let instance = create_vulkan_instance();
+    for profile in [GpuAdapterSelector::Performance, GpuAdapterSelector::Eco] {
+        let adapters = block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+        let eligible = adapters.iter().any(|a| {
+            matches!(
+                a.get_info().device_type,
+                wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+            )
+        });
+        if !eligible {
+            assert_eq!(
+                request_adapter_and_device_with_selector(&instance, None, true, &profile).err(),
+                Some(GpuError::DeviceUnavailable)
+            );
+        }
+    }
     let missing = GpuAdapterSelector::VendorDevice {
         vendor: 0xffff,
         device: 0xfffe,
@@ -1270,4 +1352,49 @@ fn build_device_state(
         #[cfg(target_os = "linux")]
         dmabuf: None,
     }
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn gpu_list_adapters_confined_blocks_fs_and_net() {
+    if std::env::var_os("WASOS_LIST_GPUS_CONFINED_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "gpu_list_adapters_confined_blocks_fs_and_net",
+                "--test-threads=1",
+            ])
+            .env("WASOS_LIST_GPUS_CONFINED_CHILD", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0, "fork falló: {}", std::io::Error::last_os_error());
+    if pid == 0 {
+        let code = if list_gpu_adapters_confined().is_err() {
+            1
+        } else if std::fs::read("/etc/passwd")
+            .err()
+            .is_none_or(|e| e.kind() != std::io::ErrorKind::PermissionDenied)
+        {
+            2
+        } else {
+            let sock = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
+            if sock >= 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EPERM) {
+                3
+            } else {
+                0
+            }
+        };
+        unsafe { libc::_exit(code) };
+    }
+    let mut status = 0;
+    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    assert!(
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+        "hijo confinado falló con status={status:#x} (exit={})",
+        libc::WEXITSTATUS(status)
+    );
 }

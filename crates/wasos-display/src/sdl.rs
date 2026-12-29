@@ -11,9 +11,9 @@ use crate::layout::{
     sanitize_ime_preedit, validate_sized_buffer,
 };
 use crate::overlay::{
-    SecurityPopoverHit, SecurityPopoverSpec, ToastHit, ToastSpec, hit_test_security_popover,
-    hit_test_toast, render_security_popover_rgba_default, render_toast_rgba_default,
-    security_popover_layout, toast_layout,
+    SecurityPopoverHit, SecurityPopoverSpec, ToastHit, ToastSpec, hit_test_toast,
+    render_security_popover_rgba_default, render_toast_rgba_default, security_popover_layout,
+    toast_layout,
 };
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::PathBuf;
@@ -1327,14 +1327,8 @@ impl SdlWindow {
                     }
                     self.hover_modal = None;
 
-                    if self.popover_spec.is_some() {
-                        let phit = hit_test_security_popover(
-                            win_w,
-                            win_h,
-                            self.cfg.chrome_height,
-                            m.x,
-                            m.y,
-                        );
+                    if let Some(spec) = &self.popover_spec {
+                        let phit = spec.hit(win_w, win_h, self.cfg.chrome_height, m.x, m.y);
                         self.hover_popover = Some(phit);
                         let cursor = if !matches!(
                             phit,
@@ -1595,15 +1589,9 @@ impl SdlWindow {
                         }
                         continue;
                     }
-                    if self.popover_spec.is_some() {
+                    if let Some(spec) = &self.popover_spec {
                         if b.down {
-                            let phit = hit_test_security_popover(
-                                win_w,
-                                win_h,
-                                self.cfg.chrome_height,
-                                b.x,
-                                b.y,
-                            );
+                            let phit = spec.hit(win_w, win_h, self.cfg.chrome_height, b.x, b.y);
                             match phit {
                                 SecurityPopoverHit::Outside | SecurityPopoverHit::Close => {
                                     out.push(DisplayEvent::CloseSecurityPopover);
@@ -1620,6 +1608,12 @@ impl SdlWindow {
                                 SecurityPopoverHit::PurgeAot => {
                                     out.push(DisplayEvent::CloseSecurityPopover);
                                     out.push(DisplayEvent::PurgeAotCache);
+                                }
+                                SecurityPopoverHit::OpenGpuMenu => {
+                                    out.push(DisplayEvent::OpenGpuMenu)
+                                }
+                                SecurityPopoverHit::GpuRow(i) => {
+                                    out.push(DisplayEvent::SelectGpuRow(i))
                                 }
                                 SecurityPopoverHit::Card => {}
                             }
@@ -2953,6 +2947,67 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn gpu_menu_sdl_clicks() {
+        if std::env::var_os("WASOS_GPU_MENU_TEST").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "sdl::tests::gpu_menu_sdl_clicks"])
+                .env("WASOS_GPU_MENU_TEST", "1")
+                .env("SDL_VIDEO_DRIVER", "dummy")
+                .env("SDL_RENDER_DRIVER", "software")
+                .env("SDL_JOYSTICK_DISABLED", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let cfg = DisplayConfig::new(800, 532, 68, 1).unwrap();
+        let mut window = SdlWindow::open("GPU", cfg).unwrap();
+        window.poll_events(1);
+        let mut spec = SecurityPopoverSpec {
+            origin_display: String::new(),
+            connection_label: String::new(),
+            hash_short: String::new(),
+            egress_mode: wasos_protocol::EgressMode::Standard,
+            background_pinned: false,
+            local_ports: vec![],
+            fs_grants: 0,
+            wasi_lite_enabled: false,
+            aot_cache_enabled: false,
+            gpu_available: true,
+            gpu_rows: None,
+        };
+        let click = |window: &mut SdlWindow, x, y| {
+            let mut ev = SdlEvent { padding: [0; 128] };
+            ev.button = SdlMouseButtonEvent {
+                kind: SDL_EVENT_MOUSE_BUTTON_DOWN,
+                reserved: 0,
+                timestamp: 0,
+                window_id: 0,
+                which: 0,
+                button: SDL_BUTTON_LEFT,
+                down: true,
+                clicks: 1,
+                padding: 0,
+                x,
+                y,
+            };
+            window.collect_events(1, Some(ev))
+        };
+        window.set_security_popover(Some(spec.clone()));
+        assert_eq!(click(&mut window, 240.0, 95.0), [DisplayEvent::OpenGpuMenu]);
+        spec.gpu_rows = Some(vec!["Automática".into(), "Rendimiento".into()]);
+        window.set_security_popover(Some(spec));
+        assert_eq!(
+            click(&mut window, 120.0, 189.0),
+            [DisplayEvent::SelectGpuRow(1)]
+        );
+        assert_eq!(
+            click(&mut window, 720.0, 300.0),
+            [DisplayEvent::CloseSecurityPopover]
+        );
+    }
 
     #[test]
     fn clipboard_update_coalesces_attack() {

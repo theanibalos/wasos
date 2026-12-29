@@ -62,8 +62,10 @@ jobs:
                 cmake libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
                 libxfixes-dev libxi-dev libxss-dev libwayland-dev \
                 libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev
-              curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-3.2.8/SDL3-3.2.8.tar.gz \
-                | tar -xz -C /tmp
+              curl -fsSL -o /tmp/SDL3-3.2.8.tar.gz \
+                https://github.com/libsdl-org/SDL/releases/download/release-3.2.8/SDL3-3.2.8.tar.gz
+              echo "13388fabb361de768ecdf2b65e52bb27d1054cae6ccb6942ba926e378e00db03  /tmp/SDL3-3.2.8.tar.gz" | sha256sum -c -
+              tar -xz -C /tmp -f /tmp/SDL3-3.2.8.tar.gz
               cmake -S /tmp/SDL3-3.2.8 -B /tmp/sdl3-build \
                 -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_INSTALL_PREFIX=/usr \
@@ -72,7 +74,7 @@ jobs:
               cmake --build /tmp/sdl3-build -j2
               $SUDO cmake --install /tmp/sdl3-build
               $SUDO ldconfig
-              rm -rf /tmp/SDL3-3.2.8 /tmp/sdl3-build
+              rm -rf /tmp/SDL3-3.2.8.tar.gz /tmp/SDL3-3.2.8 /tmp/sdl3-build
             fi
           fi
 
@@ -87,11 +89,12 @@ jobs:
           python3 scripts/gen-ai-context.py --check
           ./dev --local release
           # Nota: dentro de contenedores Docker sin privilegios el perfil seccomp bloquea
-          # clone3(CLONE_NEWUSER|...), por lo que `release_supported_profile` (que arranca
-          # `wasos-abi-child` aislado) se valida en host Linux real (`./dev gate`), mientras
-          # aquí verificamos el binario release, el perfil `--third-party` y la puerta REL01.
+          # clone3/unshare(CLONE_NEWUSER|...), por lo que `release_supported_profile`
+          # (`wasos-abi-child` aislado) y `gpu_adapter_list_and_select` (`--list-gpus`
+          # confinado) se validan en host Linux real (`./dev gate`), mientras aquí
+          # verificamos el binario release, el perfil `--third-party` y la puerta REL01.
           ./target/wasos-desktop --desktop --third-party --check-profile
-          cargo test --release --locked -p wasos-app --all-features --test release -- --skip release_supported_profile
+          cargo test --release --locked -p wasos-app --all-features --test release -- --skip release_supported_profile --skip gpu_adapter_list_and_select
 
       - name: Empaquetar release (Linux x86_64)
         id: pkg

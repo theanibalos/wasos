@@ -116,7 +116,7 @@ pub(super) fn validate_gpu_adapter_or_env(explicit: Option<&str>) -> Result<(), 
 }
 
 pub(super) fn run_list_gpus_stdout() -> std::process::ExitCode {
-    match wasos_gpu::list_gpu_adapters() {
+    match wasos_gpu::list_gpu_adapters_confined() {
         Ok(adapters) => {
             if adapters.is_empty() {
                 println!("No se encontraron adaptadores GPU Vulkan.");
@@ -124,7 +124,7 @@ pub(super) fn run_list_gpus_stdout() -> std::process::ExitCode {
             }
             for a in adapters {
                 println!(
-                    "gpu index={} id={:04x}:{:04x} type={:?} backend={:?} name=\"{}\" driver=\"{}\"",
+                    "gpu index={} id={:04x}:{:04x} type={:?} backend={:?} name={:?} driver={:?}",
                     a.index, a.vendor, a.device, a.device_type, a.backend, a.name, a.driver
                 );
             }

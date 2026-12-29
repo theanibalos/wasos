@@ -111,7 +111,7 @@ fn main() -> ExitCode {
                     };
                     if args.next().is_some() {
                         eprintln!(
-                            "uso: wasos-app [--worker-child | --abi-child | --desktop [--third-party [--check-profile]] [url|app.wasm] [--media-fixture <archivo.mp4>] | --serve <dir> [--port 8443]]"
+                            "uso: wasos-app [--worker-child | --abi-child | --list-gpus | --desktop [--gpu-adapter <auto|performance|eco|index:N|VVVV:DDDD|name:TEXTO>] [--third-party [--check-profile]] [url|app.wasm] [--media-fixture <archivo.mp4>] | --serve <dir> [--port 8443]]"
                         );
                         return ExitCode::from(2);
                     }
@@ -119,7 +119,7 @@ fn main() -> ExitCode {
                 }
                 Some(_) => {
                     eprintln!(
-                        "uso: wasos-app [--worker-child | --abi-child | --desktop [--third-party [--check-profile]] [url|app.wasm] [--media-fixture <archivo.mp4>] | --serve <dir> [--port 8443]]"
+                        "uso: wasos-app [--worker-child | --abi-child | --list-gpus | --desktop [--gpu-adapter <auto|performance|eco|index:N|VVVV:DDDD|name:TEXTO>] [--third-party [--check-profile]] [url|app.wasm] [--media-fixture <archivo.mp4>] | --serve <dir> [--port 8443]]"
                     );
                     return ExitCode::from(2);
                 }
@@ -127,7 +127,7 @@ fn main() -> ExitCode {
             return wasos_app::run_serve(&dir, port);
         }
         eprintln!(
-            "uso: wasos-app [--worker-child | --abi-child | --desktop [--third-party [--check-profile]] [url|app.wasm] [--media-fixture <archivo.mp4>] | --serve <dir> [--port 8443]]"
+            "uso: wasos-app [--worker-child | --abi-child | --list-gpus | --desktop [--gpu-adapter <auto|performance|eco|index:N|VVVV:DDDD|name:TEXTO>] [--third-party [--check-profile]] [url|app.wasm] [--media-fixture <archivo.mp4>] | --serve <dir> [--port 8443]]"
         );
         return ExitCode::from(2);
     }

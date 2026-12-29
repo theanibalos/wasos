@@ -1,3 +1,4 @@
+mod gpu_menu;
 mod loader;
 #[cfg(test)]
 mod tests;
@@ -17,6 +18,7 @@ enum PendingHostConfirm {
     ExternalNav(String),
     LocalPort(u16),
     PurgeAotCache,
+    ChangeGpu(gpu_menu::Choice),
     HeavyProfile {
         target: String,
         is_url: bool,
@@ -204,6 +206,15 @@ fn build_confirm_modal_spec(
             deny_label: "Rechazar".to_owned(),
             accent: wasos_display::ModalAccent::Amber,
         },
+        PendingHostConfirm::ChangeGpu(choice) => wasos_display::ConfirmModalSpec {
+            badge: "GPU DEL HOST".into(),
+            title: "¿Reiniciar WasOS?".into(),
+            subtitle: choice.label.clone(),
+            body: "Se cerrarán todas las pestañas y se abrirá la página de inicio. Guarda tu trabajo antes de continuar. La selección dura hasta cerrar WasOS.".into(),
+            accept_label: "Reiniciar".into(),
+            deny_label: "Cancelar".into(),
+            accent: wasos_display::ModalAccent::Amber,
+        },
         PendingHostConfirm::PurgeAotCache => wasos_display::ConfirmModalSpec {
             badge: "CACHE AOT".to_owned(),
             title: "¿Purgar caché AOT en disco?".to_owned(),
@@ -363,6 +374,8 @@ fn build_security_popover_spec(
         fs_grants,
         wasi_lite_enabled,
         aot_cache_enabled,
+        gpu_available: host.is_gpu_process(),
+        gpu_rows: None,
     }
 }
 
@@ -856,6 +869,32 @@ pub(super) fn run_desktop_window(
     gpu_adapter: Option<&str>,
     profile: crate::DesktopProfile,
 ) -> std::process::ExitCode {
+    let mut selected = gpu_adapter.map(str::to_owned);
+    loop {
+        let mut restart = None;
+        let result = run_window_once(
+            path,
+            fixture_path,
+            storage_dir,
+            selected.as_deref(),
+            profile,
+            &mut restart,
+        );
+        if restart.is_none() {
+            return result;
+        }
+        selected = restart;
+    }
+}
+
+fn run_window_once(
+    path: Option<&std::path::Path>,
+    fixture_path: Option<&std::path::Path>,
+    storage_dir: Option<&std::path::Path>,
+    gpu_adapter: Option<&str>,
+    profile: crate::DesktopProfile,
+    restart: &mut Option<String>,
+) -> std::process::ExitCode {
     use std::collections::BTreeMap;
     use wasos_protocol::{
         BackgroundTabPolicy, BackgroundTabScheduler, ChromeBarState, ChromeTabBarItem, ContentHash,
@@ -1036,6 +1075,7 @@ pub(super) fn run_desktop_window(
     let mut host_dialog = false;
     let mut address_editing = false;
     let mut security_popover_open = false;
+    let mut gpu_menu: Option<gpu_menu::Menu> = None;
     let mut toast_expire_at_ms: Option<u64> = None;
     let mut last_alert_for_toast: Option<String> = None;
     let mut last_toast_action: Option<ToastActionKind> = None;
@@ -1326,6 +1366,7 @@ pub(super) fn run_desktop_window(
                     {
                         continue;
                     }
+                    gpu_menu = None;
                     security_popover_open = !security_popover_open;
                     if security_popover_open {
                         window.set_mouse_captured(false);
@@ -1503,6 +1544,39 @@ pub(super) fn run_desktop_window(
                             active_tab.alert = Some(
                                 "ERROR: no se pudo cambiar WASI-LITE en esta pestana".to_owned(),
                             );
+                        }
+                    }
+                }
+                DisplayEvent::OpenGpuMenu => {
+                    if gpu_process
+                        && security_popover_open
+                        && gpu_menu.is_none()
+                        && pending_confirm.is_none()
+                        && loading_job.is_none()
+                        && active_pick.is_none()
+                    {
+                        gpu_menu = Some(gpu_menu::Menu::open(gpu_adapter));
+                        last_gpu_frame = None;
+                    }
+                }
+                DisplayEvent::SelectGpuRow(row) => {
+                    if security_popover_open
+                        && pending_confirm.is_none()
+                        && loading_job.is_none()
+                        && active_pick.is_none()
+                        && let Some(menu) = gpu_menu.as_mut()
+                    {
+                        last_gpu_frame = None;
+                        if let Some(choice) = menu.select(row) {
+                            gpu_menu = None;
+                            security_popover_open = false;
+                            window.set_security_popover(None);
+                            let confirm = PendingHostConfirm::ChangeGpu(choice);
+                            window.set_confirm_modal(Some(build_confirm_modal_spec(
+                                &confirm,
+                                tabs[active_idx].origin.as_str(),
+                            )));
+                            pending_confirm = Some(confirm);
                         }
                     }
                 }
@@ -1899,6 +1973,10 @@ pub(super) fn run_desktop_window(
                                     }
                                 }
                             }
+                            PendingHostConfirm::ChangeGpu(choice) => {
+                                *restart = Some(choice.selector);
+                                break 'desktop;
+                            }
                             PendingHostConfirm::PurgeAotCache => match host.clear_aot_cache() {
                                 Ok(true) => {
                                     tabs[active_idx].alert = Some(
@@ -1989,6 +2067,7 @@ pub(super) fn run_desktop_window(
                             PendingHostConfirm::LocalPort(port) => format!(
                                 "CANCELADO: servicio local 127.0.0.1:{port} rechazado por usuario"
                             ),
+                            PendingHostConfirm::ChangeGpu(_) => "Se conserva la GPU actual".into(),
                             PendingHostConfirm::PurgeAotCache => {
                                 "CANCELADO: cache AOT conservada".to_owned()
                             }
@@ -2527,8 +2606,17 @@ pub(super) fn run_desktop_window(
                 None
             };
         window.set_toast(toast_spec.clone());
-        let popover_spec = security_popover_open
-            .then(|| build_security_popover_spec(&host, active, &bg_scheduler));
+        if !security_popover_open {
+            gpu_menu = None;
+        }
+        if gpu_menu.as_mut().is_some_and(gpu_menu::Menu::poll) {
+            last_gpu_frame = None;
+        }
+        let popover_spec = security_popover_open.then(|| {
+            let mut spec = build_security_popover_spec(&host, active, &bg_scheduler);
+            spec.gpu_rows = gpu_menu.as_ref().map(gpu_menu::Menu::rows);
+            spec
+        });
         window.set_security_popover(popover_spec.clone());
 
         let is_error_card =
@@ -2627,6 +2715,7 @@ pub(super) fn run_desktop_window(
                         "CONFIRMAR SERVICIO LOCAL 127.0.0.1:{port} (pasara a MODO LOCAL)? [Enter] Si / [Esc] No"
                     )
                 }
+                PendingHostConfirm::ChangeGpu(_) => "Reiniciar WasOS y cerrar todas las pestañas para cambiar la GPU".into(),
                 PendingHostConfirm::PurgeAotCache => {
                     "PURGAR CACHE AOT EN DISCO? [Enter] Si / [Esc] No".to_owned()
                 }
@@ -3165,6 +3254,7 @@ pub(super) fn run_desktop_window(
                 && bg_scheduler.is_pinned(t.tab)
         });
         wait_for_input = !animating
+            && !gpu_menu.as_ref().is_some_and(gpu_menu::Menu::loading)
             && !address_editing
             && can_wait_for_input(
                 &host,

@@ -509,6 +509,8 @@ fn ux11_security_popover_controls_and_dismiss() {
         fs_grants: 1,
         wasi_lite_enabled: false,
         aot_cache_enabled: true,
+        gpu_available: true,
+        gpu_rows: None,
     };
     let rgba = render_security_popover_rgba_default(
         &layout,
@@ -525,6 +527,33 @@ fn ux11_security_popover_controls_and_dismiss() {
             layout.rect.y + r.y + r.h * 0.5,
         )
     };
+    let (x, y) = center(layout.gpu_btn);
+    assert_eq!(
+        spec.hit(800, 600, 68, x, y),
+        SecurityPopoverHit::OpenGpuMenu
+    );
+    let menu = SecurityPopoverSpec {
+        gpu_rows: Some(vec!["Actual · Automática".into(), "NVIDIA".into()]),
+        ..spec.clone()
+    };
+    let disabled = SecurityPopoverSpec {
+        gpu_available: false,
+        ..spec.clone()
+    };
+    assert_eq!(disabled.hit(800, 600, 68, x, y), SecurityPopoverHit::Card);
+    assert_eq!(menu.hit(800, 600, 68, x, y), SecurityPopoverHit::Card);
+    assert_eq!(
+        menu.hit(800, 600, 68, x, layout.rect.y + 110.0),
+        SecurityPopoverHit::GpuRow(1)
+    );
+    assert_eq!(
+        menu.hit(800, 600, 68, f32::NAN, y),
+        SecurityPopoverHit::Outside
+    );
+    assert_ne!(
+        rgba,
+        render_security_popover_rgba_default(&layout, &menu, None)
+    );
     assert_eq!(
         hit_test_security_popover(
             800,

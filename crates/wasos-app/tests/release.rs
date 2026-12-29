@@ -1088,17 +1088,18 @@ fn gpu_adapter_list_and_select() {
         stdout.contains("gpu index=0 id=") || stdout.contains("No se encontraron adaptadores"),
         "salida inesperada de --list-gpus: {stdout}"
     );
-    if let Some(first_id) = stdout.lines().find_map(|line| {
+    let listed_id = stdout.lines().find_map(|line| {
         line.split_whitespace()
             .find_map(|tok| tok.strip_prefix("id="))
-    }) {
+    });
+    for selector in ["performance", "eco"].into_iter().chain(listed_id) {
         let check = Command::new(bin)
             .args([
                 "--desktop",
                 "--third-party",
                 "--check-profile",
                 "--gpu-adapter",
-                first_id,
+                selector,
             ])
             .env_remove("WASOS_ABI_LOCAL")
             .env_remove("WASOS_GPU_LOCAL")
@@ -1106,7 +1107,7 @@ fn gpu_adapter_list_and_select() {
             .unwrap();
         assert!(
             check.status.success(),
-            "--check-profile con --gpu-adapter {first_id} falló: {}",
+            "--check-profile con --gpu-adapter {selector} falló: {}",
             String::from_utf8_lossy(&check.stderr)
         );
         let check_out = String::from_utf8_lossy(&check.stdout);
@@ -1120,7 +1121,15 @@ fn gpu_adapter_list_and_select() {
 #[test]
 fn gpu_adapter_invalid_rejected() {
     let bin = env!("CARGO_BIN_EXE_wasos-app");
-    for bad in ["invalid;rm", "index:99", "0000:0000", "name:", "foo"] {
+    for bad in [
+        "performance;auto",
+        "eco:1",
+        "invalid;rm",
+        "index:99",
+        "0000:0000",
+        "name:",
+        "foo",
+    ] {
         let out = Command::new(bin)
             .args([
                 "--desktop",

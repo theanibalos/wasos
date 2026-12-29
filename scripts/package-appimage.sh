@@ -228,12 +228,14 @@ else
   TOOLS_DIR="$REPO_ROOT/target/tools"
   mkdir -p "$TOOLS_DIR"
   APPIMAGETOOL="$TOOLS_DIR/appimagetool-x86_64.AppImage"
+  APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
   if [[ ! -x "$APPIMAGETOOL" ]]; then
-    echo "Descargando appimagetool..."
+    echo "Descargando appimagetool 1.9.1..."
     curl -fsSL -o "$APPIMAGETOOL" \
-      "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+      "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
     chmod 0755 "$APPIMAGETOOL"
   fi
+  echo "${APPIMAGETOOL_SHA256}  ${APPIMAGETOOL}" | sha256sum -c -
 fi
 
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" --no-appstream "$APPDIR" "$OUT_APPIMAGE"
