@@ -40,13 +40,15 @@ unsafe extern "C" {
     fn gpu_destroy(handle: i32) -> i32;
 }
 
-const FB_W: usize = 640;
-const FB_H: usize = 400;
+const FB_W: usize = 1024;
+const FB_H: usize = 768;
+const CHAR_W: usize = 8;
 const INPUT_EV_BYTES: usize = 16;
 
 const EV_KEY_DOWN: i32 = 1;
 const EV_MOUSE_DOWN: i32 = 4;
 const EV_TEXT: i32 = 6;
+const EV_RESIZE: i32 = 8;
 
 const KEY_BACKSPACE: u32 = 8;
 const KEY_ENTER: u32 = 13;
@@ -683,82 +685,408 @@ fn run_inference(st: &mut ChatState) {
     st.dirty = true;
 }
 
-fn fill_rect(fb: &mut [u32], stride: usize, x: usize, y: usize, w: usize, h: usize, color: u32) {
-    let x_end = (x + w).min(stride);
-    let y_end = (y + h).min(fb.len() / stride);
-    for py in y..y_end {
-        let row = py * stride;
-        for px in x..x_end {
-            fb[row + px] = color;
-        }
+const fn rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
+    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16) | ((a as u32) << 24)
+}
+
+fn glyph_for(ch: char) -> [u8; 8] {
+    match ch {
+        ' ' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        '!' => [0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x18, 0x00],
+        '"' => [0x66, 0x66, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00],
+        '#' => [0x24, 0x7E, 0x24, 0x24, 0x7E, 0x24, 0x00, 0x00],
+        '$' => [0x18, 0x3E, 0x58, 0x3C, 0x1A, 0x7C, 0x18, 0x00],
+        '%' => [0x62, 0x64, 0x08, 0x10, 0x26, 0x46, 0x00, 0x00],
+        '&' => [0x38, 0x44, 0x38, 0x54, 0x48, 0x48, 0x36, 0x00],
+        '\'' => [0x18, 0x18, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00],
+        '(' => [0x0C, 0x18, 0x30, 0x30, 0x30, 0x18, 0x0C, 0x00],
+        ')' => [0x30, 0x18, 0x0C, 0x0C, 0x0C, 0x18, 0x30, 0x00],
+        '*' => [0x00, 0x66, 0x3C, 0xFF, 0x3C, 0x66, 0x00, 0x00],
+        '+' => [0x00, 0x18, 0x18, 0x7E, 0x18, 0x18, 0x00, 0x00],
+        ',' => [0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x30, 0x00],
+        '-' => [0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x00],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00],
+        '/' => [0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x00, 0x00],
+        ':' => [0x00, 0x18, 0x18, 0x00, 0x18, 0x18, 0x00, 0x00],
+        ';' => [0x00, 0x18, 0x18, 0x00, 0x18, 0x18, 0x30, 0x00],
+        '<' => [0x0C, 0x18, 0x30, 0x60, 0x30, 0x18, 0x0C, 0x00],
+        '=' => [0x00, 0x00, 0x7E, 0x00, 0x7E, 0x00, 0x00, 0x00],
+        '>' => [0x30, 0x18, 0x0C, 0x06, 0x0C, 0x18, 0x30, 0x00],
+        '?' => [0x3C, 0x66, 0x06, 0x0C, 0x18, 0x00, 0x18, 0x00],
+        '@' => [0x3C, 0x66, 0x6E, 0x6E, 0x60, 0x62, 0x3C, 0x00],
+        '[' => [0x3C, 0x30, 0x30, 0x30, 0x30, 0x30, 0x3C, 0x00],
+        '\\' => [0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x00, 0x00],
+        ']' => [0x3C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x3C, 0x00],
+        '_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7E, 0x00],
+        '0' => [0x3C, 0x66, 0x6E, 0x76, 0x66, 0x66, 0x3C, 0x00],
+        '1' => [0x18, 0x38, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x00],
+        '2' => [0x3C, 0x66, 0x06, 0x1C, 0x30, 0x60, 0x7E, 0x00],
+        '3' => [0x3C, 0x66, 0x06, 0x1C, 0x06, 0x66, 0x3C, 0x00],
+        '4' => [0x0C, 0x1C, 0x3C, 0x6C, 0x7E, 0x0C, 0x0C, 0x00],
+        '5' => [0x7E, 0x60, 0x7C, 0x06, 0x06, 0x66, 0x3C, 0x00],
+        '6' => [0x3C, 0x60, 0x60, 0x7C, 0x66, 0x66, 0x3C, 0x00],
+        '7' => [0x7E, 0x06, 0x0C, 0x18, 0x30, 0x30, 0x30, 0x00],
+        '8' => [0x3C, 0x66, 0x66, 0x3C, 0x66, 0x66, 0x3C, 0x00],
+        '9' => [0x3C, 0x66, 0x66, 0x3E, 0x06, 0x06, 0x3C, 0x00],
+        'A' => [0x18, 0x3C, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x00],
+        'B' => [0x7C, 0x66, 0x66, 0x7C, 0x66, 0x66, 0x7C, 0x00],
+        'C' => [0x3C, 0x66, 0x60, 0x60, 0x60, 0x66, 0x3C, 0x00],
+        'D' => [0x78, 0x6C, 0x66, 0x66, 0x66, 0x6C, 0x78, 0x00],
+        'E' => [0x7E, 0x60, 0x60, 0x78, 0x60, 0x60, 0x7E, 0x00],
+        'F' => [0x7E, 0x60, 0x60, 0x78, 0x60, 0x60, 0x60, 0x00],
+        'G' => [0x3C, 0x66, 0x60, 0x6E, 0x66, 0x66, 0x3E, 0x00],
+        'H' => [0x66, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x66, 0x00],
+        'I' => [0x3C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00],
+        'J' => [0x1E, 0x0C, 0x0C, 0x0C, 0x6C, 0x6C, 0x38, 0x00],
+        'K' => [0x66, 0x6C, 0x78, 0x70, 0x78, 0x6C, 0x66, 0x00],
+        'L' => [0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x7E, 0x00],
+        'M' => [0x63, 0x77, 0x7F, 0x6B, 0x63, 0x63, 0x63, 0x00],
+        'N' => [0x66, 0x76, 0x7E, 0x7E, 0x6E, 0x66, 0x66, 0x00],
+        'O' => [0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00],
+        'P' => [0x7C, 0x66, 0x66, 0x7C, 0x60, 0x60, 0x60, 0x00],
+        'Q' => [0x3C, 0x66, 0x66, 0x66, 0x6A, 0x6C, 0x36, 0x00],
+        'R' => [0x7C, 0x66, 0x66, 0x7C, 0x6C, 0x66, 0x66, 0x00],
+        'S' => [0x3C, 0x66, 0x60, 0x3C, 0x06, 0x66, 0x3C, 0x00],
+        'T' => [0x7E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00],
+        'U' => [0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00],
+        'V' => [0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x18, 0x00],
+        'W' => [0x63, 0x63, 0x63, 0x6B, 0x7F, 0x77, 0x63, 0x00],
+        'X' => [0x66, 0x66, 0x3C, 0x18, 0x3C, 0x66, 0x66, 0x00],
+        'Y' => [0x66, 0x66, 0x66, 0x3C, 0x18, 0x18, 0x18, 0x00],
+        'Z' => [0x7E, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x7E, 0x00],
+        'a' => [0x00, 0x00, 0x3C, 0x06, 0x3E, 0x66, 0x3E, 0x00],
+        'b' => [0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x7C, 0x00],
+        'c' => [0x00, 0x00, 0x3C, 0x60, 0x60, 0x60, 0x3C, 0x00],
+        'd' => [0x06, 0x06, 0x3E, 0x66, 0x66, 0x66, 0x3E, 0x00],
+        'e' => [0x00, 0x00, 0x3C, 0x66, 0x7E, 0x60, 0x3C, 0x00],
+        'f' => [0x1C, 0x30, 0x7C, 0x30, 0x30, 0x30, 0x30, 0x00],
+        'g' => [0x00, 0x00, 0x3E, 0x66, 0x66, 0x3E, 0x06, 0x3C],
+        'h' => [0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x00],
+        'i' => [0x18, 0x00, 0x38, 0x18, 0x18, 0x18, 0x3C, 0x00],
+        'j' => [0x0C, 0x00, 0x1C, 0x0C, 0x0C, 0x6C, 0x38, 0x00],
+        'k' => [0x60, 0x60, 0x66, 0x6C, 0x78, 0x6C, 0x66, 0x00],
+        'l' => [0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00],
+        'm' => [0x00, 0x00, 0x66, 0x7F, 0x6B, 0x63, 0x63, 0x00],
+        'n' => [0x00, 0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x00],
+        'o' => [0x00, 0x00, 0x3C, 0x66, 0x66, 0x66, 0x3C, 0x00],
+        'p' => [0x00, 0x00, 0x7C, 0x66, 0x66, 0x7C, 0x60, 0x60],
+        'q' => [0x00, 0x00, 0x3E, 0x66, 0x66, 0x3E, 0x06, 0x06],
+        'r' => [0x00, 0x00, 0x6E, 0x70, 0x60, 0x60, 0x60, 0x00],
+        's' => [0x00, 0x00, 0x3E, 0x60, 0x3C, 0x06, 0x7C, 0x00],
+        't' => [0x30, 0x30, 0x7C, 0x30, 0x30, 0x30, 0x1C, 0x00],
+        'u' => [0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00],
+        'v' => [0x00, 0x00, 0x66, 0x66, 0x66, 0x3C, 0x18, 0x00],
+        'w' => [0x00, 0x00, 0x63, 0x63, 0x6B, 0x7F, 0x36, 0x00],
+        'x' => [0x00, 0x00, 0x66, 0x3C, 0x18, 0x3C, 0x66, 0x00],
+        'y' => [0x00, 0x00, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x3C],
+        'z' => [0x00, 0x00, 0x7E, 0x0C, 0x18, 0x30, 0x7E, 0x00],
+        _ => [0x00, 0x3C, 0x24, 0x24, 0x24, 0x3C, 0x00, 0x00],
     }
 }
 
-fn draw_bar_text(fb: &mut [u32], stride: usize, x: usize, y: usize, text: &[u8], color: u32) {
-    // Minimal crisp glyph-box indicator per character (zero font table bloat).
-    let mut cx = x;
-    for &b in text {
-        if b == b' ' {
-            cx += 6;
-            continue;
+fn fill_rect(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    color: u32,
+) {
+    let x_end = x.saturating_add(w).min(fb_w);
+    let y_end = y.saturating_add(h).min(fb_h);
+    let mut py = y;
+    while py < y_end {
+        let base = py * fb_w;
+        let mut px = x;
+        while px < x_end {
+            fb[base + px] = color;
+            px += 1;
         }
-        let h = if b.is_ascii_uppercase() { 8 } else { 6 };
-        let dy = if b.is_ascii_uppercase() { 0 } else { 2 };
-        fill_rect(fb, stride, cx, y + dy, 4, h, color);
-        cx += 6;
-        if cx + 6 >= stride {
+        py += 1;
+    }
+}
+
+fn draw_char(fb: &mut [u32], fb_w: usize, fb_h: usize, x: usize, y: usize, ch: char, col: u32) {
+    let bits = glyph_for(ch);
+    let mut row = 0usize;
+    while row < 8 {
+        let mask = bits[row];
+        if mask != 0 {
+            let py = y + row;
+            if py < fb_h {
+                let mut bit = 0usize;
+                while bit < 8 {
+                    if (mask & (0x80 >> bit)) != 0 {
+                        let px = x + bit;
+                        if px < fb_w {
+                            fb[py * fb_w + px] = col;
+                        }
+                    }
+                    bit += 1;
+                }
+            }
+        }
+        row += 1;
+    }
+}
+
+fn draw_text(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    mut x: usize,
+    y: usize,
+    text: &str,
+    col: u32,
+    max_x: usize,
+) {
+    for ch in text.chars() {
+        if x + CHAR_W > max_x {
             break;
         }
+        draw_char(fb, fb_w, fb_h, x, y, ch, col);
+        x += CHAR_W;
     }
+}
+
+fn draw_text_bytes(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    mut x: usize,
+    y: usize,
+    bytes: &[u8],
+    col: u32,
+    max_x: usize,
+) {
+    for &b in bytes {
+        if x + CHAR_W > max_x {
+            break;
+        }
+        let ch = if (32..=126).contains(&b) {
+            b as char
+        } else {
+            '?'
+        };
+        draw_char(fb, fb_w, fb_h, x, y, ch, col);
+        x += CHAR_W;
+    }
+}
+
+fn open_button_rect(w: usize) -> (usize, usize, usize, usize) {
+    let bw = 176usize;
+    let bx = w.saturating_sub(bw + 16);
+    (bx, 10, bw, 28)
 }
 
 fn render(st: &ChatState) {
     let fb = unsafe { &mut *FB.0.get() };
-    let bg = 0xFF1A1410u32; // RGBA dark slate (LE)
-    let header_bg = 0xFF2E221Au32;
-    let accent = 0xFFE58F3Au32;
-    let user_bg = 0xFF3E3024u32;
-    let bot_bg = 0xFF243428u32;
-    let ok_col = 0xFF72C96Eu32;
-    let text_col = 0xFFEFECE8u32;
+    let w = st.w.clamp(320, FB_W);
+    let h = st.h.clamp(200, FB_H);
 
-    fill_rect(fb, FB_W, 0, 0, FB_W, FB_H, bg);
-    fill_rect(fb, FB_W, 0, 0, FB_W, 42, header_bg);
-    fill_rect(fb, FB_W, 0, 41, FB_W, 2, accent);
+    let bg = rgba(15, 19, 27, 255);
+    let header_bg = rgba(26, 33, 46, 255);
+    let card_bg = rgba(24, 30, 42, 255);
+    let border = rgba(52, 65, 88, 255);
+    let accent = rgba(58, 143, 229, 255);
+    let warn_col = rgba(235, 166, 52, 255);
+    let ok_col = rgba(76, 196, 114, 255);
+    let err_col = rgba(224, 78, 78, 255);
+    let user_bg = rgba(36, 62, 92, 255);
+    let bot_bg = rgba(30, 44, 38, 255);
+    let input_bg = rgba(22, 28, 39, 255);
+    let text_col = rgba(235, 240, 248, 255);
+    let muted_col = rgba(145, 160, 184, 255);
 
-    // Status indicator pill
+    // Clear background
+    fill_rect(fb, w, h, 0, 0, w, h, bg);
+
+    // Header bar (48px)
+    fill_rect(fb, w, h, 0, 0, w, 48, header_bg);
+    fill_rect(fb, w, h, 0, 47, w, 2, accent);
+
     let status_col = match st.status {
         2 => ok_col,
-        3 | 4 | 5 => 0xFF5555EEu32,
-        _ => accent,
+        3 | 4 | 5 => err_col,
+        _ => warn_col,
     };
-    fill_rect(fb, FB_W, 16, 13, 14, 14, status_col);
+    fill_rect(fb, w, h, 16, 18, 12, 12, status_col);
+
+    let (bx, by, bw, bh) = open_button_rect(w);
     if st.model_loaded {
-        draw_bar_text(fb, FB_W, 40, 16, &st.model_name[..st.model_name_len], text_col);
+        draw_text(fb, w, h, 36, 20, "MODELO: ", muted_col, bx.saturating_sub(8));
+        draw_text_bytes(
+            fb,
+            w,
+            h,
+            36 + 8 * CHAR_W,
+            20,
+            &st.model_name[..st.model_name_len],
+            text_col,
+            bx.saturating_sub(8),
+        );
     } else {
-        draw_bar_text(fb, FB_W, 40, 16, b"OPEN GGUF", text_col);
+        draw_text(
+            fb,
+            w,
+            h,
+            36,
+            20,
+            "WASOS CHAT - LLM LOCAL",
+            text_col,
+            bx.saturating_sub(8),
+        );
     }
 
-    // History bubbles
-    let mut y = 58usize;
-    for i in 0..st.history_len {
-        let line = &st.history[i];
-        let bx = if line.is_user { 180 } else { 20 };
-        let col = if line.is_user { user_bg } else { bot_bg };
-        fill_rect(fb, FB_W, bx, y, 420, 28, col);
-        draw_bar_text(fb, FB_W, bx + 10, y + 10, &line.bytes[..line.len], text_col);
-        y += 36;
-        if y + 40 >= FB_H - 52 {
-            break;
+    // Open button on right
+    fill_rect(fb, w, h, bx, by, bw, bh, border);
+    fill_rect(fb, w, h, bx + 1, by + 1, bw - 2, bh - 2, card_bg);
+    draw_text(fb, w, h, bx + 14, by + 10, "[ Abrir .gguf (O) ]", text_col, bx + bw - 6);
+
+    // Main area
+    let input_top = h.saturating_sub(56);
+    if !st.model_loaded {
+        let cw = w.saturating_sub(48).min(640);
+        let ch = 176usize;
+        let cx = (w.saturating_sub(cw)) / 2;
+        let cy = 48 + (input_top.saturating_sub(48 + ch)) / 2;
+        fill_rect(fb, w, h, cx, cy, cw, ch, border);
+        fill_rect(fb, w, h, cx + 1, cy + 1, cw - 2, ch - 2, card_bg);
+
+        let max_x = cx + cw - 20;
+        draw_text(
+            fb,
+            w,
+            h,
+            cx + 24,
+            cy + 24,
+            "Inferencia 100% sandboxed en .wasm + WGSL",
+            text_col,
+            max_x,
+        );
+        draw_text(
+            fb,
+            w,
+            h,
+            cx + 24,
+            cy + 56,
+            "1. Pulsa Ctrl+E para activar Modo ESTANCO",
+            muted_col,
+            max_x,
+        );
+        draw_text(
+            fb,
+            w,
+            h,
+            cx + 24,
+            cy + 80,
+            "2. Haz clic o pulsa O para abrir un .gguf",
+            muted_col,
+            max_x,
+        );
+        draw_text(
+            fb,
+            w,
+            h,
+            cx + 24,
+            cy + 104,
+            "3. Escribe abajo y pulsa Enter",
+            muted_col,
+            max_x,
+        );
+
+        let (msg, col) = match st.status {
+            1 => ("Abriendo selector de modelo...", warn_col),
+            3 => ("Error: formato GGUF no compatible", err_col),
+            4 => ("Error GPU al cargar el modelo", err_col),
+            5 => ("Selector cancelado o sin permisos", err_col),
+            _ => ("Estado: esperando modelo local .gguf", warn_col),
+        };
+        draw_text(fb, w, h, cx + 24, cy + 140, msg, col, max_x);
+    } else if st.history_len == 0 {
+        draw_text(
+            fb,
+            w,
+            h,
+            24,
+            72,
+            "Modelo cargado en VRAM. Escribe un mensaje y pulsa Enter.",
+            muted_col,
+            w.saturating_sub(24),
+        );
+    } else {
+        let mut y = 66usize;
+        let bubble_w = w.saturating_sub(140).min(680);
+        for i in 0..st.history_len {
+            if y + 36 >= input_top {
+                break;
+            }
+            let line = &st.history[i];
+            let bx_line = if line.is_user {
+                w.saturating_sub(bubble_w + 24)
+            } else {
+                24
+            };
+            let bg_line = if line.is_user { user_bg } else { bot_bg };
+            let prefix = if line.is_user { "TU: " } else { "AI: " };
+            let prefix_col = if line.is_user { accent } else { ok_col };
+            fill_rect(fb, w, h, bx_line, y, bubble_w, 30, bg_line);
+            draw_text(fb, w, h, bx_line + 12, y + 11, prefix, prefix_col, bx_line + bubble_w - 8);
+            draw_text_bytes(
+                fb,
+                w,
+                h,
+                bx_line + 12 + 4 * CHAR_W,
+                y + 11,
+                &line.bytes[..line.len],
+                text_col,
+                bx_line + bubble_w - 8,
+            );
+            y += 38;
         }
     }
 
-    // Prompt input bar
-    fill_rect(fb, FB_W, 16, FB_H - 48, FB_W - 32, 34, header_bg);
-    draw_bar_text(fb, FB_W, 26, FB_H - 35, &st.prompt[..st.prompt_len], text_col);
+    // Bottom prompt bar (44px)
+    let ix = 16usize;
+    let iy = h.saturating_sub(52);
+    let iw = w.saturating_sub(32);
+    let ih = 40usize;
+    fill_rect(fb, w, h, ix, iy, iw, ih, border);
+    fill_rect(fb, w, h, ix + 1, iy + 1, iw - 2, ih - 2, input_bg);
+
+    let max_ix = ix + iw - 14;
+    if st.prompt_len == 0 {
+        draw_text(
+            fb,
+            w,
+            h,
+            ix + 14,
+            iy + 16,
+            "Escribe un mensaje y pulsa Enter...",
+            muted_col,
+            max_ix,
+        );
+    } else {
+        draw_text(fb, w, h, ix + 14, iy + 16, "> ", accent, max_ix);
+        let text_x = ix + 14 + 2 * CHAR_W;
+        draw_text_bytes(
+            fb,
+            w,
+            h,
+            text_x,
+            iy + 16,
+            &st.prompt[..st.prompt_len],
+            text_col,
+            max_ix.saturating_sub(CHAR_W),
+        );
+        let cur_x = (text_x + st.prompt_len * CHAR_W).min(max_ix.saturating_sub(CHAR_W));
+        draw_char(fb, w, h, cur_x, iy + 16, '_', accent);
+    }
 
     unsafe {
-        let _ = surface_present(fb.as_ptr() as i32, st.w as i32, st.h as i32);
+        let _ = surface_present(fb.as_ptr() as i32, w as i32, h as i32);
     }
 }
 
@@ -782,8 +1110,8 @@ fn trigger_pick(st: &mut ChatState) {
 #[unsafe(no_mangle)]
 pub extern "C" fn wasos_init(width: i32, height: i32) {
     let st = unsafe { &mut *STATE.0.get() };
-    st.w = (width.max(64) as usize).min(FB_W);
-    st.h = (height.max(64) as usize).min(FB_H);
+    st.w = (width.max(320) as usize).min(FB_W);
+    st.h = (height.max(200) as usize).min(FB_H);
     st.dirty = true;
 }
 
@@ -807,9 +1135,14 @@ pub extern "C" fn wasos_frame(_dt_ms: i32) {
     while unsafe { input_poll(ev.as_mut_ptr() as i32) } > 0 {
         let kind = i32::from_le_bytes([ev[0], ev[1], ev[2], ev[3]]);
         let a = u32::from_le_bytes([ev[4], ev[5], ev[6], ev[7]]);
+        let b = u32::from_le_bytes([ev[8], ev[9], ev[10], ev[11]]);
         match kind {
             EV_MOUSE_DOWN => {
-                if !st.model_loaded {
+                let mx = a as usize;
+                let my = b as usize;
+                let (bx, by, bw, bh) = open_button_rect(st.w);
+                let in_open_btn = mx >= bx && mx < bx + bw && my >= by && my < by + bh;
+                if !st.model_loaded || in_open_btn {
                     trigger_pick(st);
                 }
             }
@@ -826,11 +1159,16 @@ pub extern "C" fn wasos_frame(_dt_ms: i32) {
                 }
             }
             EV_TEXT => {
-                if a >= 32 && a <= 126 && st.prompt_len < MAX_PROMPT_LEN {
+                if (32..=126).contains(&a) && st.prompt_len < MAX_PROMPT_LEN {
                     st.prompt[st.prompt_len] = a as u8;
                     st.prompt_len += 1;
                     st.dirty = true;
                 }
+            }
+            EV_RESIZE => {
+                st.w = (a as usize).clamp(320, FB_W);
+                st.h = (b as usize).clamp(200, FB_H);
+                st.dirty = true;
             }
             _ => {}
         }
