@@ -428,6 +428,7 @@ pub const OP_BRIDGE_GPU_CREATE_BIND_GROUP: u16 = 0x080A;
 pub const OP_BRIDGE_GPU_CREATE_BIND_GROUP_PIPELINE: u16 = 0x080B;
 pub const OP_BRIDGE_GPU_CREATE_COMPUTE_PIPELINE: u16 = 0x080C;
 pub const OP_BRIDGE_GPU_READ_BUFFER: u16 = 0x080D;
+pub const OP_BRIDGE_GPU_UPLOAD_FROM_FILE: u16 = 0x080E;
 
 pub fn encode_gpu_error(err: wasos_protocol::GpuError) -> u8 {
     use wasos_protocol::GpuError;

@@ -345,13 +345,14 @@ impl wasos_worker::abi_ipc::AbiRpcDispatcher
             OP_BRIDGE_GPU_CREATE_RENDER_TARGET, OP_BRIDGE_GPU_CREATE_SHADER,
             OP_BRIDGE_GPU_CREATE_TEXTURE, OP_BRIDGE_GPU_CREATE_TEXTURE_PIPELINE,
             OP_BRIDGE_GPU_DESTROY, OP_BRIDGE_GPU_READ_BUFFER, OP_BRIDGE_GPU_SUBMIT,
-            OP_BRIDGE_GPU_WRITE_BUFFER, OP_BRIDGE_GPU_WRITE_TEXTURE, OP_BRIDGE_LOCAL_ACCEPT,
-            OP_BRIDGE_LOCAL_CLOSE_CONN, OP_BRIDGE_LOCAL_CLOSE_LISTENER, OP_BRIDGE_LOCAL_LISTEN,
-            OP_BRIDGE_LOCAL_RECV, OP_BRIDGE_LOCAL_SEND, OP_BRIDGE_MEDIA_CLOSE,
-            OP_BRIDGE_MEDIA_INFO, OP_BRIDGE_MEDIA_OPEN, OP_BRIDGE_MEDIA_OPEN_FILE,
-            OP_BRIDGE_MEDIA_POLL_FRAME, OP_BRIDGE_MEDIA_RELEASE_FRAME, OP_BRIDGE_MEDIA_SEEK,
-            OP_BRIDGE_MEDIA_SET_PAUSED, OP_BRIDGE_MEDIA_SET_VOLUME, OP_BRIDGE_MEDIA_VIDEO_PLANES,
-            OP_BRIDGE_RESOURCE_INFO, OP_BRIDGE_RESOURCE_READ_CANCEL, OP_BRIDGE_RESOURCE_READ_POLL,
+            OP_BRIDGE_GPU_UPLOAD_FROM_FILE, OP_BRIDGE_GPU_WRITE_BUFFER,
+            OP_BRIDGE_GPU_WRITE_TEXTURE, OP_BRIDGE_LOCAL_ACCEPT, OP_BRIDGE_LOCAL_CLOSE_CONN,
+            OP_BRIDGE_LOCAL_CLOSE_LISTENER, OP_BRIDGE_LOCAL_LISTEN, OP_BRIDGE_LOCAL_RECV,
+            OP_BRIDGE_LOCAL_SEND, OP_BRIDGE_MEDIA_CLOSE, OP_BRIDGE_MEDIA_INFO,
+            OP_BRIDGE_MEDIA_OPEN, OP_BRIDGE_MEDIA_OPEN_FILE, OP_BRIDGE_MEDIA_POLL_FRAME,
+            OP_BRIDGE_MEDIA_RELEASE_FRAME, OP_BRIDGE_MEDIA_SEEK, OP_BRIDGE_MEDIA_SET_PAUSED,
+            OP_BRIDGE_MEDIA_SET_VOLUME, OP_BRIDGE_MEDIA_VIDEO_PLANES, OP_BRIDGE_RESOURCE_INFO,
+            OP_BRIDGE_RESOURCE_READ_CANCEL, OP_BRIDGE_RESOURCE_READ_POLL,
             OP_BRIDGE_RESOURCE_READ_START, OP_BRIDGE_STORAGE_DELETE, OP_BRIDGE_STORAGE_GET,
             OP_BRIDGE_STORAGE_SET, OP_BRIDGE_WS_CLOSE, OP_BRIDGE_WS_OPEN, OP_BRIDGE_WS_RECV,
             OP_BRIDGE_WS_RESOLVE_URL, OP_BRIDGE_WS_SEND, encode_audio_error, encode_block_error,
@@ -1474,6 +1475,100 @@ impl wasos_worker::abi_ipc::AbiRpcDispatcher
                     }
                     Err(err) => AbiBridgeOutcome::Ok(vec![2, encode_gpu_error(err)]),
                 }
+            }
+            OP_BRIDGE_GPU_UPLOAD_FROM_FILE => {
+                if payload.len() != 36 {
+                    return AbiBridgeOutcome::InvalidInput;
+                }
+                let file_handle = FileHandle {
+                    id: u64::from_le_bytes(payload[0..8].try_into().unwrap()),
+                    generation: u64::from_le_bytes(payload[8..16].try_into().unwrap()),
+                };
+                let file_offset = u64::from_le_bytes(payload[16..24].try_into().unwrap());
+                let gpu_handle = GpuHandle(u32::from_le_bytes(payload[24..28].try_into().unwrap()));
+                let gpu_offset = u32::from_le_bytes(payload[28..32].try_into().unwrap()) as usize;
+                let len = u32::from_le_bytes(payload[32..36].try_into().unwrap()) as usize;
+                if gpu_handle.0 == 0
+                    || len == 0
+                    || !gpu_offset.is_multiple_of(4)
+                    || !len.is_multiple_of(4)
+                {
+                    return AbiBridgeOutcome::Ok(vec![
+                        2,
+                        encode_gpu_error(GpuError::InvalidArgument),
+                    ]);
+                }
+                if len > wasos_protocol::GPU_MAX_FILE_UPLOAD_BYTES {
+                    return AbiBridgeOutcome::Ok(vec![
+                        2,
+                        encode_gpu_error(GpuError::QuotaExceeded),
+                    ]);
+                }
+                let Ok(len_u64) = u64::try_from(len) else {
+                    return AbiBridgeOutcome::Ok(vec![
+                        2,
+                        encode_gpu_error(GpuError::InvalidArgument),
+                    ]);
+                };
+                if file_offset
+                    .checked_add(len_u64)
+                    .and_then(|s| i64::try_from(s).ok())
+                    .is_none()
+                {
+                    return AbiBridgeOutcome::Ok(vec![
+                        2,
+                        encode_gpu_error(GpuError::InvalidArgument),
+                    ]);
+                }
+                let Some(gpu_end) = gpu_offset.checked_add(len) else {
+                    return AbiBridgeOutcome::Ok(vec![
+                        2,
+                        encode_gpu_error(GpuError::InvalidArgument),
+                    ]);
+                };
+                let Some(fs_bridge) = self.fs.as_deref() else {
+                    return AbiBridgeOutcome::Ok(vec![
+                        3,
+                        encode_file_error(FileError::Unavailable),
+                    ]);
+                };
+                let Some(gpu_bridge) = self.gpu.as_deref_mut() else {
+                    return AbiBridgeOutcome::Unavailable;
+                };
+                if let Err(err) = fs_bridge.read_file_range(owner, file_handle, file_offset, 0) {
+                    if err == FileError::Revoked {
+                        self.tracked.file_handles.retain(|&h| h != file_handle);
+                    }
+                    return AbiBridgeOutcome::Ok(vec![3, encode_file_error(err)]);
+                }
+                if let Err(err) = gpu_bridge.write_buffer(owner, gpu_handle, gpu_end, &[]) {
+                    return AbiBridgeOutcome::Ok(vec![2, encode_gpu_error(err)]);
+                }
+                let mut done = 0usize;
+                while done < len {
+                    let chunk_len = (len - done).min(wasos_protocol::GPU_FILE_UPLOAD_CHUNK_BYTES);
+                    let chunk_off = file_offset + done as u64;
+                    let bytes =
+                        match fs_bridge.read_file_range(owner, file_handle, chunk_off, chunk_len) {
+                            Ok(b) => b,
+                            Err(err) => {
+                                if err == FileError::Revoked {
+                                    self.tracked.file_handles.retain(|&h| h != file_handle);
+                                }
+                                return AbiBridgeOutcome::Ok(vec![3, encode_file_error(err)]);
+                            }
+                        };
+                    if bytes.len() != chunk_len {
+                        return AbiBridgeOutcome::Ok(vec![4]);
+                    }
+                    if let Err(err) =
+                        gpu_bridge.write_buffer(owner, gpu_handle, gpu_offset + done, &bytes)
+                    {
+                        return AbiBridgeOutcome::Ok(vec![2, encode_gpu_error(err)]);
+                    }
+                    done += chunk_len;
+                }
+                AbiBridgeOutcome::Ok(vec![1])
             }
             OP_BRIDGE_GPU_CREATE_TEXTURE => {
                 if payload.len() != 12 {

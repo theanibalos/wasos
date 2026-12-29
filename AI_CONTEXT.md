@@ -88,7 +88,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
 - `data.rs`: `BufferHandle`, `LeaseId`, `BufferRights`, `BufferError`, `BufferRange`, `DataPlaneLimits`
 - `display.rs`: `DisplayError`, `DisplayConfig`, `DisplayEvent`, `ChromeTabBarItem`, `ChromeBarState`, `LoadSource`, `LoadError`, `LoadedWasmApp`
 - `fs.rs`: `FileHandle`, `DirHandle`, `FilePickKind`, `FilePickRequestId`, `FilePickRequest`, `FilePickPoll`, `DirPickPoll`, `DirEntryKind` (+5)
-- `gpu.rs`: `GpuSharedSurfaceDesc`, `GpuHandle`, `GpuTextureFormat`, `GpuTextureDesc`, `GpuTextureCommand`, `GpuBufferUsage`, `GpuBindEntryKind`, `GpuBindGroupEntry` (+9)
+- `gpu.rs`: `GpuSharedSurfaceDesc`, `GpuHandle`, `GpuTextureFormat`, `GpuTextureDesc`, `GpuTextureCommand`, `GpuBufferUsage`, `GpuBindEntryKind`, `GpuBindGroupEntry` (+10)
 - `https.rs`: `HttpsError`, `HttpsLimits`, `DownloadResult`
 - `input.rs`: `GamepadEvent`, `ImeEvent`, `KeyAction`, `PointerAction`, `InputEvent`, `FocusTarget`, `InputError`, `InputLimits` (+3)
 - `kernel.rs`: `FrameError`, `Frame`, `SessionId`, `Scope`, `Token`, `SendError`, `RequestId`, `Provider` (+1)
@@ -146,6 +146,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
   - `gpu_create_buffer` `(i32, i32) -> i32`
   - `gpu_write_buffer` `(i32, i32, i32, i32) -> i32`
   - `gpu_read_buffer` `(i32, i32, i32, i32) -> i32`
+  - `gpu_upload_from_file` `(i64, i64, i32, i32, i32) -> i32`
   - `gpu_create_texture` `(i32, i32, i32) -> i32`
   - `gpu_write_texture` `(i32, i32, i32, i32) -> i32`
   - `gpu_create_texture_pipeline` `(i32, i32, i32, i32, i32) -> i32`

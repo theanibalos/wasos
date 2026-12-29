@@ -17,7 +17,7 @@ fn map_clipboard_err_code(err: InputError) -> i32 {
     }
 }
 
-fn map_fs_err_code(err: FileError) -> i32 {
+pub(super) fn map_fs_err_code(err: FileError) -> i32 {
     match err {
         FileError::InvalidLimits => -1,
         FileError::EscapeDenied => -3,

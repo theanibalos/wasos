@@ -3,11 +3,12 @@
 use super::{AbiHostState, guest_bytes, guest_memory};
 use wasmtime::{Caller, Linker};
 use wasos_protocol::{
-    ABI_MODULE, AbiError, GPU_MAX_BIND_GROUP_ENTRIES, GPU_MAX_BIND_GROUPS_PER_PIPELINE,
-    GPU_MAX_COMPUTE_ENTRY_BYTES, GPU_MAX_READBACK_BYTES, GPU_PIPELINE_FLAG_ALPHA_BLEND,
-    GPU_PIPELINE_FLAG_CULL_BACK, GPU_PIPELINE_FLAG_DEPTH_TEST, GPU_PIPELINE_FLAG_LINE_LIST,
-    GPU_PIPELINE_FLAGS_MASK, GpuBindEntryKind, GpuBindGroupEntry, GpuBufferUsage, GpuError,
-    GpuHandle, GpuPipelineDesc, GpuTextureDesc, GpuTextureFormat, GpuVertexLayout,
+    ABI_MODULE, AbiError, FileError, GPU_FILE_UPLOAD_CHUNK_BYTES, GPU_MAX_BIND_GROUP_ENTRIES,
+    GPU_MAX_BIND_GROUPS_PER_PIPELINE, GPU_MAX_COMPUTE_ENTRY_BYTES, GPU_MAX_FILE_UPLOAD_BYTES,
+    GPU_MAX_READBACK_BYTES, GPU_PIPELINE_FLAG_ALPHA_BLEND, GPU_PIPELINE_FLAG_CULL_BACK,
+    GPU_PIPELINE_FLAG_DEPTH_TEST, GPU_PIPELINE_FLAG_LINE_LIST, GPU_PIPELINE_FLAGS_MASK,
+    GpuBindEntryKind, GpuBindGroupEntry, GpuBufferUsage, GpuError, GpuFileUploadError, GpuHandle,
+    GpuPipelineDesc, GpuTextureDesc, GpuTextureFormat, GpuVertexLayout,
 };
 
 fn gpu_pipeline_desc(shader: i32, layout: i32, flags: i32) -> Option<GpuPipelineDesc> {
@@ -182,6 +183,145 @@ pub(super) fn register_gpu_hostcalls(linker: &mut Linker<AbiHostState>) -> Resul
                     }
                     Ok(_) => -1,
                     Err(err) => map_gpu_err_code(err),
+                }
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
+    linker
+        .func_wrap(
+            ABI_MODULE,
+            "gpu_upload_from_file",
+            |mut caller: Caller<'_, AbiHostState>,
+             file_token: i64,
+             file_offset_raw: i64,
+             gpu_buf_raw: i32,
+             gpu_offset_raw: i32,
+             len_raw: i32|
+             -> i32 {
+                if file_token <= 0 || file_offset_raw < 0 {
+                    return -1;
+                }
+                let (Ok(gpu_buf), Ok(gpu_offset), Ok(byte_len)) = (
+                    u32::try_from(gpu_buf_raw),
+                    usize::try_from(gpu_offset_raw),
+                    usize::try_from(len_raw),
+                ) else {
+                    return -1;
+                };
+                if gpu_buf == 0
+                    || byte_len == 0
+                    || !gpu_offset.is_multiple_of(4)
+                    || !byte_len.is_multiple_of(4)
+                {
+                    return -1;
+                }
+                if byte_len > GPU_MAX_FILE_UPLOAD_BYTES {
+                    return -4;
+                }
+                let file_offset = file_offset_raw as u64;
+                let Ok(len_u64) = u64::try_from(byte_len) else {
+                    return -1;
+                };
+                if file_offset
+                    .checked_add(len_u64)
+                    .and_then(|sum| i64::try_from(sum).ok())
+                    .is_none()
+                {
+                    return -1;
+                }
+                let Some(gpu_end) = gpu_offset.checked_add(byte_len) else {
+                    return -1;
+                };
+                let Some(&(_, file_handle, rights)) = caller
+                    .data()
+                    .owned_file_handles
+                    .iter()
+                    .find(|(t, _, _)| *t == file_token)
+                else {
+                    return -7;
+                };
+                if !rights.can_read() {
+                    return -5;
+                }
+                let session = caller.data().session;
+                let Some(gpu_ptr) = caller.data().gpu_bridge else {
+                    return -1;
+                };
+                let Some(fs_ptr) = caller.data().fs_bridge else {
+                    return -6;
+                };
+                // SAFETY: `HostBridgeScope` mantiene válidos `gpu_bridge` y `fs_bridge` durante la llamada al host.
+                let mut res = unsafe {
+                    (&mut *gpu_ptr).upload_from_file(
+                        session,
+                        file_handle,
+                        file_offset,
+                        GpuHandle(gpu_buf),
+                        gpu_offset,
+                        byte_len,
+                    )
+                };
+                if matches!(res, Err(GpuFileUploadError::Gpu(GpuError::Unavailable))) {
+                    // Fallback en proceso (`AbiManager`): orquesta lectura FS y escritura GPU en bloques sin tocar memoria del guest.
+                    res = (|| {
+                        // SAFETY: `HostBridgeScope` mantiene válido `fs_bridge`.
+                        let _ = unsafe {
+                            (&*fs_ptr).read_file_range(session, file_handle, file_offset, 0)
+                        }
+                        .map_err(GpuFileUploadError::File)?;
+                        // SAFETY: `HostBridgeScope` mantiene válido `gpu_bridge`.
+                        unsafe {
+                            (&mut *gpu_ptr).write_buffer(session, GpuHandle(gpu_buf), gpu_end, &[])
+                        }
+                        .map_err(GpuFileUploadError::Gpu)?;
+                        let mut done = 0usize;
+                        while done < byte_len {
+                            let chunk_len = (byte_len - done).min(GPU_FILE_UPLOAD_CHUNK_BYTES);
+                            let chunk_off = file_offset
+                                .checked_add(done as u64)
+                                .ok_or(GpuFileUploadError::File(FileError::InvalidLimits))?;
+                            // SAFETY: `HostBridgeScope` mantiene válido `fs_bridge`.
+                            let bytes = unsafe {
+                                (&*fs_ptr).read_file_range(
+                                    session,
+                                    file_handle,
+                                    chunk_off,
+                                    chunk_len,
+                                )
+                            }
+                            .map_err(GpuFileUploadError::File)?;
+                            if bytes.len() != chunk_len {
+                                return Err(GpuFileUploadError::ShortRead);
+                            }
+                            // SAFETY: `HostBridgeScope` mantiene válido `gpu_bridge`.
+                            unsafe {
+                                (&mut *gpu_ptr).write_buffer(
+                                    session,
+                                    GpuHandle(gpu_buf),
+                                    gpu_offset + done,
+                                    &bytes,
+                                )
+                            }
+                            .map_err(GpuFileUploadError::Gpu)?;
+                            done += chunk_len;
+                        }
+                        Ok(())
+                    })();
+                }
+                match res {
+                    Ok(()) => 0,
+                    Err(GpuFileUploadError::File(err)) => {
+                        if err == FileError::Revoked {
+                            caller
+                                .data_mut()
+                                .owned_file_handles
+                                .retain(|(t, _, _)| *t != file_token);
+                        }
+                        super::fs::map_fs_err_code(err)
+                    }
+                    Err(GpuFileUploadError::Gpu(err)) => map_gpu_err_code(err),
+                    Err(GpuFileUploadError::ShortRead) => -1,
                 }
             },
         )

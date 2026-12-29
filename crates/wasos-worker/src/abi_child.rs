@@ -23,20 +23,21 @@ use crate::{
         OP_BRIDGE_GPU_CREATE_COMPUTE_PIPELINE, OP_BRIDGE_GPU_CREATE_PIPELINE,
         OP_BRIDGE_GPU_CREATE_RENDER_TARGET, OP_BRIDGE_GPU_CREATE_SHADER,
         OP_BRIDGE_GPU_CREATE_TEXTURE, OP_BRIDGE_GPU_CREATE_TEXTURE_PIPELINE, OP_BRIDGE_GPU_DESTROY,
-        OP_BRIDGE_GPU_READ_BUFFER, OP_BRIDGE_GPU_SUBMIT, OP_BRIDGE_GPU_WRITE_BUFFER,
-        OP_BRIDGE_GPU_WRITE_TEXTURE, OP_BRIDGE_LOCAL_ACCEPT, OP_BRIDGE_LOCAL_CLOSE_CONN,
-        OP_BRIDGE_LOCAL_CLOSE_LISTENER, OP_BRIDGE_LOCAL_LISTEN, OP_BRIDGE_LOCAL_RECV,
-        OP_BRIDGE_LOCAL_SEND, OP_BRIDGE_MEDIA_CLOSE, OP_BRIDGE_MEDIA_INFO, OP_BRIDGE_MEDIA_OPEN,
-        OP_BRIDGE_MEDIA_OPEN_FILE, OP_BRIDGE_MEDIA_POLL_FRAME, OP_BRIDGE_MEDIA_RELEASE_FRAME,
-        OP_BRIDGE_MEDIA_SEEK, OP_BRIDGE_MEDIA_SET_PAUSED, OP_BRIDGE_MEDIA_SET_VOLUME,
-        OP_BRIDGE_MEDIA_VIDEO_PLANES, OP_BRIDGE_RESOURCE_INFO, OP_BRIDGE_RESOURCE_READ_CANCEL,
-        OP_BRIDGE_RESOURCE_READ_POLL, OP_BRIDGE_RESOURCE_READ_START, OP_BRIDGE_STORAGE_DELETE,
-        OP_BRIDGE_STORAGE_GET, OP_BRIDGE_STORAGE_SET, OP_BRIDGE_WS_CLOSE, OP_BRIDGE_WS_OPEN,
-        OP_BRIDGE_WS_RECV, OP_BRIDGE_WS_RESOLVE_URL, OP_BRIDGE_WS_SEND, OP_DESTROY,
-        OP_PRECOMPILE_AOT, OP_REP_DESTROY_OK, OP_REP_ERR, OP_REP_FRAME_OK, OP_REP_PRECOMPILE_OK,
-        OP_REP_SPAWN_OK, OP_SPAWN, OP_STEP, decode_audio_error, decode_block_error,
-        decode_fetch_error, decode_file_error, decode_gpu_error, decode_input_error,
-        decode_local_server_error, decode_media_error, decode_storage_error, decode_ws_error,
+        OP_BRIDGE_GPU_READ_BUFFER, OP_BRIDGE_GPU_SUBMIT, OP_BRIDGE_GPU_UPLOAD_FROM_FILE,
+        OP_BRIDGE_GPU_WRITE_BUFFER, OP_BRIDGE_GPU_WRITE_TEXTURE, OP_BRIDGE_LOCAL_ACCEPT,
+        OP_BRIDGE_LOCAL_CLOSE_CONN, OP_BRIDGE_LOCAL_CLOSE_LISTENER, OP_BRIDGE_LOCAL_LISTEN,
+        OP_BRIDGE_LOCAL_RECV, OP_BRIDGE_LOCAL_SEND, OP_BRIDGE_MEDIA_CLOSE, OP_BRIDGE_MEDIA_INFO,
+        OP_BRIDGE_MEDIA_OPEN, OP_BRIDGE_MEDIA_OPEN_FILE, OP_BRIDGE_MEDIA_POLL_FRAME,
+        OP_BRIDGE_MEDIA_RELEASE_FRAME, OP_BRIDGE_MEDIA_SEEK, OP_BRIDGE_MEDIA_SET_PAUSED,
+        OP_BRIDGE_MEDIA_SET_VOLUME, OP_BRIDGE_MEDIA_VIDEO_PLANES, OP_BRIDGE_RESOURCE_INFO,
+        OP_BRIDGE_RESOURCE_READ_CANCEL, OP_BRIDGE_RESOURCE_READ_POLL,
+        OP_BRIDGE_RESOURCE_READ_START, OP_BRIDGE_STORAGE_DELETE, OP_BRIDGE_STORAGE_GET,
+        OP_BRIDGE_STORAGE_SET, OP_BRIDGE_WS_CLOSE, OP_BRIDGE_WS_OPEN, OP_BRIDGE_WS_RECV,
+        OP_BRIDGE_WS_RESOLVE_URL, OP_BRIDGE_WS_SEND, OP_DESTROY, OP_PRECOMPILE_AOT,
+        OP_REP_DESTROY_OK, OP_REP_ERR, OP_REP_FRAME_OK, OP_REP_PRECOMPILE_OK, OP_REP_SPAWN_OK,
+        OP_SPAWN, OP_STEP, decode_audio_error, decode_block_error, decode_fetch_error,
+        decode_file_error, decode_gpu_error, decode_input_error, decode_local_server_error,
+        decode_media_error, decode_storage_error, decode_ws_error,
     },
     apply_sandbox_with_config_and_hook,
 };
@@ -2467,6 +2468,49 @@ impl<R: Read, W: Write> GpuBridge for ChildGpuBridge<'_, R, W> {
             AbiBridgeOutcome::Denied => Err(GpuError::PermissionDenied),
             AbiBridgeOutcome::InvalidInput => Err(GpuError::InvalidArgument),
             _ => Err(GpuError::RenderFailed),
+        }
+    }
+
+    fn upload_from_file(
+        &mut self,
+        _session: SessionId,
+        file: wasos_protocol::FileHandle,
+        file_offset: u64,
+        gpu_buffer: GpuHandle,
+        gpu_offset: usize,
+        len: usize,
+    ) -> Result<(), wasos_protocol::GpuFileUploadError> {
+        use wasos_protocol::GpuFileUploadError;
+        let gpu_offset_u32 = u32::try_from(gpu_offset)
+            .map_err(|_| GpuFileUploadError::Gpu(GpuError::InvalidArgument))?;
+        let len_u32 =
+            u32::try_from(len).map_err(|_| GpuFileUploadError::Gpu(GpuError::QuotaExceeded))?;
+        let mut payload = Vec::with_capacity(36);
+        payload.extend_from_slice(&file.id.to_le_bytes());
+        payload.extend_from_slice(&file.generation.to_le_bytes());
+        payload.extend_from_slice(&file_offset.to_le_bytes());
+        payload.extend_from_slice(&gpu_buffer.0.to_le_bytes());
+        payload.extend_from_slice(&gpu_offset_u32.to_le_bytes());
+        payload.extend_from_slice(&len_u32.to_le_bytes());
+        match self
+            .0
+            .rpc_call(OP_BRIDGE_GPU_UPLOAD_FROM_FILE, payload)
+            .map_err(|_| GpuFileUploadError::Gpu(GpuError::DeviceUnavailable))?
+        {
+            AbiBridgeOutcome::Ok(d) if d.as_slice() == [1] => Ok(()),
+            AbiBridgeOutcome::Ok(d) if d.len() == 2 && d[0] == 2 => Err(GpuFileUploadError::Gpu(
+                decode_gpu_error(d[1]).unwrap_or(GpuError::RenderFailed),
+            )),
+            AbiBridgeOutcome::Ok(d) if d.len() == 2 && d[0] == 3 => Err(GpuFileUploadError::File(
+                decode_file_error(d[1]).unwrap_or(wasos_protocol::FileError::IoError),
+            )),
+            AbiBridgeOutcome::Ok(d) if d.as_slice() == [4] => Err(GpuFileUploadError::ShortRead),
+            AbiBridgeOutcome::Unavailable => Err(GpuFileUploadError::Gpu(GpuError::Unavailable)),
+            AbiBridgeOutcome::Denied => Err(GpuFileUploadError::Gpu(GpuError::PermissionDenied)),
+            AbiBridgeOutcome::InvalidInput => {
+                Err(GpuFileUploadError::Gpu(GpuError::InvalidArgument))
+            }
+            _ => Err(GpuFileUploadError::Gpu(GpuError::RenderFailed)),
         }
     }
 

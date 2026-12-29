@@ -40,6 +40,10 @@ pub const GPU_COMPUTE_MAX_DISPATCHES_PER_FRAME: usize = 256;
 pub const GPU_COMPUTE_MAX_WORKGROUPS_PER_DIM: u32 = 4096;
 pub const GPU_COMPUTE_MAX_TOTAL_WORKGROUPS_PER_FRAME: u64 = 262_144;
 
+/// Límites de subida directa `FileHandle -> GPU buffer` por bloques (CMP02).
+pub const GPU_MAX_FILE_UPLOAD_BYTES: usize = 16 * 1024 * 1024;
+pub const GPU_FILE_UPLOAD_CHUNK_BYTES: usize = 1024 * 1024;
+
 /// Flags de pipeline compatibles con `wasos_v0::gpu_create_pipeline`.
 pub const GPU_PIPELINE_FLAG_DEPTH_TEST: u32 = 1 << 0;
 pub const GPU_PIPELINE_FLAG_CULL_BACK: u32 = 1 << 1;
@@ -487,6 +491,14 @@ pub enum GpuError {
     DeviceUnavailable,
     RenderFailed,
     TimedOut,
+}
+
+/// Error combinado de subida directa `FileHandle -> GPU buffer` (CMP02).
+#[derive(Debug, PartialEq, Eq)]
+pub enum GpuFileUploadError {
+    File(crate::FileError),
+    Gpu(GpuError),
+    ShortRead,
 }
 
 /// Presupuesto de ejecución y watchdog GPU por sesión y global (GP03).
@@ -1192,6 +1204,18 @@ pub trait GpuBridge {
         _len: usize,
     ) -> Result<Vec<u8>, GpuError> {
         Err(GpuError::Unavailable)
+    }
+    /// Sube un rango alineado a 4 bytes desde un `FileHandle` directamente a un buffer GPU (CMP02).
+    fn upload_from_file(
+        &mut self,
+        _session: SessionId,
+        _file: crate::FileHandle,
+        _file_offset: u64,
+        _gpu_buffer: GpuHandle,
+        _gpu_offset: usize,
+        _len: usize,
+    ) -> Result<(), GpuFileUploadError> {
+        Err(GpuFileUploadError::Gpu(GpuError::Unavailable))
     }
     fn destroy_handle(&mut self, session: SessionId, handle: GpuHandle) -> Result<(), GpuError>;
 }

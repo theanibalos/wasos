@@ -1443,6 +1443,44 @@ pub mod gpu {
         }
     }
 
+    pub fn upload_from_file(
+        file_handle: i64,
+        file_offset: u64,
+        gpu_buf: u32,
+        gpu_offset: u32,
+        len: u32,
+    ) -> i32 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let Ok(offset_i64) = i64::try_from(file_offset) else {
+                return -1;
+            };
+            let Ok(gpu_buf_i32) = i32::try_from(gpu_buf) else {
+                return -1;
+            };
+            let Ok(gpu_offset_i32) = i32::try_from(gpu_offset) else {
+                return -1;
+            };
+            let Ok(len_i32) = i32::try_from(len) else {
+                return -1;
+            };
+            unsafe {
+                super::raw::gpu_upload_from_file(
+                    file_handle,
+                    offset_i64,
+                    gpu_buf_i32,
+                    gpu_offset_i32,
+                    len_i32,
+                )
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (file_handle, file_offset, gpu_buf, gpu_offset, len);
+            -1
+        }
+    }
+
     /// Sube vértices o uniformes sin copiar a un buffer intermedio.
     /// El desplazamiento está en bytes. El llamante respeta el layout WGSL.
     pub fn write_f32(handle: i32, offset_bytes: i32, values: &[f32]) -> i32 {
