@@ -581,6 +581,7 @@ pub fn map_shortcut_scancode_with_mods(
             SCANCODE_I => Some(DisplayEvent::ToggleSecurityPopover),
             SCANCODE_T => Some(DisplayEvent::NewTab),
             SCANCODE_U if shift_held => Some(DisplayEvent::ToggleWasiLite),
+            SCANCODE_G if shift_held => Some(DisplayEvent::ToggleComputeGpu),
             SCANCODE_W => Some(DisplayEvent::CloseActiveTab),
             SCANCODE_X if shift_held => Some(DisplayEvent::PurgeAotCache),
             SCANCODE_L => Some(DisplayEvent::FocusAddressBar),

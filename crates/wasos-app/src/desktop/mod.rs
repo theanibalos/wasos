@@ -373,6 +373,7 @@ fn build_security_popover_spec(
         local_ports: host.active_local_ports(tab.session),
         fs_grants,
         wasi_lite_enabled,
+        compute_gpu_enabled: tab.compute_gpu_enabled,
         aot_cache_enabled,
         gpu_available: host.is_gpu_process(),
         gpu_rows: None,
@@ -441,6 +442,7 @@ struct DesktopTab {
     has_gpu_scene: bool,
     gpu_scene_dirty: bool,
     heavy_profile: bool,
+    compute_gpu_enabled: bool,
     suspended: bool,
 }
 
@@ -1563,6 +1565,38 @@ fn run_window_once(
                                 "ERROR: no se pudo cambiar WASI-LITE en esta pestana".to_owned(),
                             );
                         }
+                    }
+                }
+                DisplayEvent::ToggleComputeGpu => {
+                    let active_tab = &mut tabs[active_idx];
+                    if !active_tab.compute_gpu_enabled {
+                        match host.enable_session_compute_gpu_profile(active_tab.session) {
+                            Ok(_) => {
+                                active_tab.compute_gpu_enabled = true;
+                                active_tab.alert = Some(
+                                    "GPU COMPUTE ACTIVO (256 MiB/buf, 2 GiB VRAM, Ctrl+Shift+G)"
+                                        .to_owned(),
+                                );
+                            }
+                            Err(_) => {
+                                active_tab.alert = Some(
+                                    "ERROR: GPU Compute no disponible en esta pestana".to_owned(),
+                                );
+                            }
+                        }
+                    } else {
+                        host.revoke_session_gpu_limits(active_tab.session);
+                        active_tab.compute_gpu_enabled = false;
+                        active_tab.alert = Some(
+                            "GPU COMPUTE DESACTIVADO (cuota estandar, Ctrl+Shift+G)".to_owned(),
+                        );
+                    }
+                    if security_popover_open {
+                        window.set_security_popover(Some(build_security_popover_spec(
+                            &host,
+                            &tabs[active_idx],
+                            &bg_scheduler,
+                        )));
                     }
                 }
                 DisplayEvent::OpenGpuMenu => {

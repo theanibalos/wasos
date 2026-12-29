@@ -508,6 +508,7 @@ fn ux11_security_popover_controls_and_dismiss() {
         local_ports: vec![7788],
         fs_grants: 1,
         wasi_lite_enabled: false,
+        compute_gpu_enabled: false,
         aot_cache_enabled: true,
         gpu_available: true,
         gpu_rows: None,
@@ -527,6 +528,21 @@ fn ux11_security_popover_controls_and_dismiss() {
             layout.rect.y + r.y + r.h * 0.5,
         )
     };
+    let (cx, cy) = center(layout.compute_gpu_btn);
+    assert_eq!(
+        spec.hit(800, 600, 68, cx, cy),
+        SecurityPopoverHit::ToggleComputeGpu
+    );
+    assert_eq!(
+        wasos_display::map_shortcut_scancode_with_mods(
+            wasos_display::SCANCODE_G,
+            true,
+            true,
+            true,
+            false,
+        ),
+        Some(DisplayEvent::ToggleComputeGpu)
+    );
     let (x, y) = center(layout.gpu_btn);
     assert_eq!(
         spec.hit(800, 600, 68, x, y),

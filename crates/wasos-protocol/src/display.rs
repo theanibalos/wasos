@@ -109,6 +109,7 @@ pub enum DisplayEvent {
     SetEgressMode(EgressMode),
     ToggleBackgroundPin,
     ToggleWasiLite,
+    ToggleComputeGpu,
     PurgeAotCache,
     OpenGpuMenu,
     SelectGpuRow(usize),

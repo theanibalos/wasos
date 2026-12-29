@@ -404,6 +404,7 @@ pub struct SecurityPopoverSpec {
     pub local_ports: Vec<u16>,
     pub fs_grants: usize,
     pub wasi_lite_enabled: bool,
+    pub compute_gpu_enabled: bool,
     pub aot_cache_enabled: bool,
     pub gpu_available: bool,
     pub gpu_rows: Option<Vec<String>>,
@@ -416,6 +417,7 @@ pub enum SecurityPopoverHit {
     Egress(EgressMode),
     ToggleBackgroundPin,
     ToggleWasiLite,
+    ToggleComputeGpu,
     PurgeAot,
     OpenGpuMenu,
     GpuRow(usize),
@@ -431,12 +433,13 @@ pub struct SecurityPopoverLayout {
     pub egress_airgap: RectF,
     pub bg_pin_btn: RectF,
     pub wasi_lite_btn: RectF,
+    pub compute_gpu_btn: RectF,
     pub purge_aot_btn: RectF,
     pub gpu_btn: RectF,
 }
 
 pub const SECURITY_POPOVER_W: f32 = 324.0;
-pub const SECURITY_POPOVER_H: f32 = 336.0;
+pub const SECURITY_POPOVER_H: f32 = 378.0;
 
 pub fn security_popover_layout(
     win_w: u32,
@@ -496,9 +499,15 @@ pub fn security_popover_layout(
         w: inner_w,
         h: 34.0,
     };
+    let compute_gpu_btn = RectF {
+        x: pad,
+        y: 288.0,
+        w: inner_w,
+        h: 34.0,
+    };
     let purge_aot_btn = RectF {
         x: pad,
-        y: (ph - 44.0).max(256.0),
+        y: (ph - 44.0).max(328.0),
         w: inner_w,
         h: 30.0,
     };
@@ -516,6 +525,7 @@ pub fn security_popover_layout(
         egress_airgap,
         bg_pin_btn,
         wasi_lite_btn,
+        compute_gpu_btn,
         purge_aot_btn,
         gpu_btn: RectF {
             x: close_btn.x - 89.0,
@@ -556,6 +566,8 @@ pub fn hit_test_security_popover(
         SecurityPopoverHit::ToggleBackgroundPin
     } else if layout.wasi_lite_btn.contains(lx, ly) {
         SecurityPopoverHit::ToggleWasiLite
+    } else if layout.compute_gpu_btn.contains(lx, ly) {
+        SecurityPopoverHit::ToggleComputeGpu
     } else if layout.purge_aot_btn.contains(lx, ly) {
         SecurityPopoverHit::PurgeAot
     } else {
@@ -958,6 +970,19 @@ pub fn render_security_popover_rgba(
         },
         spec.wasi_lite_enabled,
         hover == Some(SecurityPopoverHit::ToggleWasiLite),
+    );
+
+    draw_toggle_row(
+        &mut c,
+        layout.compute_gpu_btn,
+        "Perfil GPU Compute (2 GiB)",
+        if spec.compute_gpu_enabled {
+            "ACTIVO"
+        } else {
+            "OFF"
+        },
+        spec.compute_gpu_enabled,
+        hover == Some(SecurityPopoverHit::ToggleComputeGpu),
     );
 
     // Botón destructivo discreto: purgar caché AOT (pide confirmación).

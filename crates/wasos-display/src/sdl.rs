@@ -1605,6 +1605,9 @@ impl SdlWindow {
                                 SecurityPopoverHit::ToggleWasiLite => {
                                     out.push(DisplayEvent::ToggleWasiLite);
                                 }
+                                SecurityPopoverHit::ToggleComputeGpu => {
+                                    out.push(DisplayEvent::ToggleComputeGpu);
+                                }
                                 SecurityPopoverHit::PurgeAot => {
                                     out.push(DisplayEvent::CloseSecurityPopover);
                                     out.push(DisplayEvent::PurgeAotCache);
@@ -2974,6 +2977,7 @@ mod tests {
             local_ports: vec![],
             fs_grants: 0,
             wasi_lite_enabled: false,
+            compute_gpu_enabled: false,
             aot_cache_enabled: false,
             gpu_available: true,
             gpu_rows: None,

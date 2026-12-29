@@ -91,6 +91,7 @@ fn desktop_step_marks_error_and_clears_confirm() {
         has_gpu_scene: false,
         gpu_scene_dirty: false,
         heavy_profile: false,
+        compute_gpu_enabled: false,
         suspended: false,
     };
     let mut pending_confirm = Some(PendingHostConfirm::ExternalNav(
@@ -180,6 +181,7 @@ fn desktop_pending_frame_progress() {
         has_gpu_scene: false,
         gpu_scene_dirty: false,
         heavy_profile: false,
+        compute_gpu_enabled: false,
         suspended: false,
     };
 
@@ -215,6 +217,7 @@ fn desktop_pending_frame_progress() {
         has_gpu_scene: false,
         gpu_scene_dirty: false,
         heavy_profile: false,
+        compute_gpu_enabled: false,
         suspended: false,
     };
 
@@ -308,6 +311,7 @@ fn desktop_late_frame_attack() {
         has_gpu_scene: false,
         gpu_scene_dirty: false,
         heavy_profile: false,
+        compute_gpu_enabled: false,
         suspended: false,
     };
 
@@ -359,6 +363,7 @@ fn desktop_tab_gpu_circuit_breaker_halts_and_resets() {
         has_gpu_scene: false,
         gpu_scene_dirty: false,
         heavy_profile: false,
+        compute_gpu_enabled: false,
         suspended: false,
     };
 
@@ -454,6 +459,7 @@ fn desktop_memory_budget_denial_blocks_resume_and_heavy_profile() {
             has_gpu_scene: false,
             gpu_scene_dirty: false,
             heavy_profile: false,
+            compute_gpu_enabled: false,
             suspended: !load_now,
         }
     };
@@ -654,6 +660,7 @@ fn desktop_nav_back_blocked_in_loopback_only_destroys_stale_instance_without_wro
         has_gpu_scene: false,
         gpu_scene_dirty: false,
         heavy_profile: false,
+        compute_gpu_enabled: false,
         suspended: false,
     };
 

@@ -444,6 +444,7 @@ pub(super) fn open_desktop_tab(
         has_gpu_scene: false,
         gpu_scene_dirty: false,
         heavy_profile: false,
+        compute_gpu_enabled: false,
         suspended: false,
     })
 }
