@@ -388,8 +388,14 @@ fn gw02_batch_boundaries() {
 fn cmp01_compute_profile_limits() {
     let profile = GpuLimits::compute_profile().validate().unwrap();
     assert_eq!(profile.max_buffer_bytes, 256 * 1024 * 1024);
-    assert_eq!(profile.max_session_vram_bytes, 2 * 1024 * 1024 * 1024);
-    assert_eq!(profile.max_total_vram_bytes, 4 * 1024 * 1024 * 1024);
+    assert_eq!(
+        profile.max_session_vram_bytes,
+        wasos_protocol::GPU_COMPUTE_MAX_SESSION_VRAM_BYTES
+    );
+    assert_eq!(
+        profile.max_total_vram_bytes,
+        wasos_protocol::GPU_COMPUTE_MAX_TOTAL_VRAM_BYTES
+    );
     assert_eq!(profile.max_compute_dispatches_per_frame, 256);
     assert_eq!(profile.max_workgroups_per_dim, 4096);
     assert_eq!(profile.max_total_workgroups_per_frame, 262_144);

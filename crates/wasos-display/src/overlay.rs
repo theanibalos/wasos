@@ -975,7 +975,7 @@ pub fn render_security_popover_rgba(
     draw_toggle_row(
         &mut c,
         layout.compute_gpu_btn,
-        "Perfil GPU Compute (2 GiB)",
+        "Perfil GPU Compute (16 GiB)",
         if spec.compute_gpu_enabled {
             "ACTIVO"
         } else {

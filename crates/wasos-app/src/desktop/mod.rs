@@ -1574,7 +1574,7 @@ fn run_window_once(
                             Ok(_) => {
                                 active_tab.compute_gpu_enabled = true;
                                 active_tab.alert = Some(
-                                    "GPU COMPUTE ACTIVO (256 MiB/buf, 2 GiB VRAM, Ctrl+Shift+G)"
+                                    "GPU COMPUTE ACTIVO (256 MiB/buf, hasta 16 GiB VRAM, Ctrl+Shift+G)"
                                         .to_owned(),
                                 );
                             }

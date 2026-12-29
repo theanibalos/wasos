@@ -34,8 +34,14 @@ pub const GPU_HEAVY_MAX_TOTAL_WORKGROUPS_PER_FRAME: u64 = 65_536;
 /// Límites de readback acotado y perfil de cómputo consentido (CMP01).
 pub const GPU_MAX_READBACK_BYTES: usize = 4 * 1024 * 1024;
 pub const GPU_COMPUTE_MAX_BUFFER_BYTES: usize = 256 * 1024 * 1024;
-pub const GPU_COMPUTE_MAX_SESSION_VRAM_BYTES: usize = 2 * 1024 * 1024 * 1024;
-pub const GPU_COMPUTE_MAX_TOTAL_VRAM_BYTES: usize = 4 * 1024 * 1024 * 1024;
+#[cfg(target_pointer_width = "64")]
+pub const GPU_COMPUTE_MAX_SESSION_VRAM_BYTES: usize = 16 * 1024 * 1024 * 1024;
+#[cfg(not(target_pointer_width = "64"))]
+pub const GPU_COMPUTE_MAX_SESSION_VRAM_BYTES: usize = 1024 * 1024 * 1024;
+#[cfg(target_pointer_width = "64")]
+pub const GPU_COMPUTE_MAX_TOTAL_VRAM_BYTES: usize = 24 * 1024 * 1024 * 1024;
+#[cfg(not(target_pointer_width = "64"))]
+pub const GPU_COMPUTE_MAX_TOTAL_VRAM_BYTES: usize = 2 * 1024 * 1024 * 1024;
 pub const GPU_COMPUTE_MAX_DISPATCHES_PER_FRAME: usize = 256;
 pub const GPU_COMPUTE_MAX_WORKGROUPS_PER_DIM: u32 = 4096;
 pub const GPU_COMPUTE_MAX_TOTAL_WORKGROUPS_PER_FRAME: u64 = 262_144;
