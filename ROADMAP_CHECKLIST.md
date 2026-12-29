@@ -14,9 +14,7 @@ Cerrada tras `REL06` (aprobación humana el 2026-12-27 para `linux-x86_64-third-
 
 ## Gateway GPU con WebGPU y extensiones WasOS
 
-[Fichas y verificación por ID](docs/ENTREGAS.md#gateway-gpu). Adelanto autorizado mientras GP09 sigue abierto. Validar el gateway en AMD y NVIDIA físicas. Intel queda sin cobertura y pendiente en GP09 hasta disponer de hardware. GW01 usa GP07–08 y Aurora. GW08 no depende de CMP01 (el caso de caída durante `read_buffer` se verifica en CMP01). Cerrar cada ID de forma secuencial antes de abrir el siguiente. Cada fila exige caso válido, ataque, comparación de rendimiento, retirada y evidencia. No integrar si amplía la superficie de ataque, reduce el rendimiento o falta evidencia para decidir.
-
-- [ ] **GW09 · Compatibilidad real** (bloqueado por upstream `egui-wgpu 0.38.1`). Renderizar una interfaz con `egui-wgpu` sin modificar su renderizador.
+Cerrado el 2026-12-29 (`GW01`–`GW08B` y `GW10` verificados en Debian/Xeon y en AMD Radeon / NVIDIA GTX 1650 físicas; [fichas](docs/ENTREGAS.md#gateway-gpu)). `GW09` (`egui-wgpu 0.38.1`) se retiró porque su código llama incondicionalmente a `wgpu::web_sys::window()` en `wasm32`, inyectando imports `__wbindgen_*` rechazados por WasOS; `egui-wasos` sigue cubriendo el caso de interfaz.
 
 ## Estable · Validaciones tras REL06
 
