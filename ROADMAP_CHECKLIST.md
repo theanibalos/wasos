@@ -16,16 +16,7 @@ Cerrada tras `REL06` (aprobación humana el 2026-12-27 para `linux-x86_64-third-
 
 [Fichas y verificación por ID](docs/ENTREGAS.md#gateway-gpu). Adelanto autorizado mientras GP09 sigue abierto. Validar el gateway en AMD y NVIDIA físicas. Intel queda sin cobertura y pendiente en GP09 hasta disponer de hardware. GW01 usa GP07–08 y Aurora. GW08 no depende de CMP01 (el caso de caída durante `read_buffer` se verifica en CMP01). Cerrar cada ID de forma secuencial antes de abrir el siguiente. Cada fila exige caso válido, ataque, comparación de rendimiento, retirada y evidencia. No integrar si amplía la superficie de ataque, reduce el rendimiento o falta evidencia para decidir.
 
-- [ ] **GW02 · Formato GPU único** (en curso, [evidencia](docs/evidence/GW02.md)). Sustituir el formato anterior, migrar productores y rechazar lotes obsoletos sin traducirlos.
-- [ ] **GW03 · Capacidades por sesión** (verificado en VM, [evidencia](docs/evidence/GW03.md)). Conceder únicamente funciones y límites disponibles y autorizados.
-- [ ] **GW04 · Envío acotado** (verificado en VM, [evidencia](docs/evidence/GW04.md)). Aplicar el límite de bytes antes de copiar o reservar en cada frontera del envío.
-- [ ] **GW05 · Adaptador Rust** (verificado en VM, [evidencia](docs/evidence/GW05.md)). Renderizar un triángulo con `wgpu-wasos` desde WASM por el proveedor 22.
-- [ ] **GW06 · Instancias** (verificado en VM, [evidencia](docs/evidence/GW06.md)). Dibujar geometría repetida con un envío agrupado y trabajo acotado.
-- [ ] **GW07 · Extensión de vídeo** (verificado en VM, [evidencia](docs/evidence/GW07.md)). Componer planos de vídeo de solo lectura y dibujo estándar en el mismo lote.
-- [ ] **GW08 · Pérdida del dispositivo** (verificado en VM, sin bloqueo de CMP01, [evidencia](docs/evidence/GW08.md)). Invalidar recursos y operaciones pendientes sin interrumpir una sesión sana.
-- [ ] **GW08B · Recursos y errores en wgpu-wasos** (verificado en VM, [evidencia](docs/evidence/GW08B.md)). Ampliar el adaptador a bind groups, uniforms, texturas, samplers, profundidad, layouts de vértices flexibles y ámbitos de error recuperables antes de integrar librerías externas.
 - [ ] **GW09 · Compatibilidad real** (bloqueado por upstream `egui-wgpu 0.38.1`). Renderizar una interfaz con `egui-wgpu` sin modificar su renderizador.
-- [ ] **GW10 · Retirada de la API GPU anterior** (verificado en VM, [evidencia](docs/evidence/GW10.md)). Requiere que GW07 y GW08B cubran las operaciones usadas por los consumidores actuales; migrar el resto y verificar que solo se distribuye la interfaz nueva con sus extensiones.
 
 ## Estable · Validaciones tras REL06
 

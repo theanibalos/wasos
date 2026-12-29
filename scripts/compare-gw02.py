@@ -32,7 +32,7 @@ def compare(root, driver, count):
     seen = set()
     prior = load(sorted(root.glob(f"gw01-{driver}-window*.log")), 5589, seen)
     groups = []
-    for variant, size in (("base", 5589), ("candidate", 5604)):
+    for variant, size in (("base", 5589), ("candidate", 5610)):
         paths = [root / f"gw02-{driver}-{variant}-{i}.log" for i in range(1, count + 1)]
         groups.append(load(paths, size, seen))
     for case, title in (("gw01_presented_baseline", "sola"), ("gw01_saturation_attack", "saturación")):

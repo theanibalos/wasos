@@ -1,6 +1,6 @@
 # GW08B · Recursos y errores en `wgpu-wasos`
 
-En curso — verificado en Debian/Xeon (`d57eb53`), pendiente de validación física en AMD/NVIDIA.
+Cerrado (29 de diciembre de 2026) — verificado en Debian/Xeon y hardware físico AMD Radeon / NVIDIA GTX 1650.
 
 ## Propiedad y archivos
 
@@ -25,3 +25,9 @@ Ampliar `sdk/wgpu-wasos` sobre el protocolo binario vigente `0x82` (sin nuevos i
 - `write_texture` mantiene un buffer sombra en RAM del guest porque `gpu_write_texture` sube la textura completa; añadir sub-rectángulos al transporte reduciría RAM/IPC en atlas grandes.
 - El techo de 256 instancias en `0x82` se conserva por ahora.
 - **Nota sobre `GW09`:** `egui-wgpu 0.38.1` llama a `wgpu::web_sys::window()` en `wasm32` (`setup.rs:110`) e inyecta 7 imports `__wbindgen_*` que Wasmtime rechaza con `ForbiddenImport`. Se retiraron `web-compat` y `sdk/wgpu-wasos/ui` para mantener cero `web-sys` en el SDK activo.
+
+## Verificación física local (29 de diciembre de 2026)
+
+- **AMD Radeon** (`radeon_icd.json`, `target/gw-local-amd-short.log`): `gw02_` **3/3**, `gw01_` **2/2**, `gateway::` **16/16**, `gpu_window_desktop_apps` **1/1**.
+- **NVIDIA GTX 1650** (`nvidia_icd.json`, `target/gw-local-nvidia-short.log`): `gw02_` **3/3**, `gw01_` **2/2**, `gateway::` **16/16**, `gpu_window_desktop_apps` **1/1**.
+- Serie física sostenida de **5 pares × 60 s** sin cuelgues ni regresiones en [GW02](GW02.md).
