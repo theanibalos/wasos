@@ -571,7 +571,10 @@ impl AbiInstance {
                 .i32()
                 .and_then(|n| usize::try_from(n).ok())
                 .ok_or(AbiError::InvalidModule)?;
-            let profile = gpu.as_deref().map(|b| b.profile(owner)).unwrap_or_default();
+            let mut profile = gpu.as_deref().map(|b| b.profile(owner)).unwrap_or_default();
+            if media.is_some() && profile.features != 0 {
+                profile.features |= wasos_protocol::GpuProfile::VIDEO;
+            }
             instance
                 .get_memory(&mut store, "memory")
                 .ok_or(AbiError::InvalidModule)?

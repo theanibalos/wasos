@@ -508,3 +508,138 @@ fn gw04_session_limit_before_dispatch() {
     host.close_tab(tab).unwrap();
     host.shutdown();
 }
+
+#[test]
+fn gw08_stale_completion_attack() {
+    let bytes = guest("gateway-triangle");
+    let host = wasos_app::boot_desktop().unwrap();
+    let t1 = host
+        .open_tab(VerifiedOrigin::local("gen1").unwrap())
+        .unwrap();
+    let s1 = host.tab_session(t1).unwrap();
+    let surf1 = host
+        .create_tab_surface(t1, Rect::new(0, 56, 64, 64).unwrap())
+        .unwrap();
+    host.activate_tab(t1).unwrap();
+    let app1 = host.spawn_abi_app(s1, &bytes, 64, 64).unwrap();
+    assert!(
+        host.step_interactive_session(s1, app1, surf1, 16, 16)
+            .unwrap()
+            .gpu_submitted
+    );
+    // Matar el auxiliar y reabrir una segunda sesión sana en la nueva generación.
+    assert!(host.kill_gpu_child());
+    host.close_tab(t1).unwrap();
+    host.recover_gpu_child();
+
+    let t2 = host
+        .open_tab(VerifiedOrigin::local("gen2").unwrap())
+        .unwrap();
+    let s2 = host.tab_session(t2).unwrap();
+    assert_ne!(s1, s2);
+    let surf2 = host
+        .create_tab_surface(t2, Rect::new(0, 56, 64, 64).unwrap())
+        .unwrap();
+    host.activate_tab(t2).unwrap();
+    let app2 = host.spawn_abi_app(s2, &bytes, 64, 64).unwrap();
+    // La sesión antigua no puede recibir envíos ni consultar perfil tras cerrar.
+    assert_eq!(
+        host.gpu_session_profile(s1, 1, 0, 1),
+        Err(GpuError::PermissionDenied)
+    );
+    assert!(
+        host.step_interactive_session(s2, app2, surf2, 16, 16)
+            .unwrap()
+            .gpu_submitted
+    );
+    let px = host.render_gpu_offscreen(s2, 64, 64).unwrap();
+    assert_eq!(&px[(32 * 64 + 16) * 4..][..4], &[0, 255, 0, 255]);
+    host.close_tab(t2).unwrap();
+    assert_eq!(host.gpu_budget_stats().unwrap().total_vram_bytes, 0);
+    host.shutdown();
+}
+
+#[test]
+fn gw08b_wgpu_resources_and_error_scope() {
+    let bytes = guest("gateway-resources");
+    let host = wasos_app::boot_desktop().unwrap();
+    let tab = host
+        .open_tab(VerifiedOrigin::local("resources").unwrap())
+        .unwrap();
+    let s = host.tab_session(tab).unwrap();
+    let surf = host
+        .create_tab_surface(tab, Rect::new(0, 56, 64, 64).unwrap())
+        .unwrap();
+    host.activate_tab(tab).unwrap();
+    let app = host.spawn_abi_app(s, &bytes, 64, 64).unwrap();
+    assert!(
+        host.step_interactive_session(s, app, surf, 16, 16)
+            .unwrap()
+            .gpu_submitted
+    );
+    let px = host.render_gpu_offscreen(s, 64, 64).unwrap();
+    assert_eq!(&px[(32 * 64 + 32) * 4..][..4], &[0, 255, 0, 255]);
+    host.close_tab(tab).unwrap();
+    assert_eq!(host.gpu_budget_stats().unwrap().total_vram_bytes, 0);
+    host.shutdown();
+}
+
+#[test]
+fn gw08b_wgpu_resource_quota_and_invalid_layout_attack() {
+    let bytes = guest("gateway-attack");
+    let host = wasos_app::boot_desktop().unwrap();
+    let tab = host
+        .open_tab(VerifiedOrigin::local("attack-res").unwrap())
+        .unwrap();
+    let s = host.tab_session(tab).unwrap();
+    let surf = host
+        .create_tab_surface(tab, Rect::new(0, 56, 64, 64).unwrap())
+        .unwrap();
+    host.activate_tab(tab).unwrap();
+    let before = host.gpu_stats().unwrap();
+    let app = host.spawn_abi_app(s, &bytes, 64, 64).unwrap();
+    assert!(
+        !host
+            .step_interactive_session(s, app, surf, 16, 16)
+            .unwrap()
+            .gpu_submitted
+    );
+    assert_eq!(host.gpu_stats().unwrap(), before);
+    host.close_tab(tab).unwrap();
+    assert_eq!(host.gpu_budget_stats().unwrap().total_vram_bytes, 0);
+    host.shutdown();
+}
+
+#[test]
+fn gw10_current_clients() {
+    let sdk_src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/wasos-sdk/src/lib.rs"),
+    )
+    .unwrap();
+    assert!(sdk_src.contains("#[doc(hidden)]\npub mod gpu {"));
+    let host = wasos_app::boot_desktop().unwrap();
+    for pkg in [
+        "gateway-triangle",
+        "gateway-scene",
+        "gateway-resources",
+        "gateway-video",
+    ] {
+        let bytes = guest(pkg);
+        let tab = host.open_tab(VerifiedOrigin::local(pkg).unwrap()).unwrap();
+        let s = host.tab_session(tab).unwrap();
+        let surf = host
+            .create_tab_surface(tab, Rect::new(0, 56, 160, 120).unwrap())
+            .unwrap();
+        host.activate_tab(tab).unwrap();
+        let app = host.spawn_abi_app(s, &bytes, 160, 120).unwrap();
+        assert!(
+            host.step_interactive_session(s, app, surf, 16, 16)
+                .unwrap()
+                .gpu_submitted,
+            "{pkg} no envió comandos GPU"
+        );
+        host.close_tab(tab).unwrap();
+        assert_eq!(host.gpu_budget_stats().unwrap().total_vram_bytes, 0);
+    }
+    host.shutdown();
+}

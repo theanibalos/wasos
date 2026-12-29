@@ -2456,6 +2456,133 @@ mod mp4_fixture_tests {
         assert!(live_children().is_empty());
     }
 
+    fn build_gateway_guest(package: &str) -> Vec<u8> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let target = root.join("target/gateway-guest");
+        let status = std::process::Command::new(env!("CARGO"))
+            .current_dir(&root)
+            .args([
+                "build",
+                "--locked",
+                "--manifest-path",
+                "sdk/wgpu-wasos/Cargo.toml",
+                "-p",
+                package,
+                "--target",
+                "wasm32-unknown-unknown",
+                "--release",
+                "--target-dir",
+            ])
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::read(
+            target
+                .join("wasm32-unknown-unknown/release")
+                .join(format!("{}.wasm", package.replace('-', "_"))),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn gw07_video_extension_overlay() {
+        let _guard = CHILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = FIX_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("wasos-gw07-ok-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mp4 = generate_solid_mp4(&dir, "red.mp4", "red");
+        let helper = helper_binary();
+        let wasm = build_gateway_guest("gateway-video");
+
+        let host = wasos_app::boot().unwrap();
+        let origin = VerifiedOrigin::local("gw07.wasm").unwrap();
+        let tab = host.open_tab(origin.clone()).unwrap();
+        let session = host.tab_session(tab).unwrap();
+        let nav_gen = host
+            .host_navigate(
+                session,
+                origin,
+                wasos_protocol::AppRoute::parse("/gw07.wasm").unwrap(),
+            )
+            .unwrap()
+            .generation;
+        let (_pb, src) = host
+            .media_open_mp4_fixture(session, nav_gen, &mp4, &helper)
+            .unwrap();
+
+        let app = host.spawn_abi_app(session, &wasm, 64, 64).unwrap();
+        let ev = wasos_protocol::AbiEvent {
+            kind: wasos_protocol::AbiEventKind::MouseDown,
+            a: src as u32,
+            b: 0,
+            c: 1,
+        };
+        let rep = host.step_abi_app(session, app, 16, 16, vec![ev]).unwrap();
+        assert!(rep.gpu_submitted);
+        let px = host.render_gpu_offscreen(session, 64, 64).unwrap();
+        // Esquina inferior izquierda: vídeo rojo. Esquina superior derecha: overlay azul.
+        let vid = &px[(48 * 64 + 16) * 4..][..4];
+        let ovl = &px[(8 * 64 + 56) * 4..][..4];
+        assert!(vid[0] > 180 && vid[2] < 80, "video pixel={vid:?}");
+        assert!(ovl[2] > 200 && ovl[0] < 40, "overlay pixel={ovl:?}");
+
+        host.close_tab(tab).unwrap();
+        assert_eq!(host.media_playback_stats().active_playbacks, 0);
+        assert_eq!(host.media_playback_stats().active_plane_textures, 0);
+        assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+        host.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(live_children().is_empty());
+    }
+
+    #[test]
+    fn gw07_video_plane_attack() {
+        let _guard = CHILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = FIX_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("wasos-gw07-atk-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mp4 = generate_solid_mp4(&dir, "red.mp4", "red");
+        let helper = helper_binary();
+        let wasm = build_gateway_guest("gateway-video");
+
+        let host = wasos_app::boot().unwrap();
+        let origin = VerifiedOrigin::local("gw07atk.wasm").unwrap();
+        let tab = host.open_tab(origin.clone()).unwrap();
+        let session = host.tab_session(tab).unwrap();
+        let nav_gen = host
+            .host_navigate(
+                session,
+                origin,
+                wasos_protocol::AppRoute::parse("/gw07atk.wasm").unwrap(),
+            )
+            .unwrap()
+            .generation;
+        let (_pb, src) = host
+            .media_open_mp4_fixture(session, nav_gen, &mp4, &helper)
+            .unwrap();
+
+        let app = host.spawn_abi_app(session, &wasm, 64, 64).unwrap();
+        let ev = wasos_protocol::AbiEvent {
+            kind: wasos_protocol::AbiEventKind::MouseDown,
+            a: src as u32,
+            b: 1,
+            c: 1,
+        };
+        let rep = host.step_abi_app(session, app, 16, 16, vec![ev]).unwrap();
+        assert!(!rep.gpu_submitted);
+
+        host.close_tab(tab).unwrap();
+        assert_eq!(host.media_playback_stats().active_playbacks, 0);
+        assert_eq!(host.media_playback_stats().active_plane_textures, 0);
+        assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
+        host.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(live_children().is_empty());
+    }
+
     fn ffmpeg_has_encoder(name: &str) -> bool {
         let Ok(out) = std::process::Command::new("ffmpeg")
             .args(["-hide_banner", "-encoders"])

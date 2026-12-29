@@ -39,19 +39,34 @@ impl DeviceInterface for Context {
         &self,
         desc: &wgpu::BindGroupLayoutDescriptor<'_>,
     ) -> DispatchBindGroupLayout {
-        self.reject();
-        DispatchBindGroupLayout::custom(Rejected)
+        if desc.entries.is_empty() || desc.entries.len() > 8 {
+            self.reject();
+            return DispatchBindGroupLayout::custom(Rejected);
+        }
+        DispatchBindGroupLayout::custom(BindGroupLayout {
+            _entry_count: desc.entries.len(),
+        })
     }
     fn create_bind_group(&self, desc: &wgpu::BindGroupDescriptor<'_>) -> DispatchBindGroup {
-        self.reject();
-        DispatchBindGroup::custom(Rejected)
+        DispatchBindGroup::custom(self.bind_group(desc))
     }
     fn create_pipeline_layout(
         &self,
         desc: &wgpu::PipelineLayoutDescriptor<'_>,
     ) -> DispatchPipelineLayout {
-        self.reject();
-        DispatchPipelineLayout::custom(Rejected)
+        if desc.bind_group_layouts.len() > 2 || desc.immediate_size != 0 {
+            self.reject();
+            return DispatchPipelineLayout::custom(Rejected);
+        }
+        for l in desc.bind_group_layouts {
+            if l.is_none_or(|b| b.as_custom::<BindGroupLayout>().is_none()) {
+                self.reject();
+                return DispatchPipelineLayout::custom(Rejected);
+            }
+        }
+        DispatchPipelineLayout::custom(PipelineLayout {
+            group_count: desc.bind_group_layouts.len(),
+        })
     }
     fn create_render_pipeline(
         &self,
@@ -84,8 +99,7 @@ impl DeviceInterface for Context {
         DispatchBuffer::custom(self.buffer(desc))
     }
     fn create_texture(&self, desc: &wgpu::TextureDescriptor<'_>) -> DispatchTexture {
-        self.reject();
-        DispatchTexture::custom(Texture { ctx: self.clone() })
+        DispatchTexture::custom(self.texture(desc))
     }
     fn create_external_texture(
         &self,
@@ -108,7 +122,9 @@ impl DeviceInterface for Context {
         DispatchTlas::custom(Rejected)
     }
     fn create_sampler(&self, desc: &wgpu::SamplerDescriptor<'_>) -> DispatchSampler {
-        self.reject();
+        if desc.compare.is_some() || desc.anisotropy_clamp != 1 {
+            self.reject();
+        }
         DispatchSampler::custom(Rejected)
     }
     fn create_query_set(&self, desc: &wgpu::QuerySetDescriptor<'_>) -> DispatchQuerySet {
@@ -133,19 +149,30 @@ impl DeviceInterface for Context {
     }
     fn set_device_lost_callback(&self, device_lost_callback: BoxDeviceLostCallback) {
         *self.0.lost.0.lock().unwrap() = Some(device_lost_callback);
-        if self.status() == Err(Error::DeviceLost) {
+        if self.is_lost() {
             self.lose(wgpu::DeviceLostReason::Unknown)
         }
     }
     fn on_uncaptured_error(&self, handler: Arc<dyn wgpu::UncapturedErrorHandler>) {
-        self.reject()
+        *self.0.uncaptured.0.lock().unwrap() = Some(handler);
     }
     fn push_error_scope(&self, filter: wgpu::ErrorFilter) -> u32 {
-        self.reject();
-        0
+        let id = self.0.next_scope_id.fetch_add(1, Ordering::Relaxed);
+        self.0.error_scopes.lock().unwrap().push(ErrorScope {
+            id,
+            filter,
+            captured: None,
+        });
+        id
     }
     fn pop_error_scope(&self, index: u32) -> Pin<Box<dyn PopErrorScopeFuture>> {
-        Box::pin(std::future::ready(None))
+        let mut scopes = self.0.error_scopes.lock().unwrap();
+        let err = if let Some(pos) = scopes.iter().rposition(|s| s.id == index) {
+            scopes.remove(pos).captured
+        } else {
+            None
+        };
+        Box::pin(std::future::ready(err))
     }
     unsafe fn start_graphics_debugger_capture(&self) {
         self.reject();
@@ -222,7 +249,7 @@ impl QueueInterface for Context {
         data_layout: wgpu::TexelCopyBufferLayout,
         size: wgpu::Extent3d,
     ) {
-        self.reject()
+        self.upload_texture(texture, data, data_layout, size)
     }
     fn submit(&self, command_buffers: &mut dyn Iterator<Item = DispatchCommandBuffer>) -> u64 {
         self.submit_batch(command_buffers)
@@ -289,9 +316,14 @@ impl TextureInterface for Texture {
     fn create_view(&self, desc: &wgpu::TextureViewDescriptor<'_>) -> DispatchTextureView {
         DispatchTextureView::custom(self.clone())
     }
-    fn destroy(&self) {}
+    fn destroy(&self) {
+        match &self.kind {
+            TextureKind::Image(im) => im.res.release(),
+            TextureKind::ReadOnlyExternal { .. } => self.ctx.reject(),
+            TextureKind::Surface => {}
+        }
+    }
 }
-impl BindGroupInterface for Rejected {}
 impl RenderPipelineInterface for Pipeline {
     fn get_bind_group_layout(&self, index: u32) -> DispatchBindGroupLayout {
         DispatchBindGroupLayout::custom(Rejected)
@@ -405,7 +437,11 @@ impl RenderPassInterface for Pass {
         bind_group: Option<&DispatchBindGroup>,
         offsets: &[wgpu::DynamicOffset],
     ) {
-        self.encoder.ctx.reject()
+        if !offsets.is_empty() {
+            self.encoder.ctx.reject();
+            return;
+        }
+        self.bind_group(index, bind_group)
     }
     fn set_index_buffer(
         &mut self,

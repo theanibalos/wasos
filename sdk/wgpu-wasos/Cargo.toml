@@ -1,5 +1,5 @@
 [workspace]
-members = ["triangle","scene","reference","attack"]
+members = ["triangle","scene","reference","attack","resources","video"]
 resolver = "2"
 
 [package]

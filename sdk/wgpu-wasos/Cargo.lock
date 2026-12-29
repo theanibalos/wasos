@@ -149,6 +149,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gateway-resources"
+version = "0.1.0"
+dependencies = [
+ "wasos-sdk",
+ "wgpu-wasos",
+]
+
+[[package]]
 name = "gateway-scene"
 version = "0.1.0"
 dependencies = [
@@ -158,6 +166,14 @@ dependencies = [
 
 [[package]]
 name = "gateway-triangle"
+version = "0.1.0"
+dependencies = [
+ "wasos-sdk",
+ "wgpu-wasos",
+]
+
+[[package]]
+name = "gateway-video"
 version = "0.1.0"
 dependencies = [
  "wasos-sdk",

@@ -1142,7 +1142,9 @@ pub mod media {
     }
 }
 
-/// API GPU opcional (`gpu_*`, WGSL/wgpu).
+/// Transporte interno GPU (`gpu_*`, protocolo `0x82`) reservado para `wgpu-wasos`.
+/// La API pública recomendada de GPU es el crate `wgpu-wasos`.
+#[doc(hidden)]
 pub mod gpu {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     #[repr(i32)]
