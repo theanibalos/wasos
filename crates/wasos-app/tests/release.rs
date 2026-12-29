@@ -405,6 +405,13 @@ fn prepare_package_bins(dir: &Path) {
         profile_dir.display()
     );
     std::fs::copy(&abi_child, dir.join("wasos-abi-child")).expect("copiar wasos-abi-child");
+    let gpu_child = profile_dir.join("wasos-gpu-child");
+    assert!(
+        gpu_child.is_file(),
+        "falta wasos-gpu-child en {}",
+        profile_dir.display()
+    );
+    std::fs::copy(&gpu_child, dir.join("wasos-gpu-child")).expect("copiar wasos-gpu-child");
     let media_candidate = profile_dir
         .parent()
         .map(|p| p.join("wasos-media-helper"))
@@ -419,7 +426,12 @@ fn prepare_package_bins(dir: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        for name in ["wasos-desktop", "wasos-abi-child", "wasos-media-helper"] {
+        for name in [
+            "wasos-desktop",
+            "wasos-abi-child",
+            "wasos-gpu-child",
+            "wasos-media-helper",
+        ] {
             let p = dir.join(name);
             let mut perms = std::fs::metadata(&p).unwrap().permissions();
             perms.set_mode(0o755);
@@ -475,7 +487,11 @@ fn release_package_profile() {
         serde_json::from_slice(&std::fs::read(root.join("scripts/release-profile.json")).unwrap())
             .unwrap();
     assert_eq!(report["provider_ids"], profile["providers"]["desktop_ids"]);
-    for name in ["wasos-desktop", "wasos-abi-child", "wasos-media-helper"] {
+    let required_bins = profile["binaries"]["required"]
+        .as_array()
+        .expect("binaries.required en release-profile.json");
+    for name_val in required_bins {
+        let name = name_val.as_str().expect("nombre binario válido");
         let sha = report["binaries"][name]["sha256"].as_str().unwrap();
         assert_eq!(sha.len(), 64);
     }
@@ -537,6 +553,11 @@ fn release_package_tampered() {
         (
             "abi",
             "wasos-v0.2.2-test-linux-x86_64/wasos-abi-child",
+            "FILE_TAMPERED",
+        ),
+        (
+            "gpu",
+            "wasos-v0.2.2-test-linux-x86_64/wasos-gpu-child",
             "FILE_TAMPERED",
         ),
         (
@@ -1169,4 +1190,30 @@ fn gpu_adapter_invalid_rejected() {
         .output()
         .unwrap();
     assert_eq!(dup.status.code(), Some(2));
+}
+
+#[test]
+fn gpu_child_invalid_args_fail_closed_attack() {
+    let app_bin = Path::new(env!("CARGO_BIN_EXE_wasos-app"));
+    let profile_dir = app_bin.parent().expect("profile dir");
+    let gpu_child = profile_dir.join("wasos-gpu-child");
+    assert!(
+        gpu_child.is_file(),
+        "falta wasos-gpu-child en {}",
+        profile_dir.display()
+    );
+    for args in [
+        &[][..],
+        &["--desktop"][..],
+        &["--abi-child"][..],
+        &["--gpu-child", "extra"][..],
+        &["--list-gpus", "extra"][..],
+    ] {
+        let out = Command::new(&gpu_child).args(args).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "wasos-gpu-child debe rechazar args {args:?} con código 2"
+        );
+    }
 }

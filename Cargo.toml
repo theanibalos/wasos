@@ -12,3 +12,5 @@ debug = 0
 
 [profile.release]
 strip = "symbols"
+lto = "thin"
+codegen-units = 1

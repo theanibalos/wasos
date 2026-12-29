@@ -82,6 +82,9 @@ pub(crate) trait GpuBackend: GpuBridge {
     fn session_vram_bytes(&self, _session: SessionId) -> usize {
         0
     }
+    fn session_has_handles(&self, _session: SessionId) -> bool {
+        false
+    }
     fn session_limits(&self, _session: SessionId) -> wasos_protocol::GpuLimits {
         wasos_protocol::GpuLimits::default()
     }

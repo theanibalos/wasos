@@ -451,6 +451,19 @@ fn tab_budget_ram_bytes(host: &Host, tab: &DesktopTab) -> usize {
         .unwrap_or(wasos_protocol::ABI_DEFAULT_MEMORY_BYTES)
 }
 
+fn reclaim_paused_tab_slots(
+    host: &Host,
+    tab: &DesktopTab,
+    bg_scheduler: &wasos_protocol::BackgroundTabScheduler,
+) {
+    if bg_scheduler.policy() == wasos_protocol::BackgroundTabPolicy::Pause
+        && !bg_scheduler.is_pinned(tab.tab)
+        && let Some(inst) = tab.instance
+    {
+        let _ = host.reclaim_abi_app_shared_slots(tab.session, inst);
+    }
+}
+
 fn suspend_desktop_tab(
     host: &Host,
     tab: &mut DesktopTab,
@@ -1219,6 +1232,9 @@ fn run_window_once(
                             host_dialog,
                             active_pick.is_some(),
                         );
+                        if idx != active_idx {
+                            reclaim_paused_tab_slots(&host, &tabs[active_idx], &bg_scheduler);
+                        }
                         active_idx = idx;
                         let target_id = tabs[active_idx].tab;
                         mem_budget.touch(target_id);
@@ -1275,6 +1291,7 @@ fn run_window_once(
                         String::new(),
                     ) {
                         Ok(new_tab) => {
+                            reclaim_paused_tab_slots(&host, &tabs[active_idx], &bg_scheduler);
                             tabs.push(new_tab);
                             active_idx = tabs.len() - 1;
                             let _ = host.activate_tab(tabs[active_idx].tab);
@@ -1301,6 +1318,7 @@ fn run_window_once(
                     let blank_origin = VerifiedOrigin::local("blank.wasm").unwrap();
                     match open_desktop_tab(&host, cfg, blank_origin, source_label, String::new()) {
                         Ok(new_tab) => {
+                            reclaim_paused_tab_slots(&host, &tabs[active_idx], &bg_scheduler);
                             let insert_idx = active_idx + 1;
                             tabs.insert(insert_idx, new_tab);
                             active_idx = insert_idx;
@@ -1604,6 +1622,7 @@ fn run_window_once(
                             host_dialog,
                             active_pick.is_some(),
                         );
+                        reclaim_paused_tab_slots(&host, &tabs[active_idx], &bg_scheduler);
                         active_idx = (active_idx + 1) % tabs.len();
                         let _ = host.activate_tab(tabs[active_idx].tab);
                     }
@@ -1620,6 +1639,7 @@ fn run_window_once(
                             host_dialog,
                             active_pick.is_some(),
                         );
+                        reclaim_paused_tab_slots(&host, &tabs[active_idx], &bg_scheduler);
                         active_idx = (active_idx + tabs.len() - 1) % tabs.len();
                         let _ = host.activate_tab(tabs[active_idx].tab);
                     }

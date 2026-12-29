@@ -47,6 +47,11 @@ fn workspace_copy() -> CopyDir {
         copy.0.join("scripts/gen-ai-context.py"),
     )
     .unwrap();
+    fs::copy(
+        root.join("scripts/release-profile.json"),
+        copy.0.join("scripts/release-profile.json"),
+    )
+    .unwrap();
     copy_tree(&root.join("crates"), &copy.0.join("crates"));
     copy_tree(&root.join("fixtures"), &copy.0.join("fixtures"));
     copy

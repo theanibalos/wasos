@@ -155,6 +155,9 @@ pub(crate) trait AbiBackend {
     fn child_pid(&self, _caller: SessionId, _id: AbiInstanceId) -> Option<u32> {
         None
     }
+    fn reclaim_shared_slots(&self, _caller: SessionId, _id: AbiInstanceId) -> bool {
+        false
+    }
     fn close_session(&mut self, session: SessionId);
     fn clear_all(&mut self);
 }
@@ -292,6 +295,14 @@ impl Host {
         let abi = self.abi.borrow();
         let (_, backend) = abi.as_ref().ok_or(AbiError::Unavailable)?;
         Ok(backend.child_pid(caller, id))
+    }
+
+    pub fn reclaim_abi_app_shared_slots(&self, caller: SessionId, id: AbiInstanceId) -> bool {
+        let abi = self.abi.borrow();
+        let Some((_, backend)) = abi.as_ref() else {
+            return false;
+        };
+        backend.reclaim_shared_slots(caller, id)
     }
 
     pub(super) fn bind_instance_nav(
@@ -796,9 +807,10 @@ impl Host {
                 .borrow_mut()
                 .bindings
                 .remove(&(caller.0, id.0));
-            if self.abi_session_instances(caller).unwrap_or(0) == 0
-                && !self.media_has_active_gpu_playback(caller)
+            let no_remaining_instances = self.abi_session_instances(caller).unwrap_or(0) == 0;
+            if !self.media_has_active_gpu_playback(caller)
                 && let Some((_, gpu)) = self.gpu.borrow_mut().as_mut()
+                && (no_remaining_instances || !gpu.session_has_handles(caller))
             {
                 gpu.close_session(caller);
             }

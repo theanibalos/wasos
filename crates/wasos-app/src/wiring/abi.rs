@@ -2171,6 +2171,14 @@ impl crate::AbiBackend for ProcessAbiAdapter {
         self.inner.child_pid(caller, id)
     }
 
+    fn reclaim_shared_slots(
+        &self,
+        caller: wasos_protocol::SessionId,
+        id: wasos_protocol::AbiInstanceId,
+    ) -> bool {
+        self.inner.reclaim_instance_shared_slots(caller, id)
+    }
+
     fn close_session(&mut self, session: wasos_protocol::SessionId) {
         self.owned.retain(|_, entry| entry.owner != session);
         self.inner.close_session(session);

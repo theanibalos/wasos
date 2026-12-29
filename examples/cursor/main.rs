@@ -29,6 +29,7 @@ struct State {
     pos_x: i32,
     pos_y: i32,
     clicked: bool,
+    dirty: bool,
     fb: [u8; WIDTH * HEIGHT * 4],
 }
 
@@ -38,6 +39,7 @@ static STATE: Cell<State> = Cell(UnsafeCell::new(State {
     pos_x: 4,
     pos_y: 4,
     clicked: false,
+    dirty: true,
     fb: [0; WIDTH * HEIGHT * 4],
 }));
 
@@ -61,8 +63,13 @@ pub extern "C" fn wasos_init(width: i32, height: i32) {
         st.pos_x = 4;
         st.pos_y = 4;
         st.clicked = false;
+        st.dirty = true;
     }
 }
+
+// Después de cada frame solo necesitamos nueva entrada o un cambio de ventana.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasos_on_demand() {}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wasos_frame(_dt_ms: i32) {
@@ -78,20 +85,33 @@ pub extern "C" fn wasos_frame(_dt_ms: i32) {
             let a = ev[1] as i32;
             let b = ev[2] as i32;
             if kind == 1 {
-                match a {
-                    1 => st.pos_x = clamp(st.pos_x - 2, 0, max_x),
-                    2 => st.pos_x = clamp(st.pos_x + 2, 0, max_x),
-                    3 => st.pos_y = clamp(st.pos_y - 2, 0, max_y),
-                    4 => st.pos_y = clamp(st.pos_y + 2, 0, max_y),
-                    _ => {}
+                let (nx, ny) = match a {
+                    1 => (clamp(st.pos_x - 2, 0, max_x), st.pos_y),
+                    2 => (clamp(st.pos_x + 2, 0, max_x), st.pos_y),
+                    3 => (st.pos_x, clamp(st.pos_y - 2, 0, max_y)),
+                    4 => (st.pos_x, clamp(st.pos_y + 2, 0, max_y)),
+                    _ => (st.pos_x, st.pos_y),
+                };
+                if nx != st.pos_x || ny != st.pos_y {
+                    st.pos_x = nx;
+                    st.pos_y = ny;
+                    st.dirty = true;
                 }
             } else if kind == 3 || kind == 4 {
-                st.pos_x = clamp(a, 0, max_x);
-                st.pos_y = clamp(b, 0, max_y);
-                if kind == 4 {
-                    st.clicked = true;
+                let nx = clamp(a, 0, max_x);
+                let ny = clamp(b, 0, max_y);
+                let next_clicked = st.clicked || kind == 4;
+                if nx != st.pos_x || ny != st.pos_y || next_clicked != st.clicked {
+                    st.pos_x = nx;
+                    st.pos_y = ny;
+                    st.clicked = next_clicked;
+                    st.dirty = true;
                 }
             }
+        }
+
+        if !st.dirty {
+            return;
         }
 
         let _now = time_now_ms();
@@ -123,5 +143,6 @@ pub extern "C" fn wasos_frame(_dt_ms: i32) {
         }
 
         let _ = surface_present(st.fb.as_ptr() as i32, st.width, st.height);
+        st.dirty = false;
     }
 }

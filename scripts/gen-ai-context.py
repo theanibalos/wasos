@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import glob
+import json
 import re
 import sys
 import tomllib
@@ -455,6 +456,32 @@ def render_context(root: Path, members: list[dict], providers: list[dict]) -> st
             f"| `{p['id']}` | `{cname}` | `{sname}` | {feat_str} | {proto_cell} | {wiring_cell} | {host_cell} | {ext_str} |"
         )
     lines.append("")
+
+    # Binarios auxiliares (fuente única en scripts/release-profile.json)
+    profile_path = root / "scripts/release-profile.json"
+    if profile_path.is_file():
+        try:
+            profile_data = json.loads(profile_path.read_text(encoding="utf-8"))
+            helpers = profile_data.get("binaries", {}).get("helpers", [])
+        except (OSError, json.JSONDecodeError):
+            helpers = []
+        if isinstance(helpers, list) and helpers:
+            lines.append("## Binarios auxiliares")
+            lines.append("")
+            lines.append(
+                "Fuente única: `scripts/release-profile.json` (`binaries.required` / `binaries.helpers`)."
+            )
+            lines.append("")
+            lines.append("| Binario | Origen / Build | Resolución en host |")
+            lines.append("| --- | --- | --- |")
+            for item in helpers:
+                if not isinstance(item, dict):
+                    continue
+                bname = item.get("name", "—")
+                bsource = item.get("source", "—")
+                bresolver = item.get("resolver", "—")
+                lines.append(f"| `{bname}` | `{bsource}` | `{bresolver}` |")
+            lines.append("")
 
     domains = {
         dom

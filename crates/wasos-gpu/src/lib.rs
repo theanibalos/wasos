@@ -527,6 +527,12 @@ impl GpuService {
             .map_or(0, |c| c.vram_bytes)
     }
 
+    pub fn session_has_handles(&self, session: SessionId) -> bool {
+        self.session_counts.get(&session.0).is_some_and(|c| {
+            c.buffers > 0 || c.textures > 0 || c.shaders > 0 || c.pipelines > 0 || c.bind_groups > 0
+        })
+    }
+
     pub fn has_attached_window(&self) -> bool {
         self.presenter.is_some()
     }

@@ -37,6 +37,16 @@
 | `20` | `wasos-worker` | `ProcessAbiManager` | `worker-local`, `worker-process`, `abi` | `crates/wasos-protocol/src/worker.rs` | `crates/wasos-app/src/wiring/worker.rs` | `crates/wasos-app/src/host/worker.rs` | `libc`, `wasmparser`, `wasmtime` |
 | `22` | `wasos-gpu` | `ProcessGpuService` | `gpu` | `crates/wasos-protocol/src/gpu.rs` | `crates/wasos-app/src/wiring/gpu.rs` | `crates/wasos-app/src/host/gpu.rs` | `ash`, `libc`, `wgpu` |
 
+## Binarios auxiliares
+
+Fuente única: `scripts/release-profile.json` (`binaries.required` / `binaries.helpers`).
+
+| Binario | Origen / Build | Resolución en host |
+| --- | --- | --- |
+| `wasos-abi-child` | `crates/wasos-worker (bin)` | `crates/wasos-app/src/wiring/abi.rs` |
+| `wasos-gpu-child` | `crates/wasos-gpu (bin)` | `crates/wasos-app/src/wiring/gpu.rs` |
+| `wasos-media-helper` | `scripts/build-media-helper.sh` | `crates/wasos-app/src/host/media/fixture.rs` |
+
 ## Pruebas por dominio
 
 Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del proveedor. Para casos transversales consultar la ficha del ID.
@@ -50,7 +60,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
 | `data` | `crates/wasos-app/tests/data.rs`, `crates/wasos-data/tests/`, `crates/wasos-protocol/tests/data.rs` |
 | `display` | `crates/wasos-app/tests/display.rs`, `crates/wasos-display/tests/`, `crates/wasos-protocol/tests/display.rs` |
 | `fs` | `crates/wasos-app/tests/fs.rs`, `crates/wasos-app/tests/fs_abi.rs`, `crates/wasos-fs/tests/`, `crates/wasos-protocol/tests/fs.rs` |
-| `gpu` | `crates/wasos-app/tests/gpu.rs`, `crates/wasos-app/tests/gpu_window.rs`, `crates/wasos-gpu/tests/`, `crates/wasos-protocol/tests/gpu.rs` |
+| `gpu` | `crates/wasos-app/tests/gpu.rs`, `crates/wasos-app/tests/gpu/`, `crates/wasos-app/tests/gpu_window.rs`, `crates/wasos-gpu/tests/`, `crates/wasos-protocol/tests/gpu.rs` |
 | `https` | `crates/wasos-app/tests/https.rs`, `crates/wasos-https/tests/`, `crates/wasos-protocol/tests/https.rs` |
 | `input` | `crates/wasos-app/tests/input.rs`, `crates/wasos-app/tests/input_ime_clipboard.rs`, `crates/wasos-input/tests/`, `crates/wasos-protocol/tests/input.rs` |
 | `kernel` | `crates/wasos-kernel/tests/` |
@@ -100,7 +110,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
 - `crates/wasos-app/src/serve.rs`
 - `crates/wasos-app/src/main.rs`
 - `crates/wasos-app/src/host/`:
-  - `abi.rs`: trait `AbiBackend`; pub fn `abi_limits`, `abi_aot_engine_fingerprint`, `session_abi_limits`, `grant_session_heavy_profile`, `set_session_wasi_lite`, `revoke_session_abi_profile` (+12)
+  - `abi.rs`: trait `AbiBackend`; pub fn `abi_limits`, `abi_aot_engine_fingerprint`, `session_abi_limits`, `grant_session_heavy_profile`, `set_session_wasi_lite`, `revoke_session_abi_profile` (+13)
   - `audio.rs`: trait `AudioBackend`; pub fn `has_audio_backend`, `audio_stats`, `audio_drain_stream`, `audio_drain_all`, `set_audio_session_muted`, `toggle_audio_session_muted` (+6)
   - `blocks.rs`: trait `BlocksBackend`; pub fn `blocks_stats`, `blocks_session_bytes`, `read_block`, `set_blocks_async_limits`, `set_blocks_compression_limits`, `blocks_compression_limits` (+25)
   - `browser.rs`: pub fn `navigate_and_load_wasm`, `load_wasm_without_nav`, `load_local_wasm`, `manifest_url_for_app`, `auto_mount_manifest`, `mount_manifest_bytes` (+2)

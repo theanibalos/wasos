@@ -47,7 +47,8 @@ fn probe_command(exe: &std::path::Path) -> Command {
 
 impl Probe {
     fn start() -> Option<Self> {
-        let mut child = probe_command(&std::env::current_exe().ok()?).spawn().ok()?;
+        let exe = crate::wiring::gpu_child_binary().or_else(|| std::env::current_exe().ok())?;
+        let mut child = probe_command(&exe).spawn().ok()?;
         let stdout = child.stdout.take()?;
         let (tx, output) = std::sync::mpsc::channel();
         let probe = Self {

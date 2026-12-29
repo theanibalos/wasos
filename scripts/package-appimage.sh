@@ -82,8 +82,10 @@ if [[ "$USE_DOCKER" -eq 1 ]]; then
     bash -euo pipefail -c '
       cargo build --release --locked -p wasos-app --all-features
       cargo build --release --locked -p wasos-worker --bin wasos-abi-child
+      cargo build --release --locked -p wasos-gpu --bin wasos-gpu-child
       cp /cargo-target/release/wasos-app /cargo-target/wasos-desktop
       cp /cargo-target/release/wasos-abi-child /cargo-target/wasos-abi-child
+      cp /cargo-target/release/wasos-gpu-child /cargo-target/wasos-gpu-child
       ./scripts/build-media-helper.sh
       ./scripts/package-appimage.sh "$VERSION" --skip-build --bin-dir /cargo-target
       chown "$HOST_UID:$HOST_GID" "/work/dist/WasOS-${VERSION}-x86_64.AppImage" /work/dist/SHA256SUMS.txt
@@ -98,6 +100,7 @@ fi
 REQUIRED_FILES=(
   "$BIN_DIR/wasos-desktop"
   "$BIN_DIR/wasos-abi-child"
+  "$BIN_DIR/wasos-gpu-child"
   "$BIN_DIR/wasos-media-helper"
   "LICENSE"
 )
@@ -122,6 +125,7 @@ mkdir -p \
 
 install -m 0755 "$BIN_DIR/wasos-desktop" "$APPDIR/usr/bin/wasos-desktop"
 install -m 0755 "$BIN_DIR/wasos-abi-child" "$APPDIR/usr/bin/wasos-abi-child"
+install -m 0755 "$BIN_DIR/wasos-gpu-child" "$APPDIR/usr/bin/wasos-gpu-child"
 install -m 0755 "$BIN_DIR/wasos-media-helper" "$APPDIR/usr/bin/wasos-media-helper"
 install -m 0644 LICENSE "$APPDIR/usr/share/licenses/wasos/LICENSE"
 
@@ -169,7 +173,7 @@ should_skip_lib() {
 }
 
 echo "Copiando librerias dinamicas necesarias en usr/lib/..."
-for bin in "$APPDIR/usr/bin/wasos-desktop" "$APPDIR/usr/bin/wasos-abi-child" "$APPDIR/usr/bin/wasos-media-helper"; do
+for bin in "$APPDIR/usr/bin/wasos-desktop" "$APPDIR/usr/bin/wasos-abi-child" "$APPDIR/usr/bin/wasos-gpu-child" "$APPDIR/usr/bin/wasos-media-helper"; do
   while IFS= read -r line; do
     lib_path="$(awk '{ if ($2 == "=>") print $3 }' <<< "$line")"
     [[ -n "$lib_path" && -f "$lib_path" ]] || continue
@@ -192,6 +196,7 @@ fi
 patchelf --set-rpath '$ORIGIN/../lib' \
   "$APPDIR/usr/bin/wasos-desktop" \
   "$APPDIR/usr/bin/wasos-abi-child" \
+  "$APPDIR/usr/bin/wasos-gpu-child" \
   "$APPDIR/usr/bin/wasos-media-helper"
 shopt -s nullglob
 for lib in "$APPDIR/usr/lib/"*.so*; do

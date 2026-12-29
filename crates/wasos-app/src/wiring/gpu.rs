@@ -137,18 +137,32 @@ pub(super) fn run_list_gpus_stdout() -> std::process::ExitCode {
     }
 }
 
-fn gpu_child_binary() -> std::path::PathBuf {
-    let exe = std::env::current_exe().expect("ejecutable actual");
-    if let Some(parent) = exe.parent()
-        && parent.file_name().is_some_and(|name| name == "deps")
-        && let Some(profile_dir) = parent.parent()
-    {
-        let candidate = profile_dir.join(format!("wasos-app{}", std::env::consts::EXE_SUFFIX));
-        if candidate.is_file() {
-            return candidate;
+fn resolve_gpu_child_binary_from(exe: &std::path::Path) -> std::path::PathBuf {
+    let child_name = format!("wasos-gpu-child{}", std::env::consts::EXE_SUFFIX);
+    if let Some(parent) = exe.parent() {
+        let sibling = parent.join(&child_name);
+        if sibling.is_file() {
+            return sibling;
+        }
+        if parent.file_name().is_some_and(|name| name == "deps")
+            && let Some(profile_dir) = parent.parent()
+        {
+            let profile_child = profile_dir.join(&child_name);
+            if profile_child.is_file() {
+                return profile_child;
+            }
+            let candidate = profile_dir.join(format!("wasos-app{}", std::env::consts::EXE_SUFFIX));
+            if candidate.is_file() {
+                return candidate;
+            }
         }
     }
-    exe
+    exe.to_path_buf()
+}
+
+pub(crate) fn gpu_child_binary() -> std::path::PathBuf {
+    let exe = std::env::current_exe().expect("ejecutable actual");
+    resolve_gpu_child_binary_from(&exe)
 }
 
 struct ProcessGpuAdapter {
@@ -378,6 +392,10 @@ impl crate::GpuBackend for ProcessGpuAdapter {
 
     fn session_vram_bytes(&self, session: wasos_protocol::SessionId) -> usize {
         self.inner.session_vram_bytes(session)
+    }
+
+    fn session_has_handles(&self, session: wasos_protocol::SessionId) -> bool {
+        self.inner.session_has_handles(session)
     }
 
     fn session_limits(&self, session: wasos_protocol::SessionId) -> wasos_protocol::GpuLimits {
@@ -623,6 +641,10 @@ impl crate::GpuBackend for GpuAdapter {
         self.inner.session_vram_bytes(session)
     }
 
+    fn session_has_handles(&self, session: wasos_protocol::SessionId) -> bool {
+        self.inner.session_has_handles(session)
+    }
+
     fn session_limits(&self, session: wasos_protocol::SessionId) -> wasos_protocol::GpuLimits {
         self.inner.session_limits(session)
     }
@@ -743,5 +765,32 @@ mod tests {
             .unwrap();
         adapter.close_session(owner);
         assert_eq!(adapter.stats().total_vram_bytes, 0);
+    }
+
+    #[test]
+    fn gpu_child_binary_prefers_dedicated_helper() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "wasos-gpu-child-resolve-{}-{stamp}",
+            std::process::id()
+        ));
+        let deps = root.join("deps");
+        std::fs::create_dir_all(&deps).unwrap();
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let test_exe = deps.join(format!("gpu_test{suffix}"));
+        let child_bin = root.join(format!("wasos-gpu-child{suffix}"));
+        std::fs::write(&test_exe, b"test").unwrap();
+        std::fs::write(&child_bin, b"gpu-child").unwrap();
+        assert_eq!(super::resolve_gpu_child_binary_from(&test_exe), child_bin);
+        let sibling_parent = root.join(format!("wasos-desktop{suffix}"));
+        std::fs::write(&sibling_parent, b"desktop").unwrap();
+        assert_eq!(
+            super::resolve_gpu_child_binary_from(&sibling_parent),
+            child_bin
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

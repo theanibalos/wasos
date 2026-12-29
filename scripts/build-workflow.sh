@@ -14,6 +14,7 @@ check_workspace() {
     cargo check --manifest-path sdk/Cargo.toml --workspace --target wasm32-unknown-unknown --locked
     python3 scripts/check-build-profiles.py -v
     python3 scripts/test-dev.py -v
+    python3 scripts/test-docs.py -v
     python3 scripts/test-deps-audit.py -v
     python3 scripts/test-fuzz.py -v
     python3 scripts/check-release-gate.py --quiet
@@ -30,13 +31,15 @@ test_workspace() {
 # El host de pruebas prefiere el hijo del perfil de Cargo. Un test de
 # wasos-app por sí solo no recompila los binarios de wasos-worker.
 case "$1:${2:-}" in
-    browser:*|test:*|gate:*|case:wasos-app)
-        cargo build --locked -p wasos-worker --bin wasos-abi-child ;;
+    browser:*|test:*|fast-gate:*|gate:*|case:wasos-app)
+        cargo build --locked -p wasos-worker --bin wasos-abi-child
+        cargo build --locked -p wasos-gpu --bin wasos-gpu-child ;;
 esac
 case "$1" in
     build)
         cargo build --locked -p wasos-app --all-features
         cargo build --locked -p wasos-worker --bin wasos-abi-child
+        cargo build --locked -p wasos-gpu --bin wasos-gpu-child
         mkdir -p target
         cp "$CARGO_TARGET_DIR/debug/wasos-app" "target/wasos-desktop.$$"
         strip --strip-unneeded "target/wasos-desktop.$$" 2>/dev/null || true
@@ -44,20 +47,31 @@ case "$1" in
         cp "$CARGO_TARGET_DIR/debug/wasos-abi-child" "target/wasos-abi-child.$$"
         strip --strip-unneeded "target/wasos-abi-child.$$" 2>/dev/null || true
         mv "target/wasos-abi-child.$$" target/wasos-abi-child
+        cp "$CARGO_TARGET_DIR/debug/wasos-gpu-child" "target/wasos-gpu-child.$$"
+        strip --strip-unneeded "target/wasos-gpu-child.$$" 2>/dev/null || true
+        mv "target/wasos-gpu-child.$$" target/wasos-gpu-child
         ./scripts/build-media-helper.sh ;;
     release)
         cargo build --release --locked -p wasos-app --all-features
         cargo build --release --locked -p wasos-worker --bin wasos-abi-child
+        cargo build --release --locked -p wasos-gpu --bin wasos-gpu-child
         mkdir -p target
         cp "$CARGO_TARGET_DIR/release/wasos-app" "target/wasos-desktop.$$"
         mv "target/wasos-desktop.$$" target/wasos-desktop
         cp "$CARGO_TARGET_DIR/release/wasos-abi-child" "target/wasos-abi-child.$$"
         mv "target/wasos-abi-child.$$" target/wasos-abi-child
+        cp "$CARGO_TARGET_DIR/release/wasos-gpu-child" "target/wasos-gpu-child.$$"
+        mv "target/wasos-gpu-child.$$" target/wasos-gpu-child
         ./scripts/build-media-helper.sh ;;
     wasm) sh examples/build.sh ;;
     check) check_workspace ;;
     browser) test_browser ;;
     test) test_workspace ;;
+    fast-gate)
+        check_workspace
+        test_browser
+        cargo test --locked -p wasos-app --all-features --test abi_process -- --test-threads=1
+        cargo test --locked -p wasos-app --all-features --test nav --test release ;;
     gate)
         check_workspace
         test_browser

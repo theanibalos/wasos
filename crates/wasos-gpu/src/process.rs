@@ -454,6 +454,10 @@ impl ProcessGpuService {
             .map_or(0, |c| c.vram_bytes)
     }
 
+    pub fn session_has_handles(&self, session: SessionId) -> bool {
+        self.handles.values().any(|(owner, _)| *owner == session)
+    }
+
     pub fn session_limits(&self, session: SessionId) -> GpuLimits {
         self.effective_session_limits(session)
     }
@@ -1321,6 +1325,19 @@ impl GpuBridge for ProcessGpuService {
 
 /// Bucle principal del proceso auxiliar `--gpu-child`.
 pub fn run_gpu_child_stdio() -> ExitCode {
+    // Limita el pool de hilos de llvmpipe (Mesa CPU) en máquinas con muchos núcleos
+    // si el operador no fijó LP_NUM_THREADS. Las GPU físicas ignoran esta variable.
+    if std::env::var_os("LP_NUM_THREADS").is_none() {
+        let cores = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(2);
+        let cap = cores.clamp(1, 4);
+        // SAFETY: `run_gpu_child_stdio` es monohilo al entrar, antes de inicializar
+        // Vulkan/Mesa o lanzar hilos auxiliares.
+        unsafe {
+            std::env::set_var("LP_NUM_THREADS", cap.to_string());
+        }
+    }
     #[cfg(target_os = "linux")]
     let mut shm_child = shm::GpuShmChild::adopt_from_fd3();
     #[cfg(target_os = "linux")]

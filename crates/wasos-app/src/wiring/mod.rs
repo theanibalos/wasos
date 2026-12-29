@@ -1,5 +1,5 @@
 use crate::Host;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use wasos_kernel::Kernel;
 use wasos_protocol::{DuplicateProvider, Executor, Provider};
@@ -146,6 +146,13 @@ pub fn run_list_gpus() -> ExitCode {
     #[allow(unreachable_code)]
     ExitCode::from(2)
 }
+#[allow(dead_code)]
+pub(crate) fn gpu_child_binary() -> Option<PathBuf> {
+    #[cfg(feature = "gpu")]
+    return Some(gpu::gpu_child_binary());
+    #[allow(unreachable_code)]
+    None
+}
 pub fn verify_helper_compatibility(_a: &Path, _m: &Path) -> Result<(u16, u16), String> {
     #[cfg(all(feature = "abi", feature = "media"))]
     return Ok((
@@ -235,7 +242,7 @@ pub fn boot_with_worker<W: Executor + Provider + Clone + 'static>(
 }
 
 impl Host {
-    pub fn configure_persistent_storage(&self, dir: &std::path::Path) -> Result<(), String> {
+    pub fn configure_persistent_storage(&self, dir: &Path) -> Result<(), String> {
         #[cfg(feature = "storage")]
         return self
             .enable_persistent_storage(dir, wasos_protocol::StorageLimits::default())
@@ -282,41 +289,36 @@ fn register(_kernel: &mut Kernel) -> Result<(), DuplicateProvider> {
     Ok(())
 }
 
-pub fn run_child() -> std::process::ExitCode {
+pub fn run_child() -> ExitCode {
     #[cfg(any(feature = "worker-local", feature = "worker-process"))]
     return worker::run_child_stdio();
     #[allow(unreachable_code)]
-    std::process::ExitCode::FAILURE
+    ExitCode::FAILURE
 }
-
-pub fn run_abi_child() -> std::process::ExitCode {
+pub fn run_abi_child() -> ExitCode {
     #[cfg(feature = "abi")]
     return abi::run_abi_child_stdio();
     #[allow(unreachable_code)]
-    std::process::ExitCode::FAILURE
+    ExitCode::FAILURE
 }
-
-pub fn run_abi_child_shm() -> std::process::ExitCode {
+pub fn run_abi_child_shm() -> ExitCode {
     #[cfg(feature = "abi")]
     return abi::run_abi_child_shm_stdio();
     #[allow(unreachable_code)]
-    std::process::ExitCode::FAILURE
+    ExitCode::FAILURE
 }
-
-pub fn run_abi_child_from_args(_args: &[std::ffi::OsString]) -> std::process::ExitCode {
+pub fn run_abi_child_from_args(_args: &[std::ffi::OsString]) -> ExitCode {
     #[cfg(feature = "abi")]
     return abi::run_abi_child_from_args(_args);
     #[allow(unreachable_code)]
-    std::process::ExitCode::FAILURE
+    ExitCode::FAILURE
 }
-
-pub fn run_gpu_child() -> std::process::ExitCode {
+pub fn run_gpu_child() -> ExitCode {
     #[cfg(feature = "gpu")]
     return gpu::run_gpu_child_stdio();
     #[allow(unreachable_code)]
-    std::process::ExitCode::FAILURE
+    ExitCode::FAILURE
 }
-
 pub fn run_desktop(path: Option<&Path>) -> ExitCode {
     run_desktop_profile_with_gpu_adapter(path, None, None, None, DesktopProfile::Laboratory)
 }
@@ -356,25 +358,22 @@ pub fn run_desktop_profile_with_gpu_adapter(
         feature = "cache"
     ))]
     return desktop::run_desktop_window(path, fixture_path, storage_dir, gpu_adapter, profile);
-
     #[allow(unreachable_code)]
     {
         let _ = (path, fixture_path, storage_dir, gpu_adapter, profile);
         eprintln!(
             "wasos-app: compila con --all-features (o shell,surface,input,abi,https,nav,cache,display) para usar --desktop"
         );
-        std::process::ExitCode::from(2)
+        ExitCode::from(2)
     }
 }
-
-pub fn run_serve(dir: &std::path::Path, port: u16) -> std::process::ExitCode {
+pub fn run_serve(dir: &Path, port: u16) -> ExitCode {
     #[cfg(feature = "https")]
     return serve::run_serve_dir(dir, port);
-
     #[allow(unreachable_code)]
     {
         let _ = (dir, port);
         eprintln!("wasos-app: compila con --all-features (o https) para usar --serve");
-        std::process::ExitCode::from(2)
+        ExitCode::from(2)
     }
 }

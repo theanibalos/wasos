@@ -13,7 +13,21 @@ import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_PROFILE = REPO / "scripts" / "release-profile.json"
-REQUIRED_BINARIES = ("wasos-desktop", "wasos-abi-child", "wasos-media-helper")
+_FALLBACK_BINARIES = ("wasos-desktop", "wasos-abi-child", "wasos-gpu-child", "wasos-media-helper")
+
+
+def _load_required_binaries(profile_path: Path) -> tuple[str, ...]:
+    try:
+        data = json.loads(profile_path.read_text(encoding="utf-8"))
+        req = data.get("binaries", {}).get("required")
+        if isinstance(req, list) and req and all(isinstance(x, str) for x in req):
+            return tuple(req)
+    except (OSError, json.JSONDecodeError):
+        pass
+    return _FALLBACK_BINARIES
+
+
+REQUIRED_BINARIES = _load_required_binaries(DEFAULT_PROFILE)
 REQUIRED_FILES = ("LICENSE", "run-wasos.sh")
 
 

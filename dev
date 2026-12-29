@@ -32,6 +32,7 @@ Sin opción se utiliza el equipo local. --remote selecciona Debian en Proxmox.
   browser      Ejecutar la suite de navegación con todas las features
   test         Ejecutar la regresión del workspace con caché
   case PAQUETE CASO [OPCIONES]  Ejecutar una prueba de Cargo
+  fast-gate    Ejecutar check, browser, abi_process, nav y release (sin removal)
   gate         Ejecutar check, browser y test
 Manual: docs/DESARROLLO.md
 HELP
@@ -49,7 +50,7 @@ case "${1:-help}" in
         if [[ $destino == remote ]]; then ./scripts/remote-build.sh status
         else hostname; rustc -V; nproc; free -h; df -h .; fi
         "${compose[@]}" ps ;;
-    build|release|wasm|check|browser|test|case|gate) work "$@" ;;
+    build|release|wasm|check|browser|test|case|fast-gate|gate) work "$@" ;;
     up|run)
         if [[ $1 == up ]]; then work build; fi
         [[ -x target/wasos-desktop ]] || { echo "Ejecuta ./dev build primero" >&2; exit 1; }

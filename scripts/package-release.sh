@@ -50,6 +50,7 @@ fi
 REQUIRED_FILES=(
   "$BIN_DIR/wasos-desktop"
   "$BIN_DIR/wasos-abi-child"
+  "$BIN_DIR/wasos-gpu-child"
   "$BIN_DIR/wasos-media-helper"
   "LICENSE"
 )
@@ -70,6 +71,7 @@ mkdir -p "$STAGE_DIR"
 
 install -m 0755 "$BIN_DIR/wasos-desktop" "$STAGE_DIR/wasos-desktop"
 install -m 0755 "$BIN_DIR/wasos-abi-child" "$STAGE_DIR/wasos-abi-child"
+install -m 0755 "$BIN_DIR/wasos-gpu-child" "$STAGE_DIR/wasos-gpu-child"
 install -m 0755 "$BIN_DIR/wasos-media-helper" "$STAGE_DIR/wasos-media-helper"
 install -m 0644 LICENSE "$STAGE_DIR/LICENSE"
 
@@ -133,7 +135,10 @@ manifest = {
     },
     "binaries": {
         name: digest(stage / name)
-        for name in ("wasos-desktop", "wasos-abi-child", "wasos-media-helper")
+        for name in profile.get("binaries", {}).get(
+            "required",
+            ("wasos-desktop", "wasos-abi-child", "wasos-gpu-child", "wasos-media-helper"),
+        )
     },
     "files": {
         name: digest(stage / name)

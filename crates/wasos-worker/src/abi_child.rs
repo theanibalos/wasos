@@ -3691,6 +3691,20 @@ impl ProcessAbiManager {
         (entry.owner == caller).then_some(entry.process.pid)
     }
 
+    pub fn reclaim_instance_shared_slots(&self, caller: SessionId, id: AbiInstanceId) -> bool {
+        let Some(entry) = self.instances.get(&id.0) else {
+            return false;
+        };
+        if entry.owner != caller {
+            return false;
+        }
+        entry
+            .process
+            .shm
+            .as_ref()
+            .is_some_and(|slots| slots.reclaim_pages().is_ok())
+    }
+
     pub fn spawn(
         &mut self,
         owner: SessionId,

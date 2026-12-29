@@ -6,11 +6,13 @@ Desde la raíz, ejecuta `./dev --help`. Sin bandera, `./dev` usa el equipo local
 |---|---|---|
 | Consultar recursos y estado | `./dev status` | `./dev --remote status` |
 | Compilar el navegador | `./dev build` | `./dev --remote build` |
+| Compilar el escritorio optimizado | `./dev release` | `./dev --remote release` |
 | Compilar y abrir el índice | `./dev up` | `./dev --remote up` |
 | Recompilar las demos | `./dev wasm` | `./dev --remote wasm` |
 | Formato, compilación y arquitectura | `./dev check` | `./dev --remote check` |
 | Navegación con todas las features | `./dev browser` | `./dev --remote browser` |
 | Regresión de todo el workspace | `./dev test` | `./dev --remote test` |
+| Comprobación rápida sin retirada | `./dev fast-gate` | `./dev --remote fast-gate` |
 | Comprobación acumulativa | `./dev gate` | `./dev --remote gate` |
 
 `--local` hace explícito el destino predeterminado. Si falla SSH, el proceso termina con error. No hay selección automática por disponibilidad, carga, variables de entorno ni historial. La elección de destino es determinista. Los binarios de dos sistemas pueden diferir.
@@ -48,19 +50,23 @@ Para ejecutar un caso por nombre se usa el paquete, un filtro y después las opc
 ./dev --remote case wasos-app hyperlink_silent_redirect_attack --test browser --all-features
 ```
 
-Antes de cerrar un ID, ejecuta sus casos y la puerta del checklist en el mismo destino. `gate` ejecuta `check`, `browser`, las suites `abi_process` y `release` con todas las features y la regresión del workspace y del SDK. Los módulos de [abi_process](../crates/wasos-app/tests/abi_process/) comparten un solo ejecutable. Usa `--test abi_process --all-features` y el filtro del caso o módulo. Añade las pruebas específicas y la evidencia del ID. Si cambió la estructura, regenera el mapa localmente con `python3 scripts/gen-ai-context.py` antes de sincronizar. El mapa se verifica también en la VM.
+`check` incluye `python3 scripts/test-docs.py -v`. Comprueba los enlaces relativos de la raíz y de `docs/` (sin el historial de cierres), los comandos de este manual frente a `./dev --help` y los binarios y versiones de [Publicación](PUBLICACION.md) frente al [perfil](../scripts/release-profile.json) y a `Cargo.lock`.
+
+`fast-gate` ejecuta `check`, `browser` y las suites `abi_process`, `nav` y `release` con todas las features. `gate` añade la regresión del workspace y del SDK, incluidas las pruebas de retirada. Antes de cerrar un ID, ejecuta sus casos y la puerta completa en el mismo destino.
+
+Los módulos de [abi_process](../crates/wasos-app/tests/abi_process/) comparten un solo ejecutable. Usa `--test abi_process --all-features` y el filtro del caso o módulo. Añade las pruebas específicas y la evidencia del ID. Si cambió la estructura, regenera el mapa localmente con `python3 scripts/gen-ai-context.py` antes de sincronizar. El mapa se verifica también en la VM.
 
 El script local usa dos trabajos de compilación y un hilo de pruebas por defecto. Puedes reducirlo con `CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=1 ./dev test`. La regresión incluye reconstrucciones completas por servicio y puede mantener la CPU ocupada varios minutos. Si el equipo se apaga por temperatura, evita repetir la carga hasta revisar la refrigeración. Elige explícitamente `--remote` para descargar el trabajo.
 
 ## Infraestructura y recuperación
 
-La configuración local de `infra/builder/` permanece fuera de Git. Para trabajar por red hacen falta SSH, rsync y flock. La VM recibe un espejo de los archivos del proyecto, incluidos cambios sin commit. Evita editar la copia remota. Los artefactos de Cargo permanecen en Debian y solo se recupera el ejecutable solicitado o los Wasm. Ambas rutas escriben el último escritorio en `target/wasos-desktop`.
+La configuración local de `infra/builder/` permanece fuera de Git. Para trabajar por red hacen falta SSH, rsync y flock. La VM recibe un espejo de los archivos del proyecto, incluidos cambios sin commit. Evita editar la copia remota. `build` y `release` recuperan en `target/` el escritorio y sus auxiliares de ABI, GPU y multimedia. `wasm` recupera las demos en `www/`.
 
 Si falla el acceso, revisa `./dev --remote status` y comprueba que el host remoto esté encendido y accesible con la configuración local de `infra/builder/`. Si hay otro trabajo remoto en curso, espera a que termine antes de sincronizar. No publiques los archivos privados de infra/builder.
 
 ### Paralelismo en Debian
 
-En la VM de 24 vCPU, `./dev --remote build` permite 24 trabajos de Cargo. Las órdenes remotas `test`, `gate` y `case` usan tres trabajos por Cargo y ocho hilos de pruebas. Cada prueba de retirada compila su propia copia y hereda el límite de tres trabajos. Así, ocho retiradas simultáneas pueden solicitar hasta 24 trabajos de compilación en conjunto. Es un presupuesto de concurrencia, no una cuota de CPU del sistema. Las mediciones están en [BUILD02](evidence/BUILD02.md).
+En la VM de 24 vCPU, `build` y `release` permiten 24 trabajos de Cargo. Las órdenes remotas `test`, `fast-gate`, `gate` y `case` usan tres trabajos por Cargo y ocho hilos de pruebas. Cada prueba de retirada compila su propia copia y hereda el límite de tres trabajos. Así, ocho retiradas simultáneas pueden solicitar hasta 24 trabajos de compilación en conjunto. Es un presupuesto de concurrencia, no una cuota de CPU del sistema. Las mediciones están en [BUILD02](evidence/BUILD02.md).
 
 ## Crear y publicar una app mínima (PUB01)
 

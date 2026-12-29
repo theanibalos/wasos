@@ -87,5 +87,5 @@ La primera orden imprime los IDs registrados y termina antes de SDL, del almacen
 ## 7. Incidencias, actualización y reversión
 
 - **Canal de incidencias:** `seguridad-wasos` mediante Security Advisories del repositorio público (triage privado en `24 h`, objetivo de parche crítico en `7` días).
-- **Actualización:** distribuir artefactos versionados (`wasos-desktop`, `wasos-abi-child` y `wasos-media-helper` en el mismo directorio) acompañados de manifiesto SHA-256. Verificar integridad antes de instalar y realizar sustitución atómica.
+- **Actualización:** distribuir artefactos versionados (`wasos-desktop`, `wasos-abi-child`, `wasos-gpu-child` y `wasos-media-helper` en el mismo directorio) acompañados de manifiesto SHA-256. Verificar integridad antes de instalar y realizar sustitución atómica.
 - **Reversión:** conservar la versión previa verificada. Ante regresión o aviso crítico, revertir atómicamente los binarios hermanos, revocar la versión afectada en el manifiesto y cerrar sesiones activas antes de reiniciar.

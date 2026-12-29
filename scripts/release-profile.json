@@ -2,6 +2,31 @@
   "schema_version": 1,
   "profile_id": "linux-x86_64-third-party-v1",
   "generated_at": "2026-12-24",
+  "binaries": {
+    "required": [
+      "wasos-desktop",
+      "wasos-abi-child",
+      "wasos-gpu-child",
+      "wasos-media-helper"
+    ],
+    "helpers": [
+      {
+        "name": "wasos-abi-child",
+        "source": "crates/wasos-worker (bin)",
+        "resolver": "crates/wasos-app/src/wiring/abi.rs"
+      },
+      {
+        "name": "wasos-gpu-child",
+        "source": "crates/wasos-gpu (bin)",
+        "resolver": "crates/wasos-app/src/wiring/gpu.rs"
+      },
+      {
+        "name": "wasos-media-helper",
+        "source": "scripts/build-media-helper.sh",
+        "resolver": "crates/wasos-app/src/host/media/fixture.rs"
+      }
+    ]
+  },
   "platform": {
     "os": "linux",
     "arch": "x86_64",

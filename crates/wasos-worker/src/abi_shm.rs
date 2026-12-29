@@ -215,6 +215,29 @@ mod linux {
             self.fd.as_ref().map(AsRawFd::as_raw_fd)
         }
 
+        /// Libera las páginas físicas del `memfd` (llenándolas de ceros) sin
+        /// cambiar su tamaño ni romper los sellos `F_SEAL_SHRINK|GROW|SEAL`.
+        fn reclaim_pages(&self) -> io::Result<()> {
+            let Some(fd) = self.fd.as_ref() else {
+                return Ok(());
+            };
+            // SAFETY: `fd` es un `memfd` válido y propio; `len > 0`.
+            // `FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE` descarta las páginas
+            // shmem respaldadas por el kernel manteniendo intacto el tamaño sellado.
+            let rc = unsafe {
+                libc::fallocate(
+                    fd.as_raw_fd(),
+                    libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE,
+                    0,
+                    self.len as libc::off_t,
+                )
+            };
+            if rc < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
         /// Copia volátil segura frente a escritura concurrente de un proceso hijo hostil.
         fn read_volatile_into(&self, offset: usize, dst: &mut [u8]) -> io::Result<()> {
             let end = offset
@@ -324,6 +347,11 @@ mod linux {
 
         pub fn raw_fd(&self, slot: usize) -> Option<i32> {
             self.slots.get(slot)?.raw_fd()
+        }
+
+        pub fn reclaim_pages(&self) -> io::Result<()> {
+            self.slots[0].reclaim_pages()?;
+            self.slots[1].reclaim_pages()
         }
 
         pub fn read_frame_copy(
@@ -573,6 +601,10 @@ impl ParentSharedSlots {
         None
     }
 
+    pub fn reclaim_pages(&self) -> io::Result<()> {
+        Ok(())
+    }
+
     pub fn read_frame_copy(
         &self,
         _slot: usize,
@@ -724,5 +756,86 @@ mod tests {
         );
         assert!(MappedAotArtifact::map_inherited_ro(bad_fd).is_err());
         assert_eq!(unsafe { libc::fcntl(bad_fd, libc::F_GETFD) }, -1);
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn parent_shared_slots_reclaim_pages_zeroes_and_allows_reuse() {
+        let slots = ParentSharedSlots::create(64 * 1024).unwrap();
+        let raw_fd = slots.raw_fd(0).unwrap();
+        let mut child = {
+            let mut fds = [slots.raw_fd(0).unwrap(), slots.raw_fd(1).unwrap()];
+            // Duplicar para no cerrar los fds propiedad de `ParentSharedSlots`.
+            fds[0] = unsafe { libc::dup(fds[0]) };
+            fds[1] = unsafe { libc::dup(fds[1]) };
+            assert!(fds[0] >= 0 && fds[1] >= 0);
+            // SAFETY: map_inherited_rw solo verifica sellos y fstat.
+            let mapped = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    64 * 1024,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    raw_fd,
+                    0,
+                )
+            };
+            assert_ne!(mapped, libc::MAP_FAILED);
+            unsafe {
+                libc::close(fds[0]);
+                libc::close(fds[1]);
+                std::ptr::write_bytes(mapped.cast::<u8>(), 0xAB, 64 * 1024);
+            }
+            mapped
+        };
+        let before = slots.read_frame_copy(0, 0, 16, 64, 64).unwrap();
+        assert!(before.iter().all(|&b| b == 0xAB));
+
+        slots.reclaim_pages().unwrap();
+
+        let after = slots.read_frame_copy(0, 0, 16, 64, 64).unwrap();
+        assert!(after.iter().all(|&b| b == 0));
+
+        // Verificar que la región sigue utilizable tras liberar páginas.
+        unsafe {
+            std::ptr::write_bytes(child.cast::<u8>(), 0xCD, 64 * 1024);
+        }
+        let reused = slots.read_frame_copy(0, 0, 16, 64, 64).unwrap();
+        assert!(reused.iter().all(|&b| b == 0xCD));
+        unsafe {
+            let _ = libc::munmap(child, 64 * 1024);
+        }
+        let _ = std::mem::replace(&mut child, std::ptr::null_mut());
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn parent_shared_slots_reclaim_keeps_seals_intact_attack() {
+        let len = 64 * 1024;
+        let slots = ParentSharedSlots::create(len).unwrap();
+        let required = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+        let fd0 = slots.raw_fd(0).unwrap();
+        let fd1 = slots.raw_fd(1).unwrap();
+
+        slots.reclaim_pages().unwrap();
+
+        for fd in [fd0, fd1] {
+            let seals = unsafe { libc::fcntl(fd, libc::F_GET_SEALS) };
+            assert!(seals >= 0, "F_GET_SEALS falló tras reclaim_pages");
+            assert_eq!(seals & required, required, "sellos perdidos tras reclaim");
+            assert_eq!(unsafe { libc::ftruncate(fd, (len / 2) as libc::off_t) }, -1);
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::EPERM)
+            );
+            assert_eq!(unsafe { libc::ftruncate(fd, (len * 2) as libc::off_t) }, -1);
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::EPERM)
+            );
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            assert_eq!(unsafe { libc::fstat(fd, &mut st) }, 0);
+            assert_eq!(st.st_size as usize, len);
+        }
     }
 }
