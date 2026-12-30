@@ -28,6 +28,27 @@ unsafe extern "C" {
     ) -> i32;
     pub fn gpu_create_texture(width: i32, height: i32, format: i32) -> i32;
     pub fn gpu_write_texture(handle: i32, bytes_per_row: i32, ptr: i32, len: i32) -> i32;
+    pub fn gpu_write_texture_region(
+        handle: i32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        bytes_per_row: i32,
+        ptr: i32,
+        len: i32,
+    ) -> i32;
+    pub fn gpu_copy_buffer(src: i32, src_offset: i32, dst: i32, dst_offset: i32, len: i32) -> i32;
+    pub fn gpu_copy_texture(
+        src: i32,
+        src_x: i32,
+        src_y: i32,
+        dst: i32,
+        dst_x: i32,
+        dst_y: i32,
+        width: i32,
+        height: i32,
+    ) -> i32;
     pub fn gpu_create_texture_pipeline(
         shader: i32,
         layout: i32,

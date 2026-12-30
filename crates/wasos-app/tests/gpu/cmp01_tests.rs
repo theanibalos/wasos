@@ -373,3 +373,128 @@ fn cmp01_compute_oob_workgroup_timeout_and_crash_attack() {
     assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
     host.shutdown();
 }
+
+fn compute_service(budget: GpuExecutionBudget) -> ProcessGpuService {
+    ProcessGpuService::new(
+        env!("CARGO_BIN_EXE_wasos-app").into(),
+        vec!["--gpu-child".to_owned()],
+        GpuLimits::default(),
+        budget,
+    )
+    .unwrap()
+}
+
+fn storage_counter(
+    svc: &mut ProcessGpuService,
+    session: SessionId,
+    shader: &str,
+) -> (
+    wasos_protocol::GpuHandle,
+    impl Fn(u32, usize) -> Vec<u8> + use<>,
+) {
+    let buffer = svc
+        .create_buffer(session, GpuBufferUsage::Storage, 4)
+        .unwrap();
+    svc.write_buffer(session, buffer, 0, &0u32.to_le_bytes())
+        .unwrap();
+    let group = svc
+        .create_bind_group(
+            session,
+            &[GpuBindGroupEntry {
+                binding: 0,
+                kind: GpuBindEntryKind::StorageBufferReadWrite,
+                handle: buffer,
+            }],
+        )
+        .unwrap();
+    let shader = svc.create_shader(session, shader).unwrap();
+    let pipeline = svc
+        .create_compute_pipeline(session, shader, "cs_main", &[group])
+        .unwrap();
+    let commands = move |x, dispatches| {
+        let mut batch = vec![
+            GpuCommand::BeginComputePass,
+            GpuCommand::SetComputePipeline(pipeline),
+            GpuCommand::SetBindGroup {
+                group: 0,
+                bind_group: group,
+            },
+        ];
+        for _ in 0..dispatches {
+            batch.push(GpuCommand::DispatchWorkgroups { x, y: 1, z: 1 });
+        }
+        batch.push(GpuCommand::EndComputePass);
+        encode_gpu_commands(&batch)
+    };
+    (buffer, commands)
+}
+
+#[test]
+fn gq01_ordered_submissions() {
+    const INCREMENT: &str = r#"
+        @group(0) @binding(0) var<storage, read_write> counter: array<u32>;
+        @compute @workgroup_size(1)
+        fn cs_main() { counter[0] += 1u; }
+    "#;
+    let mut svc = compute_service(GpuExecutionBudget::default());
+    for (s, limits) in [
+        (SessionId(1), GpuLimits::default()),
+        (SessionId(2), GpuLimits::compute_profile()),
+    ] {
+        svc.set_session_limits(s, limits).unwrap();
+        let (buffer, batch) = storage_counter(&mut svc, s, INCREMENT);
+        svc.submit_commands(s, &batch(1, 2)).unwrap();
+        assert_eq!(svc.read_buffer(s, buffer, 0, 4).unwrap(), enc_u32s(&[2]));
+
+        svc.write_buffer(s, buffer, 0, &0u32.to_le_bytes()).unwrap();
+        let increment = batch(1, 1);
+        svc.submit_commands(s, &increment).unwrap();
+        svc.submit_commands(s, &increment).unwrap();
+        assert_eq!(svc.read_buffer(s, buffer, 0, 4).unwrap(), enc_u32s(&[2]));
+
+        svc.submit_commands(s, &increment).unwrap();
+        svc.write_buffer(s, buffer, 0, &10u32.to_le_bytes())
+            .unwrap();
+        assert_eq!(svc.read_buffer(s, buffer, 0, 4).unwrap(), enc_u32s(&[10]));
+        svc.close_session(s);
+        assert_eq!(svc.total_vram_bytes(), 0);
+    }
+}
+
+#[test]
+fn gq01_queue_full_attack() {
+    // Solo la primera invocación añade el dígito que identifica al envío.
+    const APPEND_DIGIT: &str = r#"
+        @group(0) @binding(0) var<storage, read_write> counter: array<u32>;
+        @compute @workgroup_size(1)
+        fn cs_main(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) n: vec3u) {
+            if (id.x == 0u) { counter[0] = counter[0] * 10u + n.x; }
+        }
+    "#;
+    let mut svc = compute_service(GpuExecutionBudget {
+        max_inflight_per_session: 2,
+        max_inflight_global: 3,
+        ..GpuExecutionBudget::default()
+    });
+    let (a, b) = (SessionId(1), SessionId(2));
+    let (first, batch) = storage_counter(&mut svc, a, APPEND_DIGIT);
+    let (second, other) = storage_counter(&mut svc, b, APPEND_DIGIT);
+    svc.submit_commands(a, &batch(1, 1)).unwrap();
+    svc.submit_commands(a, &batch(2, 1)).unwrap();
+    assert_eq!(
+        svc.submit_commands(a, &batch(3, 1)),
+        Err(GpuError::QuotaExceeded)
+    );
+    assert_eq!(svc.budget_stats().inflight_work, 2);
+
+    svc.submit_commands(b, &other(7, 1)).unwrap();
+    assert_eq!(svc.read_buffer(b, second, 0, 4).unwrap(), enc_u32s(&[7]));
+    assert_eq!(svc.read_buffer(a, first, 0, 4).unwrap(), enc_u32s(&[12]));
+    assert_eq!(svc.budget_stats().inflight_work, 0);
+
+    svc.submit_commands(a, &batch(4, 1)).unwrap();
+    assert_eq!(svc.read_buffer(a, first, 0, 4).unwrap(), enc_u32s(&[124]));
+    svc.close_session(a);
+    svc.close_session(b);
+    assert_eq!(svc.total_vram_bytes(), 0);
+}

@@ -175,51 +175,71 @@ fn encode_render_pass_body<'a>(
     None
 }
 
-pub(crate) fn encode_session_pass(
-    state: &mut GpuDeviceState,
+fn encode_compute_pass(
+    state: &GpuDeviceState,
     encoder: &mut wgpu::CommandEncoder,
-    color_view: &wgpu::TextureView,
-    depth_view: &wgpu::TextureView,
-    target_width: u32,
-    target_height: u32,
     cmds: &[GpuCommand],
+    idx: &mut usize,
 ) {
-    let mut idx = 0usize;
-    let mut main_cleared = false;
+    debug_assert!(matches!(cmds[*idx], GpuCommand::BeginComputePass));
+    *idx += 1;
+    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some("wasos-guest-compute"),
+        timestamp_writes: None,
+    });
+    let mut bound_compute = false;
+    while *idx < cmds.len() {
+        let cmd = cmds[*idx];
+        *idx += 1;
+        match cmd {
+            GpuCommand::EndComputePass => break,
+            GpuCommand::SetComputePipeline(h) => {
+                if let Some(cp) = state.compute_pipelines.get(&h.0) {
+                    pass.set_pipeline(&cp.pipeline);
+                    bound_compute = true;
+                }
+            }
+            GpuCommand::SetBindGroup { group, bind_group } => {
+                if let Some(bg) = state.bind_groups.get(&bind_group.0) {
+                    pass.set_bind_group(group, &bg.group, &[]);
+                }
+            }
+            GpuCommand::DispatchWorkgroups { x, y, z } => {
+                if bound_compute {
+                    pass.dispatch_workgroups(x, y, z);
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
+/// Las pasadas con destino propio tienen todas sus dimensiones al aceptar el lote.
+/// Solo el dibujo principal depende de la superficie que elija el host más tarde.
+/// Devuelve un indicador atómico que pasa a `1` cuando el controlador termina las pasadas enviadas.
+pub(crate) fn submit_passes(
+    state: &mut GpuDeviceState,
+    cmds: &mut Vec<GpuCommand>,
+) -> Option<std::sync::Arc<std::sync::atomic::AtomicU8>> {
+    if !cmds.iter().any(|c| {
+        matches!(
+            c,
+            GpuCommand::BeginComputePass | GpuCommand::BeginRenderPassOffscreen { .. }
+        )
+    }) {
+        return None;
+    }
+    let mut encoder = state
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("wasos-guest-passes"),
+        });
+    let mut idx = 0;
+    let mut kept = 0;
     while idx < cmds.len() {
         match cmds[idx] {
             GpuCommand::BeginComputePass => {
-                idx += 1;
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("wasos-guest-compute"),
-                    timestamp_writes: None,
-                });
-                let mut bound_compute = false;
-                while idx < cmds.len() {
-                    let cmd = cmds[idx];
-                    idx += 1;
-                    match cmd {
-                        GpuCommand::EndComputePass => break,
-                        GpuCommand::SetComputePipeline(h) => {
-                            if let Some(cp) = state.compute_pipelines.get(&h.0) {
-                                pass.set_pipeline(&cp.pipeline);
-                                bound_compute = true;
-                            }
-                        }
-                        GpuCommand::SetBindGroup { group, bind_group } => {
-                            if let Some(bg) = state.bind_groups.get(&bind_group.0) {
-                                pass.set_bind_group(group, &bg.group, &[]);
-                            }
-                        }
-                        GpuCommand::DispatchWorkgroups { x, y, z } => {
-                            if bound_compute {
-                                pass.dispatch_workgroups(x, y, z);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+                encode_compute_pass(state, &mut encoder, cmds, &mut idx);
             }
             GpuCommand::BeginRenderPassOffscreen {
                 color,
@@ -301,71 +321,101 @@ pub(crate) fn encode_session_pass(
                 }
             }
             _ => {
-                let clear_color = match cmds[idx] {
-                    GpuCommand::Clear { r, g, b, a } => {
-                        idx += 1;
-                        Some(wgpu::Color {
-                            r: r as f64,
-                            g: g as f64,
-                            b: b as f64,
-                            a: a as f64,
-                        })
-                    }
-                    _ if !main_cleared => Some(wgpu::Color {
-                        r: 0.05,
-                        g: 0.07,
-                        b: 0.10,
-                        a: 1.0,
+                cmds[kept] = cmds[idx];
+                kept += 1;
+                idx += 1;
+            }
+        }
+    }
+    cmds.truncate(kept);
+    state.queue.submit([encoder.finish()]);
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let done_cb = std::sync::Arc::clone(&done);
+    state.queue.on_submitted_work_done(move || {
+        done_cb.store(
+            wasos_protocol::GpuCompletionStatus::Completed as u8,
+            std::sync::atomic::Ordering::Release,
+        );
+    });
+    Some(done)
+}
+
+pub(crate) fn encode_session_pass(
+    state: &mut GpuDeviceState,
+    encoder: &mut wgpu::CommandEncoder,
+    color_view: &wgpu::TextureView,
+    depth_view: &wgpu::TextureView,
+    target_width: u32,
+    target_height: u32,
+    cmds: &[GpuCommand],
+) {
+    let mut idx = 0usize;
+    let mut main_cleared = false;
+
+    while idx < cmds.len() {
+        let clear_color = match cmds[idx] {
+            GpuCommand::Clear { r, g, b, a } => {
+                idx += 1;
+                Some(wgpu::Color {
+                    r: r as f64,
+                    g: g as f64,
+                    b: b as f64,
+                    a: a as f64,
+                })
+            }
+            _ if !main_cleared => Some(wgpu::Color {
+                r: 0.05,
+                g: 0.07,
+                b: 0.10,
+                a: 1.0,
+            }),
+            _ => None,
+        };
+        main_cleared = true;
+        let mut next_clear = clear_color;
+        loop {
+            let load = match next_clear {
+                Some(c) => wgpu::LoadOp::Clear(c),
+                None => wgpu::LoadOp::Load,
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("wasos-guest-3d"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: if next_clear.is_some() {
+                            wgpu::LoadOp::Clear(1.0)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
+                        store: wgpu::StoreOp::Store,
                     }),
-                    _ => None,
-                };
-                main_cleared = true;
-                let mut next_clear = clear_color;
-                loop {
-                    let load = match next_clear {
-                        Some(c) => wgpu::LoadOp::Clear(c),
-                        None => wgpu::LoadOp::Load,
-                    };
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("wasos-guest-3d"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: color_view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load,
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })],
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: depth_view,
-                            depth_ops: Some(wgpu::Operations {
-                                load: if next_clear.is_some() {
-                                    wgpu::LoadOp::Clear(1.0)
-                                } else {
-                                    wgpu::LoadOp::Load
-                                },
-                                store: wgpu::StoreOp::Store,
-                            }),
-                            stencil_ops: None,
-                        }),
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    next_clear = encode_render_pass_body(
-                        state,
-                        &mut pass,
-                        target_width,
-                        target_height,
-                        cmds,
-                        &mut idx,
-                        true,
-                    );
-                    if next_clear.is_none() {
-                        break;
-                    }
-                }
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            next_clear = encode_render_pass_body(
+                state,
+                &mut pass,
+                target_width,
+                target_height,
+                cmds,
+                &mut idx,
+                true,
+            );
+            if next_clear.is_none() {
+                break;
             }
         }
     }

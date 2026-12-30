@@ -1,5 +1,5 @@
 use super::*;
-use wasos_protocol::{GpuTextureDesc, GpuTextureFormat};
+use wasos_protocol::{GpuTextureCopy, GpuTextureDesc, GpuTextureFormat, GpuTextureRegion};
 
 pub(super) struct Texture {
     pub owner: SessionId,
@@ -171,11 +171,15 @@ impl GpuService {
         let (wgpu_format, usage) = match (desc.format, render_attachment) {
             (GpuTextureFormat::Rgba8Unorm, false) => (
                 wgpu::TextureFormat::Rgba8Unorm,
-                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::COPY_SRC,
             ),
             (GpuTextureFormat::R8Unorm, false) => (
                 wgpu::TextureFormat::R8Unorm,
-                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::COPY_SRC,
             ),
             (GpuTextureFormat::Rgba8Unorm, true) => (
                 wgpu::TextureFormat::Rgba8Unorm,
@@ -290,6 +294,131 @@ impl GpuService {
             tex.image.size(),
         );
         state.upload_bytes = next;
+        Ok(())
+    }
+
+    /// Sustituye una región rectangular `(x, y, width, height)` de una textura propia (GQ09).
+    pub fn write_texture_region(
+        &mut self,
+        session: SessionId,
+        handle: GpuHandle,
+        region: GpuTextureRegion,
+        bytes_per_row: u32,
+        data: &[u8],
+    ) -> Result<(), GpuError> {
+        if handle.0 == 0 {
+            return Err(GpuError::InvalidHandle);
+        }
+        let budget = self
+            .effective_session_limits(session)
+            .max_session_vram_bytes;
+        let state = self.state.as_mut().ok_or(GpuError::InvalidHandle)?;
+        let tex = state.owned_texture(session, handle)?;
+        region.validate_against(tex.desc)?;
+        if (bytes_per_row as usize) > budget {
+            return Err(GpuError::InvalidArgument);
+        }
+        let min_bytes = region.validate_rows(tex.desc.format, bytes_per_row, data.len())?;
+        let row = bytes_per_row
+            .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            .ok_or(GpuError::InvalidArgument)?;
+        let charge = (row as usize)
+            .checked_mul(region.height as usize)
+            .ok_or(GpuError::QuotaExceeded)?
+            .max(64 * 1024);
+        if state.upload_bytes > 0 && state.upload_bytes.saturating_add(charge) > budget {
+            let index = state.queue.submit([]);
+            state
+                .device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: index,
+                    timeout: Some(std::time::Duration::from_secs(2)),
+                })
+                .map_err(|_| GpuError::RenderFailed)?;
+        }
+        let next = if state.upload_bytes.saturating_add(charge) > budget {
+            charge
+        } else {
+            state.upload_bytes + charge
+        };
+        state.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex.image,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: region.x,
+                    y: region.y,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &data[..min_bytes],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: (region.height > 1).then_some(bytes_per_row),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: region.width,
+                height: region.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        state.upload_bytes = next;
+        Ok(())
+    }
+
+    /// Copia una región rectangular entre dos texturas compatibles propias dentro de la GPU (GQ11).
+    pub fn copy_texture(
+        &mut self,
+        session: SessionId,
+        src: GpuHandle,
+        dst: GpuHandle,
+        copy: GpuTextureCopy,
+    ) -> Result<(), GpuError> {
+        if src.0 == 0 || dst.0 == 0 {
+            return Err(GpuError::InvalidHandle);
+        }
+        if src == dst {
+            return Err(GpuError::InvalidArgument);
+        }
+        let state = self.state.as_ref().ok_or(GpuError::InvalidHandle)?;
+        let src_tex = state.owned_texture(session, src)?;
+        let dst_tex = state.owned_texture(session, dst)?;
+        copy.validate_against(src_tex.desc, dst_tex.desc)?;
+        let mut encoder = state
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("wasos-copy-texture"),
+            });
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &src_tex.image,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: copy.src_x,
+                    y: copy.src_y,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &dst_tex.image,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: copy.dst_x,
+                    y: copy.dst_y,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: copy.width,
+                height: copy.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        state.queue.submit([encoder.finish()]);
         Ok(())
     }
 

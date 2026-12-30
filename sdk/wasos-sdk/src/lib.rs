@@ -1535,6 +1535,73 @@ pub mod gpu {
         }
     }
 
+    pub fn write_texture_region(
+        handle: i32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        bytes_per_row: i32,
+        data: &[u8],
+    ) -> i32 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe {
+                super::raw::gpu_write_texture_region(
+                    handle,
+                    x,
+                    y,
+                    width,
+                    height,
+                    bytes_per_row,
+                    data.as_ptr() as i32,
+                    data.len() as i32,
+                )
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (handle, x, y, width, height, bytes_per_row, data);
+            -1
+        }
+    }
+
+    pub fn copy_buffer(src: i32, src_offset: i32, dst: i32, dst_offset: i32, len: i32) -> i32 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe { super::raw::gpu_copy_buffer(src, src_offset, dst, dst_offset, len) }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (src, src_offset, dst, dst_offset, len);
+            -1
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_texture(
+        src: i32,
+        src_x: i32,
+        src_y: i32,
+        dst: i32,
+        dst_x: i32,
+        dst_y: i32,
+        width: i32,
+        height: i32,
+    ) -> i32 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe {
+                super::raw::gpu_copy_texture(src, src_x, src_y, dst, dst_x, dst_y, width, height)
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (src, src_x, src_y, dst, dst_x, dst_y, width, height);
+            -1
+        }
+    }
+
     pub fn create_shader(wgsl: &str) -> i32 {
         let b = wgsl.as_bytes();
         #[cfg(target_arch = "wasm32")]

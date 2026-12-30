@@ -28,7 +28,7 @@ pub const MAX_ABI_BULK_PAYLOAD_BYTES: usize = MAX_ABI_IPC_BYTES - ABI_IPC_HEADER
 
 pub const fn max_ipc_bytes_for(kind: AbiRpcKind, op: u16) -> usize {
     match (kind, op) {
-        (AbiRpcKind::BridgeCall, OP_BRIDGE_GPU_SUBMIT) => {
+        (AbiRpcKind::BridgeCall, OP_BRIDGE_GPU_SUBMIT | OP_BRIDGE_GPU_SUBMIT_TRACKED) => {
             ABI_IPC_HEADER_BYTES + wasos_protocol::GPU_MAX_CMD_BYTES
         }
         (AbiRpcKind::HostCommand, OP_SPAWN)
@@ -429,6 +429,16 @@ pub const OP_BRIDGE_GPU_CREATE_BIND_GROUP_PIPELINE: u16 = 0x080B;
 pub const OP_BRIDGE_GPU_CREATE_COMPUTE_PIPELINE: u16 = 0x080C;
 pub const OP_BRIDGE_GPU_READ_BUFFER: u16 = 0x080D;
 pub const OP_BRIDGE_GPU_UPLOAD_FROM_FILE: u16 = 0x080E;
+pub const OP_BRIDGE_GPU_CAPS: u16 = 0x080F;
+pub const OP_BRIDGE_GPU_SUBMIT_TRACKED: u16 = 0x0810;
+pub const OP_BRIDGE_GPU_POLL_TICKET: u16 = 0x0811;
+pub const OP_BRIDGE_GPU_READ_START: u16 = 0x0812;
+pub const OP_BRIDGE_GPU_READ_POLL: u16 = 0x0813;
+pub const OP_BRIDGE_GPU_READ_TAKE: u16 = 0x0814;
+pub const OP_BRIDGE_GPU_READ_CANCEL: u16 = 0x0815;
+pub const OP_BRIDGE_GPU_WRITE_TEXTURE_REGION: u16 = 0x0816;
+pub const OP_BRIDGE_GPU_COPY_BUFFER: u16 = 0x0817;
+pub const OP_BRIDGE_GPU_COPY_TEXTURE: u16 = 0x0818;
 
 pub fn encode_gpu_error(err: wasos_protocol::GpuError) -> u8 {
     use wasos_protocol::GpuError;

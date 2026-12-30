@@ -85,3 +85,114 @@ Revisar sdk/, ejemplos, módulos publicados de laboratorio, pruebas y documentac
 - `gw10_current_clients` recompila y ejecuta los consumidores GPU inventariados, verifica sus imágenes y comprueba la ausencia de la API retirada en el SDK distribuido. `gw10_retired_protocol_attack` intenta usar el formato retirado desde WASM y exige rechazo sin efectos ni reintento por otra ruta. Comparar tamaño del paquete, arranque y tiempo de frame con las referencias de GW01 y GW09.
 
 Dejar en espera memoria compartida, colas asíncronas nuevas y extensiones nativas experimentales. Activarlas por separado ante un coste medido o una necesidad reproducible, con prueba de aislamiento y presupuesto propios.
+
+## Ejecución GPU y portabilidad
+
+[Orden y estado](../ROADMAP_CHECKLIST.md#ejecución-y-portabilidad-gpu-antes-de-la-estable) · [Arquitectura](../ARCHITECTURE.md) · [Seguridad](../SECURITY.md#registro-por-componente) · [Manual](DESARROLLO.md)
+
+### Condiciones comunes de GQ01 a GQ14
+
+- **Fronteras.** Conservar el microkernel. `wasos-kernel` solo depende de P y mantiene mecanismos comunes de identidad, permisos, cuotas y enrutamiento. P define datos, codificación y validaciones puras sin dependencias ni `unsafe`. A decide concesiones y coordina la sesión. W valida la memoria del módulo y transporta solicitudes. Q, proveedor 22 opcional, conserva la cola de trabajo GPU, los recursos, la sincronización y el dispositivo en el proceso aislado. D compone la ventana. Sin llamadas laterales entre proveedores ni tipos nativos en la ABI. Componer en `A/src/wiring/`. Un cambio que exija llevar lógica gráfica al kernel requiere replantear el alcance.
+- **Contrato.** Mantener un formato activo en beta. Si cambia, migrar productores y consumidores juntos, recompilar y rechazar la versión retirada antes de ejecutar. Sin traducciones heredadas, adaptadores obligatorios ni RPC por dibujo. Preservar el carácter opcional de `wgpu-wasos` y la distinción entre ABI y transporte interno del SDK de [GW10](evidence/GW10.md). Nuevos efectos requieren justificar su autoridad y actualizar el registro de seguridad.
+- **Presupuesto y retirada.** En cada ficha delimitar bytes y operaciones por llamada, trabajo por turno y recursos pendientes por sesión y globales. Revalidar titular, generación, uso y límites antes de reservar y al confirmar efectos diferidos. Probar sin SDK. Ante cola llena devolver rechazo acotado sin efecto parcial. Respetar suspensión y foco. Al navegar, revocar, cerrar o perder el auxiliar, invalidar entregas, cancelar lo pendiente y liberar lo ya enviado cuando sea seguro. No atribuir al watchdog capacidad de interrumpir el controlador físico.
+- **Pruebas.** Los nombres propuestos abajo son casos por implementar en `A/tests/gpu.rs` o sus módulos. Para ventana usar `A/tests/gpu_window.rs`. Probar primero el fallo previo cuando sea viable. Comparar valores, píxeles y progreso de otra sesión, sin tomar un retorno de aceptación como ejecución. Registrar latencia, bytes de IPC, picos RAM/VRAM contabilizados y vuelta a la línea base según la propiedad. Fijar tolerancias antes de comparar con el padre. Ningún doble sustituye las pruebas físicas exigidas.
+- **Puerta por entrega.** Seguir los grupos del checklist. Verificar los prerrequisitos externos al activar el grupo y preparar los cambios en orden de dependencia, con pruebas separadas por ID. Agrupar la compilación al final. Regenerar AI_CONTEXT y comprobarlo cuando corresponda. En la misma revisión ejecutar los filtros comunes con `./dev --remote case wasos-app gq01_ --test gpu --all-features`, sustituyendo el prefijo según el ID. Usar `gpu_window` y escritorio local cuando corresponda. Confirmar ambos nombres exactos por ID, sin ignorados. Compartir entre los IDs de la entrega la comprobación `./dev --remote case wasos-app remove_gpu --test removal --all-features`, el arranque sin la feature, la presentación CPU y una ejecución de `./dev --remote gate`. Si cambia el código, repetir la validación afectada y la puerta sobre la revisión final.
+- **Cierre.** Registrar cada propiedad en `docs/evidence/ID.md` y enlazar desde la fila. Referenciar el resultado común de la misma revisión. Cerrar en orden solo con la puerta aprobada y todas las dependencias verificadas. Mantener abierto cualquier ID con casos, hardware o evidencia pendientes y sus dependientes. Detenerse al terminar la entrega.
+
+### GQ01
+
+Base [GP03A](evidence/GP03A.md), [CMP01](evidence/CMP01.md) y [GP08](evidence/GP08.md). Revisar Q/src/bridge.rs, Q/src/lib.rs, Q/src/process.rs y Q/src/commands.rs. Definir cuándo un lote pasa a ser irrevocablemente aceptado por la cola, cómo se ordena con escrituras y qué sucede al saturarse. Evitar sustituir una lista pendiente por la siguiente. La política de concesión permanece en A.
+
+- `gq01_ordered_submissions` usa Storage inicializado a cero y un shader de una invocación que suma uno. Exigir 2 con dos despachos juntos y con dos envíos aceptados sin lectura intermedia, en el mismo turno y en turnos sucesivos. Incrementar y después escribir 10 debe dejar 10. Repetir con C y Rust, perfil normal y Compute.
+- `gq01_queue_full_attack` llena una cola acotada con trabajo identificable. El siguiente rechazo conserva íntegros los efectos aceptados y la otra sesión progresa.
+
+### GQ02
+
+Tras GQ01. P/src/gpu.rs, W/src/abi/gpu.rs, A/src/wiring/abi.rs y Q. El host delimita el turno. Mantener separados los contadores de lote, turno y trabajo en vuelo. No reiniciar el presupuesto al leer o completar un envío.
+
+- `gq02_turn_budget` acepta 4 + 4 despachos en el perfil normal, comprueba el 8 y recupera el presupuesto al cambiar de turno. Verificar los límites propios de cada perfil.
+- `gq02_split_budget_attack` prueba 8 + 1 con y sin lectura intermedia. Rechazar el exceso antes de ejecutar, sin perder los ocho previos. Repetir en los límites de grupos, dibujos y vértices sin cargar el coste a otra sesión.
+
+### GQ03
+
+Tras GQ01–02. Q/src/commands.rs y Q/src/bridge.rs. Conservar el orden de dependencias de una lista mixta también cuando una lectura obliga a completar trabajo pendiente.
+
+- `gq03_mixed_pass_order` dibuja desde Storage, modifica el mismo dato por cómputo y dibuja de nuevo en otro destino. Comparar las dos imágenes y la lectura final con una referencia CPU.
+- `gq03_early_read_attack` intercala lectura antes de presentar. No adelantar el cálculo al primer dibujo ni ejecutarlo de nuevo al presentar.
+
+### GQ04
+
+Tras GQ03. Q/src/lib.rs, Q/src/present.rs y presentación de A. La ventana puede reutilizar la última imagen, pero el cálculo con efectos se ejecuta una sola vez.
+
+- `gq04_present_once` en `gpu_window` redibuja dos veces una imagen con contador asociado y comprueba píxeles y contador en 1.
+- `gq04_hidden_window_attack` en `gpu_window` fuerza indisponibilidad de superficie y recuperación. El trabajo aceptado no se pierde ni se duplica. Mantener la barra confiable y la sesión vecina.
+
+### GQ05
+
+Tras GQ04. A/src/host/gpu.rs y Q/src/process.rs, Q/src/lib.rs. Comprobar retirada por generación con tareas pendientes y en ejecución, sin prometer deshacer efectos consumados.
+
+- `gq05_queue_retirement` cierra y vuelve a abrir la sesión. Medir liberación de referencias y contadores tras finalizar o cancelar.
+- `gq05_stale_completion_attack` alterna revocación, navegación y caída del hijo. Una respuesta antigua no entrega datos ni altera cuotas de la nueva generación. Otra sesión CPU conserva progreso.
+
+### GQ06
+
+Tras GQ05 y [GW03](evidence/GW03.md). P/src/gpu.rs, W/src/abi/, A/src/host/gpu.rs y Q. Describir la intersección de operación, dispositivo, perfil y permiso. Distinguir tamaño de búfer, rango enlazable, formatos por uso, grupos, transferencias y cuotas. Separar consulta de autorización. CMP04 sigue siendo una política diferente.
+
+- `gq06_effective_caps` compara perfiles normal, pesado, Compute y proveedor ausente. Actualizar la vista de la app al cambiar la concesión sin consultar por dibujo.
+- `gq06_stale_caps_attack` altera la instantánea del guest y usa una copia tras revocar. La operación real se revalida. No revelar identificadores físicos ni memoria libre de terceros.
+
+### GQ07
+
+Tras GQ06. P, W, A y Q en las rutas GPU. Definir identidad opaca, progreso sin presentación y un único resultado terminal por trabajo. Acotar estados pendientes y su retención.
+
+- `gq07_headless_completion` consulta hasta completar cálculo sin dibujo ni lectura de datos que fuerce el avance. Verificar el valor después y medir retorno del control al host.
+- `gq07_foreign_ticket_attack` prueba consulta ajena, identificador caducado y finalización tardía tras caída. No filtrar resultados ni completar dos veces.
+
+### GQ08
+
+Tras GQ07 y [CMP01](evidence/CMP01.md). P, W, A y Q en las rutas GPU. Separar solicitud, consulta y recogida de bytes. Acotar el almacenamiento temporal. No conservar punteros a memoria del guest entre turnos.
+
+- `gq08_async_read` solicita un rango propio, procesa entrada durante la espera y recoge exactamente los bytes comprometidos. Verificar límite, alineación y latencia del turno.
+- `gq08_cancel_read_attack` prueba cancelación, destino insuficiente, revocación y reutilización del identificador. Sin escritura fuera de rango ni entrega obsoleta. Recuperar la reserva.
+
+### GQ09
+
+Tras GQ08 y [GW04](evidence/GW04.md). P/src/gpu.rs, W, A, Q/src/texture.rs y SDK. Actualizar por origen, dimensión y paso de fila. Validar extremos antes de copiar o reservar.
+
+- `gq09_texture_region` modifica 64 × 64 píxeles de una textura RGBA8 de 2048 × 2048. Comparar interior y bordes, y medir 16 KiB de píxeles útiles frente a 16 MiB de imagen completa. Desglosar cabeceras y relleno.
+- `gq09_region_overflow_attack` rechaza sumas desbordadas, paso corto, destino ajeno y planos de vídeo prestados sin alterar píxeles.
+
+### GQ10
+
+Tras GQ09. P, W, A y Q en las rutas GPU. Definir copia ordenada entre rangos de búfer con usos y alineación explícitos, sin memoria intermedia del guest.
+
+- `gq10_buffer_copy` compara origen, destino y centinelas tras copiar un rango producido por cómputo. El tráfico de control no crece con los bytes copiados.
+- `gq10_buffer_alias_attack` rechaza solapamiento prohibido, rango desbordado y recurso de otra sesión antes de modificar el destino.
+
+### GQ11
+
+Tras GQ10. P, W, A y Q en las rutas GPU. Definir compatibilidad de formatos, usos, regiones y propiedad para copias internas de textura.
+
+- `gq11_texture_copy` compone una región copiada a otro destino y verifica píxeles intactos alrededor y ausencia de descarga al guest.
+- `gq11_texture_owner_attack` rechaza formato incompatible, solapamiento prohibido y destino prestado o ajeno. No ampliar permisos por copia.
+
+### GQ12
+
+Tras GQ08 y GQ11. P, W, A y Q en las rutas GPU. Reutilizar la finalización y cancelación de lecturas. Definir formato, orientación, paso de fila y bytes válidos de una región propia.
+
+- `gq12_texture_export` exporta un recorte de ancho impar y compara filas y alfa con una referencia sin exponer relleno interno.
+- `gq12_revoked_export_attack` revoca en vuelo y prueba un plano prestado. No entregar bytes ni conservar reservas después de terminar.
+
+### GQ13
+
+Tras GQ12. P, SDK, documentación y pruebas de A. Describir firmas, disposición binaria, errores, autoridad, límites y finalización en una fuente común verificable. Mantener independientes los lenguajes y el proveedor.
+
+- `gq13_c_rust_parity` ejecuta la misma secuencia desde C sin SDK y Rust. Comparar capacidades, orden, píxeles, resultados y errores. Comprobar que la referencia publicada coincide con las firmas vigentes.
+- `gq13_contract_drift_attack` comprueba que una firma divergente o versión retirada se detecta antes de ejecutar. Sin enlazar una segunda implementación del protocolo.
+
+### GQ14
+
+Tras GQ13 y [GP09](evidence/GP09.md). Prueba física en `gpu_window` con las mismas entradas y tolerancias previas en AMD, NVIDIA e Intel. Mantener separada esta evidencia de la validación original de GP09.
+
+- `gq14_physical_progress` mantiene una sesión interactiva mientras otra edita y exporta por teselas. Comprobar píxeles, progreso, transporte, p95 de latencia, memoria y liberación al cerrar. Registrar hardware y controlador.
+- `gq14_device_loss_attack` interrumpe el auxiliar con operaciones pendientes. Exigir rechazo de resultados antiguos y presentación nueva de una sesión CPU. Repetir sin proveedor. Documentar límites físicos del controlador. Dejar abierto si falta una GPU.

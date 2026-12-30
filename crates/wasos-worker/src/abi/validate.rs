@@ -157,6 +157,45 @@ impl ValidatedAbiModule {
                     sig.params() == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
                         && sig.results() == [ValType::I32]
                 }
+                "gpu_write_texture_region" => {
+                    sig.params()
+                        == [
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                        ]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_copy_buffer" => {
+                    sig.params()
+                        == [
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                        ]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_copy_texture" => {
+                    sig.params()
+                        == [
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                        ]
+                        && sig.results() == [ValType::I32]
+                }
                 "gpu_create_texture_pipeline" => {
                     sig.params()
                         == [
@@ -206,6 +245,29 @@ impl ValidatedAbiModule {
                 }
                 "gpu_submit" => {
                     sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "gpu_caps" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
+                }
+                "gpu_submit_tracked" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I64]
+                }
+                "gpu_poll_ticket" => {
+                    sig.params() == [ValType::I64] && sig.results() == [ValType::I32]
+                }
+                "gpu_read_start" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I64]
+                }
+                "gpu_read_poll" => {
+                    sig.params() == [ValType::I64] && sig.results() == [ValType::I32]
+                }
+                "gpu_read_take" => {
+                    sig.params() == [ValType::I64, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_read_cancel" => {
+                    sig.params() == [ValType::I64] && sig.results() == [ValType::I32]
                 }
                 "gpu_destroy" => sig.params() == [ValType::I32] && sig.results() == [ValType::I32],
                 "resource_info" => {
@@ -537,6 +599,7 @@ impl ValidatedAbiModule {
                 | "gpu_create_bind_group"
                 | "gpu_create_shader"
                 | "gpu_submit"
+                | "gpu_caps"
                 | "resource_info"
                 | "clipboard_read"
                 | "clipboard_write"
@@ -580,16 +643,26 @@ impl ValidatedAbiModule {
                         ]
                         && sig.results() == [ValType::I32]
                 }
+                "gpu_submit_tracked" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I64]
+                }
+                "gpu_read_start" => {
+                    sig.params() == [ValType::I32, ValType::I32, ValType::I32]
+                        && sig.results() == [ValType::I64]
+                }
                 "resource_read_start" => {
                     sig.params() == [ValType::I64, ValType::I64, ValType::I32]
                         && sig.results() == [ValType::I64]
                 }
-                "resource_read_poll" | "fetch_poll" | "ws_recv" | "media_info"
-                | "media_video_planes" | "media_poll_frame" | "local_recv" => {
+                "resource_read_poll" | "gpu_read_take" | "fetch_poll" | "ws_recv"
+                | "media_info" | "media_video_planes" | "media_poll_frame" | "local_recv" => {
                     sig.params() == [ValType::I64, ValType::I32, ValType::I32]
                         && sig.results() == [ValType::I32]
                 }
                 "resource_read_cancel"
+                | "gpu_poll_ticket"
+                | "gpu_read_poll"
+                | "gpu_read_cancel"
                 | "fetch_cancel"
                 | "ws_close"
                 | "fs_close"

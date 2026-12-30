@@ -60,7 +60,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
 | `data` | `crates/wasos-app/tests/data.rs`, `crates/wasos-data/tests/`, `crates/wasos-protocol/tests/data.rs` |
 | `display` | `crates/wasos-app/tests/display.rs`, `crates/wasos-display/tests/`, `crates/wasos-protocol/tests/display.rs` |
 | `fs` | `crates/wasos-app/tests/fs.rs`, `crates/wasos-app/tests/fs_abi.rs`, `crates/wasos-fs/tests/`, `crates/wasos-protocol/tests/fs.rs` |
-| `gpu` | `crates/wasos-app/tests/gpu.rs`, `crates/wasos-app/tests/gpu/`, `crates/wasos-app/tests/gpu_window.rs`, `crates/wasos-gpu/tests/`, `crates/wasos-protocol/tests/gpu.rs` |
+| `gpu` | `crates/wasos-app/tests/gpu.rs`, `crates/wasos-app/tests/gpu/`, `crates/wasos-app/tests/gpu_window.rs`, `crates/wasos-app/tests/gpu_window/`, `crates/wasos-gpu/tests/`, `crates/wasos-protocol/tests/gpu.rs` |
 | `https` | `crates/wasos-app/tests/https.rs`, `crates/wasos-https/tests/`, `crates/wasos-protocol/tests/https.rs` |
 | `input` | `crates/wasos-app/tests/input.rs`, `crates/wasos-app/tests/input_ime_clipboard.rs`, `crates/wasos-input/tests/`, `crates/wasos-protocol/tests/input.rs` |
 | `kernel` | `crates/wasos-kernel/tests/` |
@@ -88,7 +88,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
 - `data.rs`: `BufferHandle`, `LeaseId`, `BufferRights`, `BufferError`, `BufferRange`, `DataPlaneLimits`
 - `display.rs`: `DisplayError`, `DisplayConfig`, `DisplayEvent`, `ChromeTabBarItem`, `ChromeBarState`, `LoadSource`, `LoadError`, `LoadedWasmApp`
 - `fs.rs`: `FileHandle`, `DirHandle`, `FilePickKind`, `FilePickRequestId`, `FilePickRequest`, `FilePickPoll`, `DirPickPoll`, `DirEntryKind` (+5)
-- `gpu.rs`: `GpuSharedSurfaceDesc`, `GpuHandle`, `GpuTextureFormat`, `GpuTextureDesc`, `GpuTextureCommand`, `GpuBufferUsage`, `GpuBindEntryKind`, `GpuBindGroupEntry` (+10)
+- `gpu.rs`: `GpuSharedSurfaceDesc`, `GpuHandle`, `GpuTextureFormat`, `GpuTextureDesc`, `GpuTextureRegion`, `GpuTextureCopy`, `GpuTextureCommand`, `GpuBufferUsage` (+19)
 - `https.rs`: `HttpsError`, `HttpsLimits`, `DownloadResult`
 - `input.rs`: `GamepadEvent`, `ImeEvent`, `KeyAction`, `PointerAction`, `InputEvent`, `FocusTarget`, `InputError`, `InputLimits` (+3)
 - `kernel.rs`: `FrameError`, `Frame`, `SessionId`, `Scope`, `Token`, `SendError`, `RequestId`, `Provider` (+1)
@@ -118,7 +118,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
   - `data.rs`: trait `DataBackend`; pub fn `data_plane_stats`, `session_buffer_bytes`, `allocate_buffer`, `write_buffer`, `read_buffer`, `seal_buffer` (+5)
   - `display.rs`: trait `DisplayBackend`; pub fn `display_stats`, `remove_display`
   - `fs.rs`: trait `FsBackend`; pub fn `fs_stats`, `fs_active_dir_grants`, `grant_dir`, `list_dir`, `open_dir_file`, `revoke_dir` (+18)
-  - `gpu.rs`: trait `GpuBackend`; pub fn `has_gpu_backend`, `is_gpu_process`, `gpu_stats`, `gpu_budget_stats`, `gpu_child_pid`, `kill_gpu_child` (+16)
+  - `gpu.rs`: trait `GpuBackend`; pub fn `has_gpu_backend`, `is_gpu_process`, `gpu_stats`, `gpu_budget_stats`, `gpu_child_pid`, `kill_gpu_child` (+22)
   - `https.rs`: trait `HttpsBackend`; pub fn `https_stats`, `add_https_trusted_ca`, `add_https_system_roots`, `https_download`, `remove_https`
   - `input.rs`: trait `InputBackend`; pub fn `input_stats`, `input_queued_for`, `focus_session`, `clear_input_focus`, `enter_host_dialog`, `leave_host_dialog` (+18)
   - `media/`: trait `MediaBackend`; pub fn `media_open_mp4_fixture`, `resolve_media_helper_path_with`, `set_async_media_open`, `has_media_backend`, `media_stats`, `configure_media_helper` (+31)
@@ -149,6 +149,9 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
   - `gpu_upload_from_file` `(i64, i64, i32, i32, i32) -> i32`
   - `gpu_create_texture` `(i32, i32, i32) -> i32`
   - `gpu_write_texture` `(i32, i32, i32, i32) -> i32`
+  - `gpu_write_texture_region` `(i32, i32, i32, i32, i32, i32, i32, i32) -> i32`
+  - `gpu_copy_buffer` `(i32, i32, i32, i32, i32) -> i32`
+  - `gpu_copy_texture` `(i32, i32, i32, i32, i32, i32, i32, i32) -> i32`
   - `gpu_create_texture_pipeline` `(i32, i32, i32, i32, i32) -> i32`
   - `gpu_create_render_target` `(i32, i32, i32) -> i32`
   - `gpu_create_bind_group` `(i32, i32) -> i32`
@@ -157,6 +160,13 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
   - `gpu_create_shader` `(i32, i32) -> i32`
   - `gpu_create_pipeline` `(i32, i32, i32) -> i32`
   - `gpu_submit` `(i32, i32) -> i32`
+  - `gpu_caps` `(i32, i32) -> i32`
+  - `gpu_submit_tracked` `(i32, i32) -> i64`
+  - `gpu_poll_ticket` `(i64) -> i32`
+  - `gpu_read_start` `(i32, i32, i32) -> i64`
+  - `gpu_read_poll` `(i64) -> i32`
+  - `gpu_read_take` `(i64, i32, i32) -> i32`
+  - `gpu_read_cancel` `(i64) -> i32`
   - `gpu_destroy` `(i32) -> i32`
   - `resource_info` `(i32, i32) -> i32`
   - `resource_read_start` `(i64, i64, i32) -> i64`

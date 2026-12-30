@@ -369,7 +369,7 @@ impl Host {
             let mut abi = self.abi.borrow_mut();
             let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
             let mut gpu = self.gpu.borrow_mut();
-            let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
+            let gpu_bridge = gpu.as_mut().map(|(_, b)| b.begin_gpu_turn());
             let mut audio = self.audio.borrow_mut();
             let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
             // Durante init provisional se deniegan todos los puentes ligados a origen/sesión
@@ -514,7 +514,7 @@ impl Host {
             let mut abi = self.abi.borrow_mut();
             let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
             let mut gpu = self.gpu.borrow_mut();
-            let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
+            let gpu_bridge = gpu.as_mut().map(|(_, b)| b.begin_gpu_turn());
             let mut audio = self.audio.borrow_mut();
             let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
             let mut blocks = self.blocks.borrow_mut();
@@ -614,7 +614,7 @@ impl Host {
             let mut abi = self.abi.borrow_mut();
             let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
             let mut gpu = self.gpu.borrow_mut();
-            let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
+            let gpu_bridge = gpu.as_mut().map(|(_, b)| b.begin_gpu_turn());
             let mut audio = self.audio.borrow_mut();
             let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
             let mut blocks = self.blocks.borrow_mut();
@@ -739,7 +739,7 @@ impl Host {
             let mut abi = self.abi.borrow_mut();
             let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
             let mut gpu = self.gpu.borrow_mut();
-            let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
+            let gpu_bridge = gpu.as_mut().map(|(_, b)| b.begin_gpu_turn());
             let mut audio = self.audio.borrow_mut();
             let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
             let mut blocks = self.blocks.borrow_mut();
@@ -923,7 +923,7 @@ impl Host {
             let (_, backend) = abi.as_mut().ok_or(AbiError::Unavailable)?;
             backend.set_gamepad_states(gamepads);
             let mut gpu = self.gpu.borrow_mut();
-            let gpu_bridge = gpu.as_mut().map(|(_, b)| b.as_bridge_mut());
+            let gpu_bridge = gpu.as_mut().map(|(_, b)| b.begin_gpu_turn());
             let mut audio = self.audio.borrow_mut();
             let audio_bridge = audio.as_mut().map(|(_, b)| b.as_bridge_mut());
             let mut blocks = self.blocks.borrow_mut();

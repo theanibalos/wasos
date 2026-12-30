@@ -6,6 +6,9 @@ use wasos_protocol::{
     encode_gpu_commands,
 };
 
+#[path = "gpu_window/gq04.rs"]
+mod gq04;
+
 static WINDOW_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn commands() -> Vec<u8> {

@@ -36,6 +36,7 @@ impl GpuService {
         let mut sampler_idx: Vec<usize> = Vec::new();
         let mut signature = Vec::with_capacity(entries.len());
         let mut ref_buffers = Vec::new();
+        let mut writable_buffers = Vec::new();
         let mut ref_textures = Vec::new();
 
         for (i, entry) in entries.iter().enumerate() {
@@ -103,6 +104,7 @@ impl GpuService {
                         return Err(GpuError::InvalidArgument);
                     }
                     ref_buffers.push(entry.handle);
+                    writable_buffers.push(entry.handle);
                     layout_entries.push(wgpu::BindGroupLayoutEntry {
                         binding: entry.binding,
                         visibility: wgpu::ShaderStages::COMPUTE,
@@ -215,6 +217,7 @@ impl GpuService {
                 group,
                 signature,
                 buffers: ref_buffers,
+                writable_buffers,
                 textures: ref_textures,
             },
         );

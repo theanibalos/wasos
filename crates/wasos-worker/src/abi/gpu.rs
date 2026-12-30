@@ -803,5 +803,470 @@ pub(super) fn register_gpu_hostcalls(linker: &mut Linker<AbiHostState>) -> Resul
         )
         .map_err(|_| AbiError::ExecutionFailed)?;
 
+    linker
+        .func_wrap(
+            ABI_MODULE,
+            "gpu_caps",
+            |mut caller: Caller<'_, AbiHostState>, out_ptr: i32, out_len: i32| -> i32 {
+                let (Ok(start), Ok(len)) = (usize::try_from(out_ptr), usize::try_from(out_len))
+                else {
+                    return -2;
+                };
+                if len < wasos_protocol::GpuEffectiveCaps::BYTES {
+                    return -1;
+                }
+                let Some(end) = start.checked_add(wasos_protocol::GpuEffectiveCaps::BYTES) else {
+                    return -2;
+                };
+                let Some(mem) = guest_memory(&mut caller) else {
+                    return -2;
+                };
+                if end > mem.data_size(&caller) {
+                    return -2;
+                }
+                let session = caller.data().session;
+                let caps = match caller.data().gpu_bridge {
+                    Some(bridge_ptr) => {
+                        // SAFETY: `HostBridgeScope` mantiene válido `bridge_ptr` durante la llamada.
+                        unsafe { (&mut *bridge_ptr).refresh_effective_caps(session) }
+                    }
+                    None => wasos_protocol::GpuEffectiveCaps::unavailable(0),
+                };
+                let encoded = caps.encode();
+                let data = mem.data_mut(&mut caller);
+                let Some(dst) = data.get_mut(start..end) else {
+                    return -2;
+                };
+                dst.copy_from_slice(&encoded);
+                wasos_protocol::GpuEffectiveCaps::BYTES as i32
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
+    linker
+        .func_wrap(
+            ABI_MODULE,
+            "gpu_submit_tracked",
+            |mut caller: Caller<'_, AbiHostState>, ptr: i32, len: i32| -> i64 {
+                let (Ok(start), Ok(byte_len)) = (usize::try_from(ptr), usize::try_from(len)) else {
+                    return -2;
+                };
+                let Some(end) = start.checked_add(byte_len) else {
+                    return -2;
+                };
+                let Some(mem) = guest_memory(&mut caller) else {
+                    return -2;
+                };
+                let cmd_bytes = {
+                    let data = mem.data(&caller);
+                    let Some(slice) = data.get(start..end) else {
+                        return -2;
+                    };
+                    if byte_len > wasos_protocol::GPU_MAX_CMD_BYTES {
+                        return map_gpu_err_code(GpuError::QuotaExceeded) as i64;
+                    }
+                    if let Err(err) = wasos_protocol::validate_gpu_batch(slice) {
+                        return map_gpu_err_code(err) as i64;
+                    }
+                    slice
+                };
+                let session = caller.data().session;
+                let Some(bridge_ptr) = caller.data().gpu_bridge else {
+                    return -1;
+                };
+                // SAFETY: `HostBridgeScope` mantiene válido `bridge_ptr` durante la llamada.
+                let res = unsafe { (&mut *bridge_ptr).submit_commands_tracked(session, cmd_bytes) };
+                match res {
+                    Ok(ticket) => {
+                        if !batch_is_compute_only(cmd_bytes) {
+                            caller.data_mut().gpu_submitted = true;
+                        }
+                        i64::try_from(ticket.0).unwrap_or(-4)
+                    }
+                    Err(err) => map_gpu_err_code(err) as i64,
+                }
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
+    linker
+        .func_wrap(
+            ABI_MODULE,
+            "gpu_poll_ticket",
+            |caller: Caller<'_, AbiHostState>, ticket_raw: i64| -> i32 {
+                if ticket_raw <= 0 {
+                    return -1;
+                }
+                let session = caller.data().session;
+                let Some(bridge_ptr) = caller.data().gpu_bridge else {
+                    return -1;
+                };
+                // SAFETY: `HostBridgeScope` mantiene válido `bridge_ptr` durante la llamada.
+                let res = unsafe {
+                    (&mut *bridge_ptr)
+                        .poll_ticket(session, wasos_protocol::GpuTicket(ticket_raw as u64))
+                };
+                match res {
+                    Ok(status) => status as i32,
+                    Err(err) => map_gpu_err_code(err),
+                }
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
+    linker
+        .func_wrap(
+            ABI_MODULE,
+            "gpu_read_start",
+            |caller: Caller<'_, AbiHostState>,
+             handle_raw: i32,
+             offset_raw: i32,
+             len_raw: i32|
+             -> i64 {
+                let (Ok(handle_u32), Ok(offset), Ok(byte_len)) = (
+                    u32::try_from(handle_raw),
+                    usize::try_from(offset_raw),
+                    usize::try_from(len_raw),
+                ) else {
+                    return -1;
+                };
+                if handle_u32 == 0
+                    || byte_len == 0
+                    || !offset.is_multiple_of(4)
+                    || !byte_len.is_multiple_of(4)
+                {
+                    return -1;
+                }
+                if byte_len > GPU_MAX_READBACK_BYTES {
+                    return -4;
+                }
+                let session = caller.data().session;
+                let Some(bridge_ptr) = caller.data().gpu_bridge else {
+                    return -1;
+                };
+                // SAFETY: `HostBridgeScope` mantiene válido `bridge_ptr` durante la llamada.
+                let res = unsafe {
+                    (&mut *bridge_ptr).read_buffer_start(
+                        session,
+                        GpuHandle(handle_u32),
+                        offset,
+                        byte_len,
+                    )
+                };
+                match res {
+                    Ok(id) => i64::try_from(id.0).unwrap_or(-4),
+                    Err(err) => map_gpu_err_code(err) as i64,
+                }
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
+    linker
+        .func_wrap(
+            ABI_MODULE,
+            "gpu_read_poll",
+            |caller: Caller<'_, AbiHostState>, read_id_raw: i64| -> i32 {
+                if read_id_raw <= 0 {
+                    return -1;
+                }
+                let session = caller.data().session;
+                let Some(bridge_ptr) = caller.data().gpu_bridge else {
+                    return -1;
+                };
+                // SAFETY: `HostBridgeScope` mantiene válido `bridge_ptr` durante la llamada.
+                let res = unsafe {
+                    (&mut *bridge_ptr)
+                        .read_buffer_poll(session, wasos_protocol::GpuReadId(read_id_raw as u64))
+                };
+                match res {
+                    Ok(status) => status as i32,
+                    Err(err) => map_gpu_err_code(err),
+                }
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
+    linker
+        .func_wrap(
+            ABI_MODULE,
+            "gpu_read_take",
+            |mut caller: Caller<'_, AbiHostState>,
+             read_id_raw: i64,
+             dst_ptr: i32,
+             dst_cap: i32|
+             -> i32 {
+                if read_id_raw <= 0 {
+                    return -1;
+                }
+                let (Ok(start), Ok(cap)) = (usize::try_from(dst_ptr), usize::try_from(dst_cap))
+                else {
+                    return -2;
+                };
+                if cap == 0 {
+                    return -3;
+                }
+                let Some(end) = start.checked_add(cap) else {
+                    return -2;
+                };
+                let Some(mem) = guest_memory(&mut caller) else {
+                    return -2;
+                };
+                if end > mem.data_size(&caller) {
+                    return -2;
+                }
+                let session = caller.data().session;
+                let Some(bridge_ptr) = caller.data().gpu_bridge else {
+                    return -1;
+                };
+                // SAFETY: `HostBridgeScope` mantiene válido `bridge_ptr` durante la llamada.
+                let res = unsafe {
+                    (&mut *bridge_ptr).read_buffer_take(
+                        session,
+                        wasos_protocol::GpuReadId(read_id_raw as u64),
+                        cap,
+                    )
+                };
+                match res {
+                    Ok(bytes) => {
+                        if bytes.len() > cap {
+                            return -3;
+                        }
+                        let Some(copy_end) = start.checked_add(bytes.len()) else {
+                            return -2;
+                        };
+                        let data = mem.data_mut(&mut caller);
+                        if let Some(dst) = data.get_mut(start..copy_end) {
+                            dst.copy_from_slice(&bytes);
+                            bytes.len() as i32
+                        } else {
+                            -2
+                        }
+                    }
+                    Err(GpuError::InvalidArgument) => -3,
+                    Err(err) => map_gpu_err_code(err),
+                }
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
+    linker
+        .func_wrap(
+            ABI_MODULE,
+            "gpu_read_cancel",
+            |caller: Caller<'_, AbiHostState>, read_id_raw: i64| -> i32 {
+                if read_id_raw <= 0 {
+                    return -1;
+                }
+                let session = caller.data().session;
+                let Some(bridge_ptr) = caller.data().gpu_bridge else {
+                    return -1;
+                };
+                // SAFETY: `HostBridgeScope` mantiene válido `bridge_ptr` durante la llamada.
+                let res = unsafe {
+                    (&mut *bridge_ptr)
+                        .read_buffer_cancel(session, wasos_protocol::GpuReadId(read_id_raw as u64))
+                };
+                match res {
+                    Ok(()) => 0,
+                    Err(err) => map_gpu_err_code(err),
+                }
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
+    linker
+        .func_wrap(
+            ABI_MODULE,
+            "gpu_write_texture_region",
+            |mut caller: Caller<'_, AbiHostState>,
+             handle: i32,
+             x: i32,
+             y: i32,
+             width: i32,
+             height: i32,
+             stride: i32,
+             ptr: i32,
+             len: i32|
+             -> i32 {
+                let (Ok(handle), Ok(x), Ok(y), Ok(width), Ok(height), Ok(stride)) = (
+                    u32::try_from(handle),
+                    u32::try_from(x),
+                    u32::try_from(y),
+                    u32::try_from(width),
+                    u32::try_from(height),
+                    u32::try_from(stride),
+                ) else {
+                    return -1;
+                };
+                if handle == 0
+                    || width == 0
+                    || height == 0
+                    || x.checked_add(width).is_none()
+                    || y.checked_add(height).is_none()
+                {
+                    return -1;
+                }
+                if caller
+                    .data()
+                    .readonly_gpu_handles
+                    .contains(&GpuHandle(handle))
+                {
+                    return -5;
+                }
+                let session = caller.data().session;
+                let Some(bridge) = caller.data().gpu_bridge else {
+                    return -1;
+                };
+                let Some(bytes) = guest_bytes(&mut caller, ptr, len) else {
+                    return -2;
+                };
+                let region = wasos_protocol::GpuTextureRegion {
+                    x,
+                    y,
+                    width,
+                    height,
+                };
+                // SAFETY: `HostBridgeScope` mantiene vivo el puente durante la llamada síncrona.
+                let result = unsafe {
+                    (&mut *bridge).write_texture_region(
+                        session,
+                        GpuHandle(handle),
+                        region,
+                        stride,
+                        bytes,
+                    )
+                };
+                result.map_or_else(map_gpu_err_code, |_| 0)
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
+    linker
+        .func_wrap(
+            ABI_MODULE,
+            "gpu_copy_buffer",
+            |caller: Caller<'_, AbiHostState>,
+             src: i32,
+             src_offset: i32,
+             dst: i32,
+             dst_offset: i32,
+             len: i32|
+             -> i32 {
+                let (Ok(src), Ok(src_offset), Ok(dst), Ok(dst_offset), Ok(len)) = (
+                    u32::try_from(src),
+                    usize::try_from(src_offset),
+                    u32::try_from(dst),
+                    usize::try_from(dst_offset),
+                    usize::try_from(len),
+                ) else {
+                    return -1;
+                };
+                if src == 0
+                    || dst == 0
+                    || len == 0
+                    || src == dst
+                    || !src_offset.is_multiple_of(4)
+                    || !dst_offset.is_multiple_of(4)
+                    || !len.is_multiple_of(4)
+                    || src_offset.checked_add(len).is_none()
+                    || dst_offset.checked_add(len).is_none()
+                {
+                    return -1;
+                }
+                let session = caller.data().session;
+                let Some(bridge) = caller.data().gpu_bridge else {
+                    return -1;
+                };
+                // SAFETY: `HostBridgeScope` mantiene vivo el puente durante la llamada síncrona.
+                let result = unsafe {
+                    (&mut *bridge).copy_buffer(
+                        session,
+                        GpuHandle(src),
+                        src_offset,
+                        GpuHandle(dst),
+                        dst_offset,
+                        len,
+                    )
+                };
+                result.map_or_else(map_gpu_err_code, |_| 0)
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
+    linker
+        .func_wrap(
+            ABI_MODULE,
+            "gpu_copy_texture",
+            |caller: Caller<'_, AbiHostState>,
+             src: i32,
+             src_x: i32,
+             src_y: i32,
+             dst: i32,
+             dst_x: i32,
+             dst_y: i32,
+             width: i32,
+             height: i32|
+             -> i32 {
+                let (
+                    Ok(src),
+                    Ok(src_x),
+                    Ok(src_y),
+                    Ok(dst),
+                    Ok(dst_x),
+                    Ok(dst_y),
+                    Ok(width),
+                    Ok(height),
+                ) = (
+                    u32::try_from(src),
+                    u32::try_from(src_x),
+                    u32::try_from(src_y),
+                    u32::try_from(dst),
+                    u32::try_from(dst_x),
+                    u32::try_from(dst_y),
+                    u32::try_from(width),
+                    u32::try_from(height),
+                )
+                else {
+                    return -1;
+                };
+                if src == 0
+                    || dst == 0
+                    || src == dst
+                    || width == 0
+                    || height == 0
+                    || src_x.checked_add(width).is_none()
+                    || src_y.checked_add(height).is_none()
+                    || dst_x.checked_add(width).is_none()
+                    || dst_y.checked_add(height).is_none()
+                {
+                    return -1;
+                }
+                // Impedir escritura sobre planos prestados y evitar ampliar permisos copiando desde ellos.
+                if caller.data().readonly_gpu_handles.contains(&GpuHandle(src))
+                    || caller.data().readonly_gpu_handles.contains(&GpuHandle(dst))
+                {
+                    return -5;
+                }
+                let session = caller.data().session;
+                let Some(bridge) = caller.data().gpu_bridge else {
+                    return -1;
+                };
+                let copy = wasos_protocol::GpuTextureCopy {
+                    src_x,
+                    src_y,
+                    dst_x,
+                    dst_y,
+                    width,
+                    height,
+                };
+                // SAFETY: `HostBridgeScope` mantiene vivo el puente durante la llamada síncrona.
+                let result = unsafe {
+                    (&mut *bridge).copy_texture(session, GpuHandle(src), GpuHandle(dst), copy)
+                };
+                result.map_or_else(map_gpu_err_code, |_| 0)
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
     Ok(())
 }

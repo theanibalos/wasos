@@ -100,6 +100,7 @@ impl Host {
         self.invalidate_ws_generation(session, entry.generation);
         self.invalidate_local_server_generation(session, entry.generation);
         self.invalidate_fs_generation(session, entry.generation);
+        self.invalidate_gpu_frame(session);
         self.invalidate_media_generation(session, entry.generation);
         Ok(entry)
     }
@@ -127,6 +128,7 @@ impl Host {
         self.invalidate_ws_generation(session, entry.generation);
         self.invalidate_local_server_generation(session, entry.generation);
         self.invalidate_fs_generation(session, entry.generation);
+        self.invalidate_gpu_frame(session);
         self.invalidate_media_generation(session, entry.generation);
         Ok(entry)
     }
@@ -143,6 +145,7 @@ impl Host {
             self.invalidate_ws_generation(session, e.generation);
             self.invalidate_local_server_generation(session, e.generation);
             self.invalidate_fs_generation(session, e.generation);
+            self.invalidate_gpu_frame(session);
             self.invalidate_media_generation(session, e.generation);
         }
         Ok(entry)
@@ -160,6 +163,7 @@ impl Host {
             self.invalidate_ws_generation(session, e.generation);
             self.invalidate_local_server_generation(session, e.generation);
             self.invalidate_fs_generation(session, e.generation);
+            self.invalidate_gpu_frame(session);
             self.invalidate_media_generation(session, e.generation);
         }
         Ok(entry)

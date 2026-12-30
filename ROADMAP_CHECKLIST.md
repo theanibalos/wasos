@@ -18,7 +18,34 @@ Cerrado el 2026-12-29 (`GW01`–`GW08B` y `GW10` verificados en Debian/Xeon y en
 
 ## Estable · Validaciones tras REL06
 
-- [ ] **GP09 · GPU física** (en curso, [evidencia parcial](docs/evidence/GP09.md)). Probar Intel y ampliar NVIDIA. Registrar equipo, controlador, transporte, recuperación ante caída del hijo y progreso de otra sesión. Comparar con AMD y documentar los límites del controlador.
+### Ejecución y portabilidad GPU antes de la estable
+
+Conservar el [microkernel](ARCHITECTURE.md) y el proveedor opcional 22. [Fronteras y puerta común](docs/ENTREGAS.md#ejecución-gpu-y-portabilidad). GP09 continúa abierto. La matriz física se vuelve a comprobar sobre la implementación final. CMP04 conserva su alcance independiente.
+
+**Entregas agrupadas.** Cada ID conserva su cambio y sus dos casos. Las líneas estimadas incluyen código nuevo o modificado a mano, sin documentación ni archivos generados. Cada entrega comparte una [validación](docs/ENTREGAS.md#condiciones-comunes-de-gq01-a-gq14).
+
+| Entrega | IDs | Resultado comprobable | Implementación | Pruebas |
+|---|---|---|---:|---:|
+| 1 | GQ01–02 | Orden y cuotas entre envíos | 250–500 | 400–700 |
+| 2 | GQ03–05 | Pasadas en orden, efectos únicos y retirada | 500–1.000 | 600–1.000 |
+| 3 | GQ06–08 | Límites efectivos, finalización y lectura asíncrona | 1.500–2.500 | 900–1.500 |
+| 4 | GQ09–11 | Regiones y copias dentro de la GPU | 900–1.500 | 700–1.200 |
+| 5 | GQ12–13 | Exportación y paridad C/Rust | 700–1.300 | 600–1.000 |
+| 6 | GQ14 | Validación física tras GP09 | 0–150 | 150–350 |
+
+**Primero, que el trabajo aceptado produzca el resultado correcto.**
+
+Entrega 1 (`GQ01`–`GQ02`), Entrega 2 (`GQ03`–`GQ05`), Entrega 3 (`GQ06`–`GQ08`) y Entrega 4 (`GQ09`–`GQ11`) cerradas ([GQ01](docs/evidence/GQ01.md), [GQ02](docs/evidence/GQ02.md), [GQ03](docs/evidence/GQ03.md), [GQ04](docs/evidence/GQ04.md), [GQ05](docs/evidence/GQ05.md), [GQ06](docs/evidence/GQ06.md), [GQ07](docs/evidence/GQ07.md), [GQ08](docs/evidence/GQ08.md), [GQ09](docs/evidence/GQ09.md), [GQ10](docs/evidence/GQ10.md), [GQ11](docs/evidence/GQ11.md)).
+
+**Después, que cualquier lenguaje pueda usar el dispositivo sin adivinar límites ni bloquear la interfaz.**
+
+- [ ] **[GQ12](docs/ENTREGAS.md#gq12) · Exportación de imagen.** Leer de forma asíncrona una región autorizada de textura con formato y filas definidos.
+- [ ] **[GQ13](docs/ENTREGAS.md#gq13) · Contrato portable.** Verificar que C directo y Rust producen los mismos resultados y errores a partir de una especificación común.
+- [ ] **GP09 · GPU física** (aplazado hasta disponer de Intel, [evidencia parcial](docs/evidence/GP09.md)). Probar Intel y comparar con AMD y NVIDIA. Registrar equipo, controlador, transporte, recuperación ante caída del hijo y progreso de otra sesión. Comparar con AMD y documentar los límites del controlador.
+- [ ] **[GQ14](docs/ENTREGAS.md#gq14) · Validación física.** Comprobar la misma carga y la continuidad de otra sesión en AMD, NVIDIA e Intel, incluida la retirada del proveedor.
+
+### Estable · Continuación de las validaciones
+
 - [ ] **FZ02 · Fuzzing prolongado**. Definir duración y cobertura objetivo antes de ejecutar campañas aisladas con sanitizadores. Conservar corpus, cobertura y regresiones reproducibles para cada fallo. Resolver los fallos de seguridad antes del cierre.
 - [ ] **STAB01 · Resistencia**. Ejecutar sesiones de 24–72 h con carga normal, cierres y reinicios de auxiliares. Medir progreso de sesiones sanas y registrar bloqueos o caídas.
 - [ ] **STAB02 · Liberación de recursos**. Comparar RAM, VRAM, procesos y descriptores con la línea base tras ciclos de apertura, cierre y caída. Fijar tolerancias antes de medir y descartar crecimiento sostenido o procesos huérfanos.
@@ -38,6 +65,18 @@ Cerrado el 2026-12-29 (`CMP01`–`CMP03` verificados en Debian/Xeon; [CMP01](doc
 ## Piezas en espera
 
 Estas propuestas no son IDs habilitados. Al activarlas, convertir cada paso en una fila con ficha, casos y retirada. No se resuelven aquí las [preguntas de diseño](OPEN_QUESTIONS.md).
+
+### GPU · Ampliaciones sujetas a evidencia
+
+Tras GQ13, activar por separado solo con una aplicación reproducible que demuestre la limitación. Comparar primero una solución dentro del guest. La evaluación no compromete a cubrir WebGPU entero ni a mantener adaptadores por biblioteca.
+
+| Señal | Qué medir antes de activar |
+| --- | --- |
+| Shader portable o geometría que requiere reescribir los datos | Nombres configurables de entrada y atributos de vértice, bytes convertidos y coste de carga frente al cambio en el guest. |
+| Pérdida de precisión en edición o cálculo | Error frente a referencia para color flotante y coste en VRAM por uso y formato. |
+| Muestreo volumétrico o cambio de escala costoso | Mipmaps, arrays o texturas 3D frente a teselas y atlas. |
+| Tránsito innecesario entre cómputo y dibujo | Texturas de almacenamiento y copias búfer–textura, con permisos y coherencia por región. |
+| Cargas reales de vídeo o inferencia | Copias por etapa, latencia, memoria, resultado de referencia y recuperación. Mantener el motor dentro de la aplicación. |
 
 ### Rendimiento después de PERF04
 

@@ -11,6 +11,14 @@ impl GpuBridge for GpuService {
         wasos_protocol::GpuProfile::from_limits(self.session_limits(session))
     }
 
+    fn effective_caps(&self, session: SessionId) -> wasos_protocol::GpuEffectiveCaps {
+        GpuService::effective_caps(self, session)
+    }
+
+    fn refresh_effective_caps(&mut self, session: SessionId) -> wasos_protocol::GpuEffectiveCaps {
+        GpuService::effective_caps(self, session)
+    }
+
     fn create_buffer(
         &mut self,
         session: SessionId,
@@ -150,6 +158,85 @@ impl GpuBridge for GpuService {
         GpuService::write_texture(self, session, handle, bytes_per_row, data)
     }
 
+    fn write_texture_region(
+        &mut self,
+        session: SessionId,
+        handle: GpuHandle,
+        region: wasos_protocol::GpuTextureRegion,
+        bytes_per_row: u32,
+        data: &[u8],
+    ) -> Result<(), GpuError> {
+        GpuService::write_texture_region(self, session, handle, region, bytes_per_row, data)
+    }
+
+    fn copy_buffer(
+        &mut self,
+        session: SessionId,
+        src: GpuHandle,
+        src_offset: usize,
+        dst: GpuHandle,
+        dst_offset: usize,
+        len: usize,
+    ) -> Result<(), GpuError> {
+        if src.0 == 0 || dst.0 == 0 {
+            return Err(GpuError::InvalidHandle);
+        }
+        if len == 0
+            || !src_offset.is_multiple_of(4)
+            || !dst_offset.is_multiple_of(4)
+            || !len.is_multiple_of(4)
+            || src == dst
+        {
+            return Err(GpuError::InvalidArgument);
+        }
+        let src_end = src_offset
+            .checked_add(len)
+            .ok_or(GpuError::InvalidArgument)?;
+        let dst_end = dst_offset
+            .checked_add(len)
+            .ok_or(GpuError::InvalidArgument)?;
+        let state = self.state.as_ref().ok_or(GpuError::DeviceUnavailable)?;
+        let src_buf = state.buffers.get(&src.0).ok_or(GpuError::InvalidHandle)?;
+        if src_buf.owner != session {
+            return Err(GpuError::PermissionDenied);
+        }
+        let dst_buf = state.buffers.get(&dst.0).ok_or(GpuError::InvalidHandle)?;
+        if dst_buf.owner != session {
+            return Err(GpuError::PermissionDenied);
+        }
+        if !src_buf.usage.can_copy_src()
+            || !dst_buf.usage.can_copy_dst()
+            || src_end > src_buf.size
+            || dst_end > dst_buf.size
+        {
+            return Err(GpuError::InvalidArgument);
+        }
+        let mut encoder = state
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("wasos-copy-buffer"),
+            });
+        encoder.copy_buffer_to_buffer(
+            &src_buf.buffer,
+            src_offset as u64,
+            &dst_buf.buffer,
+            dst_offset as u64,
+            len as u64,
+        );
+        state.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
+    fn copy_texture(
+        &mut self,
+        session: SessionId,
+        src: GpuHandle,
+        dst: GpuHandle,
+        copy: wasos_protocol::GpuTextureCopy,
+    ) -> Result<(), GpuError> {
+        GpuService::copy_texture(self, session, src, dst, copy)
+    }
+
     fn create_texture_pipeline(
         &mut self,
         session: SessionId,
@@ -250,6 +337,15 @@ impl GpuBridge for GpuService {
     }
 
     fn submit_commands(&mut self, session: SessionId, cmd_bytes: &[u8]) -> Result<(), GpuError> {
+        let _ = self.submit_commands_tracked(session, cmd_bytes)?;
+        Ok(())
+    }
+
+    fn submit_commands_tracked(
+        &mut self,
+        session: SessionId,
+        cmd_bytes: &[u8],
+    ) -> Result<wasos_protocol::GpuTicket, GpuError> {
         self.reap_window_work();
         let cur_counts = self.session_counts.get(&session.0);
         let cur_submissions = cur_counts.map_or(0, |c| c.command_submissions);
@@ -261,7 +357,7 @@ impl GpuBridge for GpuService {
             return Err(GpuError::QuotaExceeded);
         }
         let sess_limits = self.effective_session_limits(session);
-        let cmds = decode_gpu_commands(cmd_bytes, &sess_limits)?;
+        let mut cmds = decode_gpu_commands(cmd_bytes, &sess_limits)?;
         self.ensure_device()?;
         let state = self.state.as_ref().ok_or(GpuError::DeviceUnavailable)?;
 
@@ -273,6 +369,15 @@ impl GpuBridge for GpuService {
         let mut in_offscreen_pass = false;
         let mut cur_render_sigs: Option<&[Vec<(u32, wasos_protocol::GpuBindEntryKind)>]> = None;
         let mut cur_compute_sigs: Option<&[Vec<(u32, wasos_protocol::GpuBindEntryKind)>]> = None;
+        let mut main_pipeline: Option<GpuHandle> = None;
+        let mut main_vbufs = std::collections::BTreeMap::new();
+        let mut main_ibuf: Option<GpuHandle> = None;
+        let mut main_bgs: [Option<GpuHandle>; wasos_protocol::GPU_MAX_BIND_GROUPS_PER_PIPELINE] =
+            [None; wasos_protocol::GPU_MAX_BIND_GROUPS_PER_PIPELINE];
+        let mut compute_bgs: [Option<GpuHandle>; wasos_protocol::GPU_MAX_BIND_GROUPS_PER_PIPELINE] =
+            [None; wasos_protocol::GPU_MAX_BIND_GROUPS_PER_PIPELINE];
+        let mut main_read_buffers = std::collections::BTreeSet::new();
+        let mut main_read_textures = std::collections::BTreeSet::new();
 
         for cmd in &cmds {
             match *cmd {
@@ -282,6 +387,7 @@ impl GpuBridge for GpuService {
                     }
                     in_compute_pass = true;
                     cur_compute_sigs = None;
+                    compute_bgs = [None; wasos_protocol::GPU_MAX_BIND_GROUPS_PER_PIPELINE];
                 }
                 GpuCommand::EndComputePass => {
                     if !in_compute_pass {
@@ -289,6 +395,7 @@ impl GpuBridge for GpuService {
                     }
                     in_compute_pass = false;
                     cur_compute_sigs = None;
+                    compute_bgs = [None; wasos_protocol::GPU_MAX_BIND_GROUPS_PER_PIPELINE];
                 }
                 GpuCommand::SetComputePipeline(h) => {
                     if !in_compute_pass {
@@ -308,10 +415,27 @@ impl GpuBridge for GpuService {
                     {
                         return Err(GpuError::MalformedCommandStream);
                     }
+                    // No adelantar escrituras de cómputo por delante de un dibujo principal
+                    // que ya leyó el mismo recurso en este lote.
+                    let active_groups = cur_compute_sigs.map_or(0, |s| s.len());
+                    for bg_h in compute_bgs.iter().take(active_groups).flatten() {
+                        if state.bind_groups[&bg_h.0]
+                            .writable_buffers
+                            .iter()
+                            .any(|h| main_read_buffers.contains(&h.0))
+                        {
+                            return Err(GpuError::InvalidArgument);
+                        }
+                    }
                 }
                 GpuCommand::BeginRenderPassOffscreen { color, depth, .. } => {
                     if in_compute_pass || in_offscreen_pass {
                         return Err(GpuError::MalformedCommandStream);
+                    }
+                    if main_read_textures.contains(&color.0)
+                        || (depth.0 != 0 && main_read_textures.contains(&depth.0))
+                    {
+                        return Err(GpuError::InvalidArgument);
                     }
                     let ct = state
                         .textures
@@ -382,6 +506,11 @@ impl GpuBridge for GpuService {
                     if expected != &bg.signature {
                         return Err(GpuError::InvalidArgument);
                     }
+                    if in_compute_pass {
+                        compute_bgs[group as usize] = Some(bind_group);
+                    } else if !in_offscreen_pass {
+                        main_bgs[group as usize] = Some(bind_group);
+                    }
                 }
                 GpuCommand::SetPipeline(h) => {
                     if in_compute_pass {
@@ -395,8 +524,11 @@ impl GpuBridge for GpuService {
                         pl.textures.as_ref().is_some_and(|t| !t.with_uniform);
                     cur_layout = Some(pl.layout);
                     cur_render_sigs = Some(&pl.bgl_signatures);
+                    if !in_offscreen_pass {
+                        main_pipeline = Some(h);
+                    }
                 }
-                GpuCommand::SetVertexBuffer { buffer, .. } => {
+                GpuCommand::SetVertexBuffer { slot, buffer } => {
                     if in_compute_pass {
                         return Err(GpuError::MalformedCommandStream);
                     }
@@ -411,6 +543,9 @@ impl GpuBridge for GpuService {
                         return Err(GpuError::InvalidArgument);
                     }
                     cur_vbuf_size = Some(buf.size);
+                    if !in_offscreen_pass {
+                        main_vbufs.insert(slot, buffer);
+                    }
                 }
                 GpuCommand::SetUniformBuffer { buffer, .. } => {
                     if in_compute_pass || textured_without_uniform {
@@ -442,6 +577,9 @@ impl GpuBridge for GpuService {
                         return Err(GpuError::InvalidArgument);
                     }
                     cur_ibuf_size = Some(buf.size);
+                    if !in_offscreen_pass {
+                        main_ibuf = Some(buffer);
+                    }
                 }
                 GpuCommand::Draw {
                     vertex_count,
@@ -461,6 +599,20 @@ impl GpuBridge for GpuService {
                         .ok_or(GpuError::InvalidArgument)?;
                     if needed > vbuf_size {
                         return Err(GpuError::InvalidArgument);
+                    }
+                    if !in_offscreen_pass {
+                        main_read_buffers.extend(main_vbufs.values().map(|h| h.0));
+                        if let Some(pl_h) = main_pipeline
+                            && let Some(tex) = &state.pipelines[&pl_h.0].textures
+                        {
+                            main_read_textures.extend(tex.planes.iter().map(|h| h.0));
+                        }
+                        let active_groups = cur_render_sigs.map_or(0, |s| s.len());
+                        for bg_h in main_bgs.iter().take(active_groups).flatten() {
+                            let bg = &state.bind_groups[&bg_h.0];
+                            main_read_buffers.extend(bg.buffers.iter().map(|h| h.0));
+                            main_read_textures.extend(bg.textures.iter().map(|h| h.0));
+                        }
                     }
                 }
                 GpuCommand::DrawIndexed {
@@ -483,6 +635,23 @@ impl GpuBridge for GpuService {
                     if needed > ibuf_size {
                         return Err(GpuError::InvalidArgument);
                     }
+                    if !in_offscreen_pass {
+                        main_read_buffers.extend(main_vbufs.values().map(|h| h.0));
+                        if let Some(ib) = main_ibuf {
+                            main_read_buffers.insert(ib.0);
+                        }
+                        if let Some(pl_h) = main_pipeline
+                            && let Some(tex) = &state.pipelines[&pl_h.0].textures
+                        {
+                            main_read_textures.extend(tex.planes.iter().map(|h| h.0));
+                        }
+                        let active_groups = cur_render_sigs.map_or(0, |s| s.len());
+                        for bg_h in main_bgs.iter().take(active_groups).flatten() {
+                            let bg = &state.bind_groups[&bg_h.0];
+                            main_read_buffers.extend(bg.buffers.iter().map(|h| h.0));
+                            main_read_textures.extend(bg.textures.iter().map(|h| h.0));
+                        }
+                    }
                 }
             }
         }
@@ -490,12 +659,284 @@ impl GpuBridge for GpuService {
             return Err(GpuError::MalformedCommandStream);
         }
 
-        self.pending_frames.insert(session.0, cmds);
+        let next = self
+            .last_submission
+            .checked_add(1)
+            .ok_or(GpuError::QuotaExceeded)?;
+        let state = self.state.as_mut().ok_or(GpuError::DeviceUnavailable)?;
+        let submitted_flag = crate::commands::submit_passes(state, &mut cmds);
+        let (submitted, done) = match submitted_flag {
+            Some(flag) => (true, flag),
+            None => (
+                false,
+                std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            ),
+        };
+        if !cmds.is_empty() {
+            self.pending_frames.insert(session.0, cmds);
+        }
+        self.last_submission = next;
+        self.pending_tickets.insert(
+            next,
+            crate::PendingTicket {
+                owner: session,
+                submitted,
+                counted_in_inflight: true,
+                window_counted: false,
+                done,
+            },
+        );
         let counts = self.session_counts.entry(session.0).or_default();
+        counts.submission = next;
         counts.command_submissions += 1;
         counts.inflight_work += 1;
         self.total_command_submissions += 1;
         self.total_inflight_work += 1;
+        Ok(wasos_protocol::GpuTicket(next))
+    }
+
+    fn poll_ticket(
+        &mut self,
+        session: SessionId,
+        ticket: wasos_protocol::GpuTicket,
+    ) -> Result<wasos_protocol::GpuCompletionStatus, GpuError> {
+        use std::sync::atomic::Ordering;
+        use wasos_protocol::GpuCompletionStatus;
+        if ticket.0 == 0 {
+            return Err(GpuError::InvalidHandle);
+        }
+        if let Some(state) = &self.state {
+            let _ = state.device.poll(wgpu::PollType::Poll);
+        }
+        self.reap_window_work();
+        let entry = self
+            .pending_tickets
+            .get(&ticket.0)
+            .ok_or(GpuError::InvalidHandle)?;
+        if entry.owner != session {
+            return Err(GpuError::PermissionDenied);
+        }
+        let raw = entry.done.load(Ordering::Acquire);
+        let status = GpuCompletionStatus::from_u8(raw).unwrap_or(GpuCompletionStatus::Failed);
+        if !status.is_terminal() {
+            return Ok(GpuCompletionStatus::Pending);
+        }
+        let removed = self
+            .pending_tickets
+            .remove(&ticket.0)
+            .ok_or(GpuError::InvalidHandle)?;
+        if removed.counted_in_inflight {
+            if let Some(counts) = self.session_counts.get_mut(&session.0) {
+                if removed.window_counted {
+                    counts.window_queued = counts.window_queued.saturating_sub(1);
+                }
+                counts.inflight_work = counts.inflight_work.saturating_sub(1);
+                counts.command_submissions = counts.command_submissions.saturating_sub(1);
+            }
+            self.total_inflight_work = self.total_inflight_work.saturating_sub(1);
+            self.total_command_submissions = self.total_command_submissions.saturating_sub(1);
+        }
+        Ok(status)
+    }
+
+    fn read_buffer_start(
+        &mut self,
+        session: SessionId,
+        handle: GpuHandle,
+        offset: usize,
+        len: usize,
+    ) -> Result<wasos_protocol::GpuReadId, GpuError> {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU8, Ordering};
+        if handle.0 == 0 || len == 0 || !offset.is_multiple_of(4) || !len.is_multiple_of(4) {
+            return Err(GpuError::InvalidArgument);
+        }
+        if len > wasos_protocol::GPU_MAX_READBACK_BYTES {
+            return Err(GpuError::QuotaExceeded);
+        }
+        let end = offset.checked_add(len).ok_or(GpuError::InvalidArgument)?;
+        let cur = self.session_counts.get(&session.0);
+        let cur_reads = cur.map_or(0, |c| c.async_reads);
+        let cur_read_bytes = cur.map_or(0, |c| c.async_read_bytes);
+        if cur_reads >= wasos_protocol::GPU_MAX_ASYNC_READS_PER_SESSION
+            || self.pending_reads.len() >= wasos_protocol::GPU_MAX_ASYNC_READS_GLOBAL
+            || cur_read_bytes
+                .checked_add(len)
+                .is_none_or(|v| v > wasos_protocol::GPU_MAX_ASYNC_READ_BYTES_PER_SESSION)
+            || self
+                .total_async_read_bytes
+                .checked_add(len)
+                .is_none_or(|v| v > wasos_protocol::GPU_MAX_ASYNC_READ_BYTES_GLOBAL)
+        {
+            return Err(GpuError::QuotaExceeded);
+        }
+        let read_id = self.next_read_id;
+        let next_read_id = read_id.checked_add(1).ok_or(GpuError::QuotaExceeded)?;
+        let state = self.state.as_ref().ok_or(GpuError::DeviceUnavailable)?;
+        let res = state
+            .buffers
+            .get(&handle.0)
+            .ok_or(GpuError::InvalidHandle)?;
+        if res.owner != session {
+            return Err(GpuError::PermissionDenied);
+        }
+        if res.usage != GpuBufferUsage::Storage || end > res.size {
+            return Err(GpuError::InvalidArgument);
+        }
+        let mut encoder = state
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("wasos-read-buffer-async"),
+            });
+        let staging = state.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wasos-readback-async-staging"),
+            size: len as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_buffer_to_buffer(&res.buffer, offset as u64, &staging, 0, len as u64);
+        state.queue.submit([encoder.finish()]);
+        let status = Arc::new(AtomicU8::new(wasos_protocol::GpuReadStatus::Pending as u8));
+        let status_cb = Arc::clone(&status);
+        staging.map_async(wgpu::MapMode::Read, .., move |r| {
+            let next = if r.is_ok() {
+                wasos_protocol::GpuReadStatus::Ready as u8
+            } else {
+                wasos_protocol::GpuReadStatus::Failed as u8
+            };
+            status_cb.store(next, Ordering::Release);
+        });
+        self.next_read_id = next_read_id;
+        self.pending_reads.insert(
+            read_id,
+            crate::PendingAsyncRead {
+                owner: session,
+                len,
+                staging,
+                status,
+            },
+        );
+        let counts = self.session_counts.entry(session.0).or_default();
+        counts.async_reads += 1;
+        counts.async_read_bytes += len;
+        self.total_async_read_bytes += len;
+        Ok(wasos_protocol::GpuReadId(read_id))
+    }
+
+    fn read_buffer_poll(
+        &mut self,
+        session: SessionId,
+        read_id: wasos_protocol::GpuReadId,
+    ) -> Result<wasos_protocol::GpuReadStatus, GpuError> {
+        use std::sync::atomic::Ordering;
+        use wasos_protocol::GpuReadStatus;
+        if read_id.0 == 0 {
+            return Err(GpuError::InvalidHandle);
+        }
+        if let Some(state) = &self.state {
+            let _ = state.device.poll(wgpu::PollType::Poll);
+        }
+        let entry = self
+            .pending_reads
+            .get(&read_id.0)
+            .ok_or(GpuError::InvalidHandle)?;
+        if entry.owner != session {
+            return Err(GpuError::PermissionDenied);
+        }
+        Ok(GpuReadStatus::from_u8(entry.status.load(Ordering::Acquire))
+            .unwrap_or(GpuReadStatus::Failed))
+    }
+
+    fn read_buffer_take(
+        &mut self,
+        session: SessionId,
+        read_id: wasos_protocol::GpuReadId,
+        max_len: usize,
+    ) -> Result<Vec<u8>, GpuError> {
+        use std::sync::atomic::Ordering;
+        use wasos_protocol::GpuReadStatus;
+        if read_id.0 == 0 {
+            return Err(GpuError::InvalidHandle);
+        }
+        if let Some(state) = &self.state {
+            let _ = state.device.poll(wgpu::PollType::Poll);
+        }
+        let entry = self
+            .pending_reads
+            .get(&read_id.0)
+            .ok_or(GpuError::InvalidHandle)?;
+        if entry.owner != session {
+            return Err(GpuError::PermissionDenied);
+        }
+        let status = GpuReadStatus::from_u8(entry.status.load(Ordering::Acquire))
+            .unwrap_or(GpuReadStatus::Failed);
+        match status {
+            GpuReadStatus::Pending => Err(GpuError::InvalidArgument),
+            GpuReadStatus::Failed => {
+                if let Some(removed) = self.pending_reads.remove(&read_id.0) {
+                    self.total_async_read_bytes =
+                        self.total_async_read_bytes.saturating_sub(removed.len);
+                    if let Some(c) = self.session_counts.get_mut(&session.0) {
+                        c.async_reads = c.async_reads.saturating_sub(1);
+                        c.async_read_bytes = c.async_read_bytes.saturating_sub(removed.len);
+                    }
+                }
+                Err(GpuError::RenderFailed)
+            }
+            GpuReadStatus::Ready => {
+                // Rechazar destino insuficiente sin perder la reserva ni escribir fuera de rango.
+                if max_len < entry.len {
+                    return Err(GpuError::InvalidArgument);
+                }
+                let removed = self
+                    .pending_reads
+                    .remove(&read_id.0)
+                    .ok_or(GpuError::InvalidHandle)?;
+                self.total_async_read_bytes =
+                    self.total_async_read_bytes.saturating_sub(removed.len);
+                if let Some(c) = self.session_counts.get_mut(&session.0) {
+                    c.async_reads = c.async_reads.saturating_sub(1);
+                    c.async_read_bytes = c.async_read_bytes.saturating_sub(removed.len);
+                }
+                let data = removed
+                    .staging
+                    .slice(..)
+                    .get_mapped_range()
+                    .map_err(|_| GpuError::RenderFailed)?
+                    .to_vec();
+                removed.staging.unmap();
+                if data.len() != removed.len {
+                    return Err(GpuError::RenderFailed);
+                }
+                Ok(data)
+            }
+        }
+    }
+
+    fn read_buffer_cancel(
+        &mut self,
+        session: SessionId,
+        read_id: wasos_protocol::GpuReadId,
+    ) -> Result<(), GpuError> {
+        if read_id.0 == 0 {
+            return Err(GpuError::InvalidHandle);
+        }
+        let entry = self
+            .pending_reads
+            .get(&read_id.0)
+            .ok_or(GpuError::InvalidHandle)?;
+        if entry.owner != session {
+            return Err(GpuError::PermissionDenied);
+        }
+        let removed = self
+            .pending_reads
+            .remove(&read_id.0)
+            .ok_or(GpuError::InvalidHandle)?;
+        self.total_async_read_bytes = self.total_async_read_bytes.saturating_sub(removed.len);
+        if let Some(c) = self.session_counts.get_mut(&session.0) {
+            c.async_reads = c.async_reads.saturating_sub(1);
+            c.async_read_bytes = c.async_read_bytes.saturating_sub(removed.len);
+        }
         Ok(())
     }
 
@@ -528,55 +969,6 @@ impl GpuBridge for GpuService {
             }
         }
 
-        let (compute_cmds, drained_entire_pending) = {
-            if let Some(pending) = self.pending_frames.get_mut(&session.0) {
-                if pending
-                    .iter()
-                    .any(|c| matches!(c, GpuCommand::BeginComputePass))
-                {
-                    let mut compute = Vec::new();
-                    let mut remaining = Vec::new();
-                    let mut in_compute = false;
-                    for cmd in pending.drain(..) {
-                        match cmd {
-                            GpuCommand::BeginComputePass => {
-                                in_compute = true;
-                                compute.push(cmd);
-                            }
-                            GpuCommand::EndComputePass => {
-                                compute.push(cmd);
-                                in_compute = false;
-                            }
-                            other if in_compute => compute.push(other),
-                            other => remaining.push(other),
-                        }
-                    }
-                    let drained = remaining.is_empty();
-                    if !drained {
-                        *pending = remaining;
-                    }
-                    (compute, drained)
-                } else {
-                    (Vec::new(), false)
-                }
-            } else {
-                (Vec::new(), false)
-            }
-        };
-        if drained_entire_pending {
-            self.pending_frames.remove(&session.0);
-            if let Some(c) = self.session_counts.get_mut(&session.0)
-                && c.inflight_work > 0
-            {
-                let done = c.inflight_work;
-                self.total_inflight_work = self.total_inflight_work.saturating_sub(done);
-                c.inflight_work = 0;
-                c.command_submissions = c.command_submissions.saturating_sub(done);
-                self.total_command_submissions =
-                    self.total_command_submissions.saturating_sub(done);
-            }
-        }
-
         let state = self.state.as_ref().ok_or(GpuError::DeviceUnavailable)?;
         let res = state
             .buffers
@@ -588,46 +980,6 @@ impl GpuBridge for GpuService {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("wasos-read-buffer"),
             });
-        if !compute_cmds.is_empty() {
-            let mut idx = 0usize;
-            while idx < compute_cmds.len() {
-                if matches!(compute_cmds[idx], GpuCommand::BeginComputePass) {
-                    idx += 1;
-                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some("wasos-readback-compute"),
-                        timestamp_writes: None,
-                    });
-                    let mut bound = false;
-                    while idx < compute_cmds.len() {
-                        let cmd = compute_cmds[idx];
-                        idx += 1;
-                        match cmd {
-                            GpuCommand::EndComputePass => break,
-                            GpuCommand::SetComputePipeline(h) => {
-                                if let Some(cp) = state.compute_pipelines.get(&h.0) {
-                                    pass.set_pipeline(&cp.pipeline);
-                                    bound = true;
-                                }
-                            }
-                            GpuCommand::SetBindGroup { group, bind_group } => {
-                                if let Some(bg) = state.bind_groups.get(&bind_group.0) {
-                                    pass.set_bind_group(group, &bg.group, &[]);
-                                }
-                            }
-                            GpuCommand::DispatchWorkgroups { x, y, z } => {
-                                if bound {
-                                    pass.dispatch_workgroups(x, y, z);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                } else {
-                    idx += 1;
-                }
-            }
-        }
-
         let staging = state.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("wasos-readback-staging"),
             size: len as u64,
@@ -663,6 +1015,7 @@ impl GpuBridge for GpuService {
             .map_err(|_| GpuError::RenderFailed)?
             .to_vec();
         staging.unmap();
+        self.retire_session_inflight(session);
         Ok(data)
     }
 

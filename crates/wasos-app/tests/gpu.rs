@@ -1060,6 +1060,18 @@ mod cmp01_tests;
     feature = "shell",
     feature = "surface",
     feature = "input",
+    feature = "display"
+))]
+#[path = "gpu/gq02.rs"]
+mod gq02;
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "gpu",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
     feature = "display",
     feature = "fs"
 ))]
@@ -1079,3 +1091,104 @@ mod cmp02_tests;
 ))]
 #[path = "gpu/cmp03_tests.rs"]
 mod cmp03_tests;
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "gpu",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "display"
+))]
+#[path = "gpu/gq03.rs"]
+mod gq03;
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "gpu",
+    feature = "abi",
+    feature = "nav",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "display"
+))]
+#[path = "gpu/gq05.rs"]
+mod gq05;
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "gpu",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "display"
+))]
+#[path = "gpu/gq06.rs"]
+mod gq06;
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "gpu",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "display"
+))]
+#[path = "gpu/gq07.rs"]
+mod gq07;
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "gpu",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "display"
+))]
+#[path = "gpu/gq08.rs"]
+mod gq08;
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "gpu",
+    feature = "abi",
+    feature = "nav",
+    feature = "media",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "display"
+))]
+#[path = "gpu/gq09.rs"]
+mod gq09;
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "gpu",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "display"
+))]
+#[path = "gpu/gq10.rs"]
+mod gq10;
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "gpu",
+    feature = "abi",
+    feature = "nav",
+    feature = "media",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "display"
+))]
+#[path = "gpu/gq11.rs"]
+mod gq11;

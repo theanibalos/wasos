@@ -149,6 +149,7 @@ pub(crate) struct AbiInstance {
     limits: AbiLimits,
     frame_fn: TypedFunc<i32, ()>,
     on_demand: bool,
+    gpu_caps_target: Option<(Memory, usize, u64)>,
 }
 
 pub(super) const fn max_table_elements(limits: &AbiLimits) -> usize {
@@ -544,7 +545,7 @@ impl AbiInstance {
         limits: AbiLimits,
         width: u32,
         height: u32,
-        gpu: Option<&mut dyn GpuBridge>,
+        mut gpu: Option<&mut dyn GpuBridge>,
         resources: Option<&mut dyn ResourceBridge>,
         audio: Option<&mut dyn AudioBridge>,
         fetch: Option<&mut dyn FetchBridge>,
@@ -581,6 +582,27 @@ impl AbiInstance {
                 .write(&mut store, addr, &profile.encode())
                 .map_err(|_| AbiError::InvalidModule)?;
         }
+        let gpu_caps_target =
+            if let Some(global) = instance.get_global(&mut store, "wasos_gpu_caps") {
+                let addr = global
+                    .get(&mut store)
+                    .i32()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or(AbiError::InvalidModule)?;
+                let memory = instance
+                    .get_memory(&mut store, "memory")
+                    .ok_or(AbiError::InvalidModule)?;
+                let caps = gpu
+                    .as_deref_mut()
+                    .map(|b| b.refresh_effective_caps(owner))
+                    .unwrap_or_else(|| wasos_protocol::GpuEffectiveCaps::unavailable(0));
+                memory
+                    .write(&mut store, addr, &caps.encode())
+                    .map_err(|_| AbiError::InvalidModule)?;
+                Some((memory, addr, caps.revision))
+            } else {
+                None
+            };
         let init_fn = instance
             .get_typed_func::<(i32, i32), ()>(&mut store, "wasos_init")
             .map_err(|_| AbiError::MissingExport)?;
@@ -755,6 +777,7 @@ impl AbiInstance {
             limits,
             frame_fn,
             on_demand,
+            gpu_caps_target,
         })
     }
 
@@ -864,7 +887,7 @@ impl AbiInstance {
         dt_ms: u32,
         now_ms: u64,
         events: Vec<AbiEvent>,
-        gpu: Option<&mut dyn GpuBridge>,
+        mut gpu: Option<&mut dyn GpuBridge>,
         resources: Option<&mut dyn ResourceBridge>,
         audio: Option<&mut dyn AudioBridge>,
         fetch: Option<&mut dyn FetchBridge>,
@@ -902,6 +925,19 @@ impl AbiInstance {
         let _frame_guard = active_ticker.arm(self.store.engine(), frame_timeout);
 
         let dt = i32::try_from(dt_ms).unwrap_or(i32::MAX);
+        if let Some((memory, addr, last_rev)) = self.gpu_caps_target.as_mut() {
+            let owner = self.store.data().session;
+            let caps = match gpu.as_deref_mut() {
+                Some(b) => b.refresh_effective_caps(owner),
+                None => wasos_protocol::GpuEffectiveCaps::unavailable(0),
+            };
+            if caps.revision != *last_rev {
+                memory
+                    .write(&mut self.store, *addr, &caps.encode())
+                    .map_err(|_| AbiError::ExecutionFailed)?;
+                *last_rev = caps.revision;
+            }
+        }
         {
             if let Some(bridge) = gpu {
                 let raw: *mut (dyn GpuBridge + '_) = bridge;
