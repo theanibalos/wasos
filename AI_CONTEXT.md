@@ -88,12 +88,12 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
 - `data.rs`: `BufferHandle`, `LeaseId`, `BufferRights`, `BufferError`, `BufferRange`, `DataPlaneLimits`
 - `display.rs`: `DisplayError`, `DisplayConfig`, `DisplayEvent`, `ChromeTabBarItem`, `ChromeBarState`, `LoadSource`, `LoadError`, `LoadedWasmApp`
 - `fs.rs`: `FileHandle`, `DirHandle`, `FilePickKind`, `FilePickRequestId`, `FilePickRequest`, `FilePickPoll`, `DirPickPoll`, `DirEntryKind` (+5)
-- `gpu.rs`: `GpuSharedSurfaceDesc`, `GpuHandle`, `GpuTextureFormat`, `GpuTextureDesc`, `GpuTextureRegion`, `GpuTextureCopy`, `GpuTextureCommand`, `GpuBufferUsage` (+19)
+- `gpu.rs`: `GpuSharedSurfaceDesc`, `GpuHandle`, `GpuTextureFormat`, `GpuTextureDesc`, `GpuTextureCopy`, `GpuError`, `GpuFileUploadError`, `NativeWindowHandle` (+19)
 - `https.rs`: `HttpsError`, `HttpsLimits`, `DownloadResult`
 - `input.rs`: `GamepadEvent`, `ImeEvent`, `KeyAction`, `PointerAction`, `InputEvent`, `FocusTarget`, `InputError`, `InputLimits` (+3)
 - `kernel.rs`: `FrameError`, `Frame`, `SessionId`, `Scope`, `Token`, `SendError`, `RequestId`, `Provider` (+1)
 - `manifest.rs`: `ManifestError`, `ManifestResource`, `ResourceManifest`
-- `media.rs`: `MediaDecoderId`, `MediaTrackId`, `MediaFrameLeaseId`, `MediaGeneration`, `MediaContainerFormat`, `MediaTrackKind`, `MediaCodec`, `MediaPixelFormat` (+28)
+- `media.rs`: `MediaAbiInfo`, `MediaAbiFrameMeta`, `MediaAbiVideoPlanes`, `MediaAbiBridge`, `MediaPacketHeader`, `MediaPacketMeta`, `MediaDecodedMeta`, `MediaBufferLease` (+28)
 - `nav.rs`: `NavMode`, `NavGeneration`, `NavError`, `AppRoute`, `HistoryEntry`, `NavLimits`
 - `net.rs`: `EgressMode`, `NetError`, `NetUrl`, `NetMethod`, `RequestKind`, `NetRequest`, `NetResponse`, `NetLimits` (+24)
 - `shell.rs`: `TabId`, `ShellError`, `BackgroundTabPolicy`, `BackgroundTabScheduler`, `Rect`, `VerifiedOrigin`

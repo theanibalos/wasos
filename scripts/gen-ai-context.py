@@ -524,6 +524,10 @@ def render_context(root: Path, members: list[dict], providers: list[dict]) -> st
             if rs.name == "lib.rs":
                 continue
             text = rs.read_text(encoding="utf-8")
+            sub_dir = proto_dir / rs.stem
+            if sub_dir.is_dir():
+                for sub_rs in sorted(sub_dir.rglob("*.rs")):
+                    text += "\n" + sub_rs.read_text(encoding="utf-8")
             types = list(dict.fromkeys(PUB_TYPE_RE.findall(text)))
             summary = ", ".join(f"`{t}`" for t in types[:8])
             if len(types) > 8:
