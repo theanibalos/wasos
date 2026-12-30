@@ -24,6 +24,6 @@ jobs:
         run: |
           cargo check --manifest-path sdk/Cargo.toml -p wasos-sdk --locked
           cargo check --manifest-path sdk/Cargo.toml --workspace --target wasm32-unknown-unknown --locked
-        cargo check --manifest-path sdk/wgpu-wasos/Cargo.toml --workspace --target wasm32-unknown-unknown --locked
+          cargo check --manifest-path sdk/wgpu-wasos/Cargo.toml --workspace --target wasm32-unknown-unknown --locked
       - name: Ejecutar pruebas monohilo y no reentrada del SDK
         run: cargo test --manifest-path sdk/Cargo.toml -p wasos-sdk --locked
