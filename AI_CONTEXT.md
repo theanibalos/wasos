@@ -105,7 +105,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
 ## Ensamblaje y fachada `Host` (`crates/wasos-app/src/`)
 
 - `crates/wasos-app/src/lib.rs`: fachada pública y re-exportaciones.
-- `crates/wasos-app/src/wiring/`: `abi.rs`, `audio.rs`, `blocks.rs`, `cache.rs`, `data.rs`, `display.rs`, `fs.rs`, `gpu.rs`, `https.rs`, `input.rs`, `media.rs`, `mod.rs`, `nav.rs`, `net.rs`, `shell.rs`, `storage.rs`, `surface.rs`, `worker.rs`
+- `crates/wasos-app/src/wiring/`: `abi.rs`, `audio.rs`, `blocks.rs`, `cache.rs`, `cli.rs`, `data.rs`, `display.rs`, `fs.rs`, `gpu.rs`, `https.rs`, `input.rs`, `media.rs`, `mod.rs`, `nav.rs`, `net.rs`, `shell.rs`, `storage.rs`, `surface.rs`, `worker.rs`
 - `crates/wasos-app/src/desktop/`
 - `crates/wasos-app/src/serve.rs`
 - `crates/wasos-app/src/main.rs`

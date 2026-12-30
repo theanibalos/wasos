@@ -1,12 +1,12 @@
 {
   "schema_version": 2,
   "source": "wasos-synced-advisory-db",
-  "updated_at": "2026-12-27",
+  "updated_at": "2026-12-30",
   "feeds": {
     "rust": {
       "source": "osv-crates.io-rustsec",
       "source_uri": "https://api.osv.dev/v1/querybatch",
-      "updated_at": "2026-12-27",
+      "updated_at": "2026-12-30",
       "record_count": 261,
       "sha256": "997b6847fae8004408dfdf0421eebf93f84bdb8380f5de7ba9fd53c76941802c",
       "filter_policy": "exact-crate-version-match"
@@ -14,7 +14,7 @@
     "native": {
       "source": "osv-debian-13-security-tracker",
       "source_uri": "https://api.osv.dev/v1/querybatch",
-      "updated_at": "2026-12-27",
+      "updated_at": "2026-12-30",
       "record_count": 8,
       "sha256": "127a07cc9944bc46d3e6ae5f8deb29d3a03c05ba1a5db76a26819ec7f47a7d57",
       "filter_policy": "debian-dsa-open-for-target-version"
