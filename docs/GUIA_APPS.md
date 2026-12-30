@@ -1,4 +1,4 @@
-# Guía para crear apps en WasOS (`wasos_v0`)
+# Crear y publicar aplicaciones para WasOS v0.2.7-beta (`wasos_v0`)
 
 > [!NOTE]
 > Esta guía es para **quien crea y publica aplicaciones `.wasm`**. No necesitas compilar ni modificar el navegador WasOS. Si buscas compilar o publicar el **navegador/host**, consulta [DESARROLLO.md](DESARROLLO.md) y [PUBLICACION.md](PUBLICACION.md).
@@ -6,6 +6,77 @@
 Una aplicación WasOS es **un único archivo `.wasm` sin WASI ni SDK obligatorio**. Puedes escribirla en Rust, C, Zig, AssemblyScript o WAT siempre que respete el contrato `wasos_v0`.
 
 La fuente de verdad del validador está en [crates/wasos-worker/src/abi/validate.rs](../crates/wasos-worker/src/abi/validate.rs) y las demos de referencia en [examples/](../examples).
+
+---
+
+## Tu primera aplicación publicada
+
+Vas a crear **Cuadrado**, una aplicación que dibuja un cuadrado de 40 × 40 píxeles. Al hacer clic cambia de posición y de color. Al final podrás compartir una URL que se abre en WasOS.
+
+### 1. Descarga y prepara el entorno
+
+En Linux x86_64 instala [Rust con rustup](https://rustup.rs/) y ten a mano `curl`, `tar` y `sha256sum`. Descarga el [AppImage de WasOS](https://github.com/theanibalos/wasos/releases/download/v0.2.7-beta/WasOS-v0.2.7-beta-x86_64.AppImage), permite su ejecución y ábrelo. Para desarrollar basta con el SDK. Si ya lo descomprimiste, sitúate en la carpeta que contiene `sdk/` y `docs/` y pasa al segundo paso.
+
+Desde una carpeta vacía descarga y verifica el SDK con manual. Si falla la comprobación, detente y vuelve a descargar ambos archivos.
+
+```sh
+base=https://github.com/theanibalos/wasos/releases/download/v0.2.7-beta
+curl -fLO "$base/wasos-sdk-v0.2.7-beta-docs.tar.gz"
+curl -fLO "$base/SDK-DOCS-SHA256SUMS.txt"
+sha256sum -c SDK-DOCS-SHA256SUMS.txt && tar -xzf wasos-sdk-v0.2.7-beta-docs.tar.gz
+```
+
+### 2. Personaliza la plantilla
+
+Abre [sdk/template/src/lib.rs](../sdk/template/src/lib.rs). En `TemplateApp::new`, elige el color inicial del cuadrado. En `frame`, el bucle de entrada mueve el cuadrado y `canvas.clear` pinta el fondo. Para darle un fondo azul oscuro, cambia esa línea por
+
+```rust
+canvas.clear(rgba(12, 32, 64, 255));
+```
+
+Los cuatro números representan rojo, verde, azul y opacidad. Guarda el archivo. Conserva la última línea con `export_app!` para que WasOS pueda iniciar la aplicación.
+
+### 3. Compila y prueba
+
+Ejecuta estos comandos desde la carpeta que contiene `sdk/`. La primera orden solo hace falta una vez por toolchain.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --manifest-path sdk/Cargo.toml --locked --release \
+  --target wasm32-unknown-unknown --target-dir sdk/target -p wasos-template
+mkdir -p public
+cp sdk/target/wasm32-unknown-unknown/release/wasos_template.wasm public/cuadrado.wasm
+```
+
+Arrastra `public/cuadrado.wasm` a WasOS. Comprueba el color del fondo, haz clic en dos lugares distintos y mueve el cuadrado con las flechas. Si cambias el código, vuelve a compilar y copiar el archivo antes de abrirlo de nuevo.
+
+**Diagnóstico opcional.** Si descargaste y extrajiste también el paquete tar.gz del escritorio en esta carpeta, ejecuta el binario directamente con los auxiliares a su lado. Usa este diagnóstico solo con tu propio módulo de prueba, ya que ejecuta la aplicación.
+
+```sh
+./wasos-v0.2.7-beta-linux-x86_64/wasos-desktop --check public/cuadrado.wasm --frames 5
+```
+
+Busca `[check] ABI OK` y al final `[check] OK`. Si falla la ABI, comprueba los [exports](#exports-requeridos) y los imports del módulo. La prueba automática ejecuta cinco frames sin ventana. Comprueba el dibujo y la entrada también en la pestaña.
+
+### 4. Publica y comprueba la URL
+
+Sube **solo `public/cuadrado.wasm`** a la carpeta pública de tu alojamiento HTTPS. Por ejemplo, si el panel de tu servidor muestra `public_html/` como raíz del dominio, sube allí el archivo. Configura la extensión `.wasm` con el tipo MIME `application/wasm`. Para esta aplicación no necesitas HTML, JavaScript ni manifiesto.
+
+Sustituye el dominio de ejemplo por el tuyo. Descarga la copia pública y compárala con el archivo que probaste.
+
+```sh
+url=https://ejemplo.org/cuadrado.wasm
+curl -fsS -D - "$url" -o descargado.wasm && cmp public/cuadrado.wasm descargado.wasm
+```
+
+Espera un estado HTTP `200`, la cabecera `Content-Type: application/wasm` y ninguna diferencia de `cmp`. Abre esa misma URL en WasOS y repite la prueba de clics antes de compartirla.
+
+| Síntoma | Qué revisar |
+|---|---|
+| El servidor devuelve 404 para el módulo | Comprueba la carpeta pública, la URL y las mayúsculas del nombre. Un 404 solo para `cuadrado.wasm.wasman` es normal en esta plantilla. |
+| Recibes HTML en vez del módulo | Excluye la ruta del archivo de las redirecciones a la página de inicio o de acceso. |
+| Se abre una versión anterior | Compara los bytes con `cmp`, revisa la caché del alojamiento o publica con un nombre nuevo. |
+| Tu aplicación necesita recursos externos | Sigue la [guía de publicación de recursos](#4-cómo-publicar-tu-app-wasm) para servir el manifiesto, el índice y el paquete. |
 
 ---
 
@@ -86,6 +157,8 @@ Export opcional:
 ### GPU (Vulkan/wgpu + WGSL en `--gpu-child` aislado, `GP07`–`GP08`)
 - `gpu_create_buffer(usage: i32, size: i32) -> i32` (`1`=Vertex, `2`=Uniform, `3`=Index, `4`=Storage)
 - `gpu_write_buffer(handle: i32, offset: i32, ptr: i32, len: i32) -> i32`
+- `gpu_read_buffer(handle: i32, offset: i32, dst_ptr: i32, len: i32) -> i32` copia hasta 4 MiB de un búfer `Storage` propio a memoria del módulo.
+- `gpu_upload_from_file(file_handle: i64, file_offset: i64, gpu_buf: i32, gpu_offset: i32, len: i32) -> i32` carga hasta 16 MiB por llamada desde un archivo con permiso de lectura de la sesión. Usa el identificador autorizado por el host. La transferencia evita copiar los datos a la memoria del módulo.
 - `gpu_create_texture(width: i32, height: i32, format: i32) -> i32` (`1`=Rgba8Unorm, `2`=R8Unorm)
 - `gpu_write_texture(handle: i32, bytes_per_row: i32, ptr: i32, len: i32) -> i32`
 - `gpu_create_render_target(width: i32, height: i32, format: i32) -> i32` (`1`=Rgba8Unorm, `2`=R8Unorm, `3`=Depth32Float)
@@ -97,6 +170,10 @@ Export opcional:
 - `gpu_create_texture_pipeline(shader: i32, layout: i32, flags: i32, planes_ptr: i32, plane_count: i32) -> i32` (mismos `flags`)
 - `gpu_submit(ptr: i32, len: i32) -> i32` (opcodes `1..=8`: `Clear`, `SetPipeline`, `SetVertexBuffer`, `SetUniformBuffer`, `SetIndexBuffer`, `Draw`, `DrawIndexed`, `SetScissorRect`; opcodes `9..=16` de `GP07`: `BeginRenderPassOffscreen`, `EndRenderPass`, `SetViewport`, `SetBindGroup`, `BeginComputePass`, `SetComputePipeline`, `DispatchWorkgroups`, `EndComputePass`)
 - `gpu_destroy(handle: i32) -> i32`
+
+Para aplicaciones Rust usa [wgpu-wasos](../sdk/wgpu-wasos/) para el subconjunto de WebGPU disponible. Las dos transferencias anteriores corresponden a `gpu::read_buffer` y `gpu::upload_from_file` del transporte interno. En ambas, la longitud debe ser positiva y tanto la longitud como el desplazamiento GPU deben ser múltiplos de cuatro bytes. Cero indica éxito. Ante un error negativo descarta el resultado. Divide las cargas grandes entre varios frames y libera los identificadores al terminar.
+
+El usuario puede activar **GPU Compute** con Ctrl+Shift+G para ampliar las cuotas de cómputo de la pestaña. La aplicación debe gestionar el rechazo. Para probar ese perfil con tu módulo, añade `--compute` al comando `--check` del tutorial.
 
 Cada envío GPU comienza por `0x82` y la longitud exacta del cuerpo como `u16` little-endian. El cuerpo contiene al menos un comando. Los tres bytes de cabecera cuentan en `len` y en la cuota de 65 536 bytes. Un único `Clear` usa la cabecera `82 11 00` seguida del opcode `01` y cuatro `f32` little-endian, 20 bytes en total. Las versiones desconocidas, los lotes truncados y las operaciones desconocidas dan `-3` sin ejecutar el prefijo válido. Recompila los módulos anteriores con el SDK actual.
 

@@ -4,7 +4,7 @@
 
 WasOS es un navegador nativo para aplicaciones WebAssembly. Abres una URL o arrastras un archivo compatible, decides qué permisos darle y usas la aplicación sin instalarla.
 
-**[Descargar WasOS para Linux x86_64 ↓](https://github.com/theanibalos/wasos/releases/download/v0.2.4-beta/WasOS-v0.2.4-beta-x86_64.AppImage)** · [Descargar la demo ↓](https://raw.githubusercontent.com/theanibalos/wasos/v0.2.4-beta/www/devserver.wasm) · [Paquete tar.gz y sumas SHA-256](https://github.com/theanibalos/wasos/releases/tag/v0.2.4-beta)
+**[Descargar WasOS para Linux x86_64 ↓](https://github.com/theanibalos/wasos/releases/download/v0.2.7-beta/WasOS-v0.2.7-beta-x86_64.AppImage)** · [Descargar la demo ↓](https://raw.githubusercontent.com/theanibalos/wasos/v0.2.7-beta/www/devserver.wasm) · [Paquete tar.gz y sumas SHA-256](https://github.com/theanibalos/wasos/releases/tag/v0.2.7-beta)
 
 ### Prueba el servidor en una pestaña
 
@@ -83,20 +83,9 @@ Lleva esta aplicación a WasOS. Si la carpeta está vacía, crea la aplicación 
 Objetivo de la aplicación o función que quiero portar: [DESCRIBE AQUÍ EL OBJETIVO]
 ```
 
-### Crear tu primera app en 4 pasos (Rust `wasos-sdk`)
+### Crea y publica tu primera aplicación
 
-1. **Instalar el target `wasm32` (una vez):**
-   ```sh
-   rustup target add wasm32-unknown-unknown
-   ```
-2. **Editar la plantilla** en [sdk/template/src/lib.rs](sdk/template/src/lib.rs) (si usas un agente de IA, indícale que lea [sdk/AGENTS.md](sdk/AGENTS.md), que es autocontenido).
-3. **Compilar a un único `.wasm`:**
-   ```sh
-   cargo build --manifest-path sdk/Cargo.toml --target wasm32-unknown-unknown --release
-   ```
-   Genera `wasos_template.wasm`, `wasos_template_alloc.wasm` y `wasos_template_gpu.wasm` en `sdk/target/wasm32-unknown-unknown/release/`.
-4. **Probar o publicar:** arrastra el archivo `.wasm` a la ventana de WasOS. Para probar la carga progresiva, sirve el módulo, su manifiesto y los recursos asociados y abre la URL del módulo.
-   Para publicar, sube el archivo `.wasm` a cualquier servidor HTTPS estático con `Content-Type: application/wasm` (opcionalmente acompañado de un `.wasman` para recursos grandes verificados mediante Bao/BLAKE3).
+[Descarga el SDK con manual](https://github.com/theanibalos/wasos/releases/download/v0.2.7-beta/wasos-sdk-v0.2.7-beta-docs.tar.gz) y [su suma SHA-256](https://github.com/theanibalos/wasos/releases/download/v0.2.7-beta/SDK-DOCS-SHA256SUMS.txt). El [tutorial de Cuadrado](docs/GUIA_APPS.md#tu-primera-aplicación-publicada) te guía para personalizar una plantilla, compilar el archivo `.wasm`, probarlo en WasOS y compartirlo desde un servidor HTTPS. También puedes leerlo en `docs/GUIA_APPS.md` dentro del paquete.
 
 ## Laboratorio local
 

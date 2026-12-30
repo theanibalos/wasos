@@ -5,6 +5,8 @@ Workspace independiente del navegador para crear y publicar aplicaciones `.wasm`
 > [!NOTE]
 > Este directorio tiene su propio `Cargo.toml` y **no depende del host ni modifica el binario del navegador**. Para usarlo fuera de este repositorio, copia `wasos-sdk/` y la plantilla elegida como carpetas hermanas junto a las licencias. Si copias el [Cargo.toml del workspace](Cargo.toml), conserva en `members` solo las carpetas que hayas copiado.
 
+**Empieza por [Tu primera aplicación publicada](../docs/GUIA_APPS.md#tu-primera-aplicación-publicada).** El paquete con manual incluye esta guía en `docs/GUIA_APPS.md`. Ejecuta los comandos desde la carpeta que contiene `sdk/` y `docs/`.
+
 ## Compatibilidad con WasOS v0.2.7-beta
 
 Esta entrega de `wasos-sdk`, sus tres plantillas y [`wgpu-wasos`](wgpu-wasos/) usa la versión de Cargo `0.2.7-beta`. La ABI sigue siendo `wasos_v0`. El protocolo GPU cambió a `0x82`. Recompila las aplicaciones GPU anteriores y actualiza juntos el escritorio y sus auxiliares.
@@ -52,7 +54,7 @@ Recompila las aplicaciones GPU anteriores a GW02. Reserva tres bytes adicionales
 
 ## Contenido
 
-- **`wasos-sdk/`** — Crate `#![no_std]` con cero dependencias externas que envuelve los **67 imports estándar de `wasos_v0`** (el validador admite además `thread_spawn`/`thread_join` bajo perfil pesado `THR01`, total **69**):
+- **`wasos-sdk/`** — Crate `#![no_std]` con cero dependencias externas que envuelve los **69 imports estándar de `wasos_v0`** (el validador admite además `thread_spawn`/`thread_join` bajo perfil pesado `THR01`, total **71**):
   - Núcleo: `App`, `export_app!`, `use_default_allocator!`, `heap::{FreeListHeap, WasmLinearAllocator}`, `Canvas` (`copy_within`, `scroll_y`, `blit_row`, `get_pixel`, `pixels`, `pixels_mut`), `rgba`, `surface_present`, `time_now_ms`, `log`, `nav_request`
   - Entrada: `input::Event`, `input::poll`, `input::capture`, `input::gamepad_state`
   - Archivos y carpetas: `fs::{pick_open, pick_poll, pick_cancel, read, write, close, dir_pick_open, dir_pick_poll, dir_pick_cancel, dir_list, dir_open_file, dir_close}`
@@ -62,8 +64,9 @@ Recompila las aplicaciones GPU anteriores a GW02. Reserva tres bytes adicionales
   - Red: `net::{fetch_start, fetch_poll, fetch_cancel, ws_open, ws_send, ws_recv, ws_close}`
   - Recursos `.wasman`: `resources::{info, read_start, read_poll, read_cancel}`
   - Media: `media::{open, info, set_paused, set_volume, video_planes, seek, poll_frame, release_frame, close}`
-  - GPU (WGSL/wgpu, `GP07`): `gpu::{CommandBuffer, VertexLayout, BufferUsage, TextureFormat, BindEntryKind, BindGroupEntry, PIPELINE_*, create_buffer, write_buffer, write_f32, create_texture, write_texture, create_render_target, create_bind_group, create_bind_group_pipeline, create_compute_pipeline, create_shader, create_pipeline, create_texture_pipeline, submit, destroy}`
+  - Transporte interno GPU: `gpu::{CommandBuffer, VertexLayout, BufferUsage, TextureFormat, BindEntryKind, BindGroupEntry, PIPELINE_*, create_buffer, write_buffer, read_buffer, upload_from_file, write_f32, create_texture, write_texture, create_render_target, create_bind_group, create_bind_group_pipeline, create_compute_pipeline, create_shader, create_pipeline, create_texture_pipeline, submit, destroy}`
   - Servidor local loopback (`127.0.0.1`): `local::{listen, accept, recv, send, close_conn, close_listener}`
+- **[`wgpu-wasos/`](wgpu-wasos/)** — Adaptador recomendado para Rust. Implementa un subconjunto de WebGPU. Consulta el [ejemplo del triángulo](wgpu-wasos/triangle/src/lib.rs).
 - **`template/`** — Plantilla mínima interactiva en Rust `#![no_std]` sin heap, lista para clonar y editar.
 - **`template-alloc/`** — Plantilla opcional `no_std + alloc` (`Vec`, `String`) con `use_default_allocator!()` y `Canvas::scroll_y` (`copy_within`), para bibliotecas Rust compatibles con `no_std + alloc`.
 - **`template-gpu/`** — Lente interactiva con WGSL y alternativa en CPU.
@@ -73,7 +76,7 @@ Recompila las aplicaciones GPU anteriores a GW02. Reserva tres bytes adicionales
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo build --manifest-path sdk/Cargo.toml --target wasm32-unknown-unknown --release
+cargo build --manifest-path sdk/Cargo.toml --target wasm32-unknown-unknown --release --locked --target-dir sdk/target
 ```
 
 Los artefactos listos para ejecutar o publicar quedan en:
