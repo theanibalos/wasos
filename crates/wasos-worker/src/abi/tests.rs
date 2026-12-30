@@ -854,3 +854,57 @@ fn abi_diagnose_reports_specific_errors() {
         "got: {err_imp}"
     );
 }
+
+#[test]
+fn gpu_batch_is_compute_only_distinguishes_compute_and_render() {
+    use super::gpu::batch_is_compute_only;
+    use wasos_protocol::{GpuCommand, GpuHandle, encode_gpu_commands};
+
+    let compute_only = encode_gpu_commands(&[
+        GpuCommand::BeginComputePass,
+        GpuCommand::SetComputePipeline(GpuHandle(1)),
+        GpuCommand::SetBindGroup {
+            group: 0,
+            bind_group: GpuHandle(2),
+        },
+        GpuCommand::DispatchWorkgroups { x: 2, y: 1, z: 1 },
+        GpuCommand::EndComputePass,
+    ]);
+    assert!(batch_is_compute_only(&compute_only));
+
+    let mixed = encode_gpu_commands(&[
+        GpuCommand::BeginComputePass,
+        GpuCommand::SetComputePipeline(GpuHandle(1)),
+        GpuCommand::DispatchWorkgroups { x: 1, y: 1, z: 1 },
+        GpuCommand::EndComputePass,
+        GpuCommand::Clear {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        },
+    ]);
+    assert!(!batch_is_compute_only(&mixed));
+
+    let render_only = encode_gpu_commands(&[GpuCommand::Clear {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    }]);
+    assert!(!batch_is_compute_only(&render_only));
+
+    let unclosed = encode_gpu_commands(&[
+        GpuCommand::BeginComputePass,
+        GpuCommand::SetComputePipeline(GpuHandle(1)),
+    ]);
+    assert!(!batch_is_compute_only(&unclosed));
+
+    let outside = encode_gpu_commands(&[GpuCommand::DispatchWorkgroups { x: 1, y: 1, z: 1 }]);
+    assert!(!batch_is_compute_only(&outside));
+
+    assert!(!batch_is_compute_only(&[]));
+    assert!(!batch_is_compute_only(&[0x82, 0, 0]));
+    // Truncated SetComputePipeline payload inside compute pass.
+    assert!(!batch_is_compute_only(&[0x82, 3, 0, 13, 14, 1]));
+}

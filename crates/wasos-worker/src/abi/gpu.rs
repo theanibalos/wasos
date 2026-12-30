@@ -42,6 +42,63 @@ fn record_gpu_handle(
     }
 }
 
+/// Devuelve `true` cuando un lote GPU `0x82` ya validado contiene
+/// únicamente pases de cómputo (`BeginComputePass ... EndComputePass`),
+/// sin comandos de renderizado.
+pub(crate) fn batch_is_compute_only(bytes: &[u8]) -> bool {
+    let Some(body) = bytes.get(3..) else {
+        return false;
+    };
+    if body.is_empty() {
+        return false;
+    }
+    let mut pos = 0usize;
+    let mut in_compute = false;
+    let mut saw_compute = false;
+    while pos < body.len() {
+        let op = body[pos];
+        pos += 1;
+        match op {
+            13 => {
+                in_compute = true;
+                saw_compute = true;
+            }
+            16 if in_compute => {
+                in_compute = false;
+            }
+            14 if in_compute => {
+                let Some(next) = pos.checked_add(4) else {
+                    return false;
+                };
+                if next > body.len() {
+                    return false;
+                }
+                pos = next;
+            }
+            12 if in_compute => {
+                let Some(next) = pos.checked_add(8) else {
+                    return false;
+                };
+                if next > body.len() {
+                    return false;
+                }
+                pos = next;
+            }
+            15 if in_compute => {
+                let Some(next) = pos.checked_add(12) else {
+                    return false;
+                };
+                if next > body.len() {
+                    return false;
+                }
+                pos = next;
+            }
+            _ => return false,
+        }
+    }
+    saw_compute && !in_compute
+}
+
 fn map_gpu_err_code(err: GpuError) -> i32 {
     match err {
         GpuError::QuotaExceeded => -4,
@@ -703,7 +760,9 @@ pub(super) fn register_gpu_hostcalls(linker: &mut Linker<AbiHostState>) -> Resul
                 let res = unsafe { (&mut *bridge_ptr).submit_commands(session, cmd_bytes) };
                 match res {
                     Ok(()) => {
-                        caller.data_mut().gpu_submitted = true;
+                        if !batch_is_compute_only(cmd_bytes) {
+                            caller.data_mut().gpu_submitted = true;
+                        }
                         0
                     }
                     Err(err) => map_gpu_err_code(err),

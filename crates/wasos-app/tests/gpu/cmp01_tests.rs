@@ -163,7 +163,11 @@ fn cmp01_wgsl_compute_pipeline_and_readback() {
     );
     let wasm = wat::parse_str(wat).unwrap();
     let app = host.spawn_abi_app(s, &wasm, 32, 32).unwrap();
-    host.step_interactive_session(s, app, surf, 16, 16).unwrap();
+    let report = host.step_interactive_session(s, app, surf, 16, 16).unwrap();
+    assert!(
+        !report.gpu_submitted,
+        "compute-only batch must not mark gpu_submitted"
+    );
 
     // Close tab and confirm full VRAM release.
     host.close_tab(tab).unwrap();
