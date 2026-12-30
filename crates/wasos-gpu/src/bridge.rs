@@ -565,10 +565,16 @@ impl GpuBridge for GpuService {
         };
         if drained_entire_pending {
             self.pending_frames.remove(&session.0);
-            if let Some(c) = self.session_counts.get_mut(&session.0) {
-                c.inflight_work = c.inflight_work.saturating_sub(1);
+            if let Some(c) = self.session_counts.get_mut(&session.0)
+                && c.inflight_work > 0
+            {
+                let done = c.inflight_work;
+                self.total_inflight_work = self.total_inflight_work.saturating_sub(done);
+                c.inflight_work = 0;
+                c.command_submissions = c.command_submissions.saturating_sub(done);
+                self.total_command_submissions =
+                    self.total_command_submissions.saturating_sub(done);
             }
-            self.total_inflight_work = self.total_inflight_work.saturating_sub(1);
         }
 
         let state = self.state.as_ref().ok_or(GpuError::DeviceUnavailable)?;

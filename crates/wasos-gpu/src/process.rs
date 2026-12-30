@@ -1060,6 +1060,15 @@ impl GpuBridge for ProcessGpuService {
         if resp.len() != len {
             return Err(GpuError::RenderFailed);
         }
+        if let Some(c) = self.session_counts.get_mut(&session.0)
+            && c.inflight_work > 0
+        {
+            let done = c.inflight_work;
+            self.total_inflight_work = self.total_inflight_work.saturating_sub(done);
+            c.inflight_work = 0;
+            c.command_submissions = c.command_submissions.saturating_sub(done);
+            self.total_command_submissions = self.total_command_submissions.saturating_sub(done);
+        }
         Ok(resp)
     }
 
