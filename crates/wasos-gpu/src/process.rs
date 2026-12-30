@@ -116,7 +116,6 @@ struct ProcSessionCounts {
 
 #[derive(Clone, Copy)]
 struct ProcPendingTicket {
-    owner: SessionId,
     child_ticket: u64,
     child_gen: u64,
     counted_in_inflight: bool,
@@ -324,6 +323,8 @@ impl GpuChildProcess {
         if payload.len() > IPC_MAX_PAYLOAD {
             return Err(GpuError::QuotaExceeded);
         }
+        #[cfg(debug_assertions)]
+        let probe = GPU_REPLY_STATS.get().map(|stats| (stats, Instant::now()));
         let mut header = [0u8; IPC_HEADER_LEN];
         header[0..2].copy_from_slice(&IPC_VERSION.to_le_bytes());
         header[2..4].copy_from_slice(&op.to_le_bytes());
@@ -362,6 +363,16 @@ impl GpuChildProcess {
         let mut resp_payload = vec![0u8; resp_len];
         if resp_len > 0 {
             read_exact_deadline(self.read_fd(), &mut resp_payload, deadline)?;
+        }
+        #[cfg(debug_assertions)]
+        if let Some((mut stats, start)) = probe {
+            stats.replies = stats.replies.saturating_add(1);
+            stats.errors = stats
+                .errors
+                .saturating_add(usize::from(resp_op != OP_REPLY_OK));
+            stats.bytes = stats.bytes.saturating_add(resp_len);
+            stats.max_latency = stats.max_latency.max(start.elapsed());
+            GPU_REPLY_STATS.set(Some(stats));
         }
         match resp_op {
             OP_REPLY_OK => Ok(Ok(resp_payload)),
@@ -404,7 +415,7 @@ pub struct ProcessGpuService {
     device_caps: Option<wasos_protocol::GpuDeviceCaps>,
     caps_revision: u64,
     child_gen: u64,
-    pending_tickets: BTreeMap<u64, ProcPendingTicket>,
+    pending_tickets: crate::Tickets<ProcPendingTicket>,
     pending_reads: BTreeMap<u64, ProcPendingRead>,
     next_read_id: u64,
     total_async_read_bytes: usize,
@@ -436,11 +447,28 @@ impl Drop for ProcessGpuService {
 
 #[cfg(debug_assertions)]
 thread_local! {
+    static GPU_REPLY_STATS: std::cell::Cell<Option<GpuReplyStats>> = const { std::cell::Cell::new(None) };
     static GPU_IPC_STATS: std::cell::Cell<Option<(usize, usize, Duration)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Métricas agregadas de respuestas completas. Excluye cabeceras, memoria
+/// compartida y descriptores. No almacena identificadores ni contenido.
+#[cfg(debug_assertions)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct GpuReplyStats {
+    pub replies: usize,
+    pub errors: usize,
+    pub bytes: usize,
+    pub max_latency: Duration,
 }
 
 #[cfg(debug_assertions)]
 impl ProcessGpuService {
+    /// Inicia o finaliza una muestra local al hilo de laboratorio.
+    pub fn sample_replies(enable: bool) -> Option<GpuReplyStats> {
+        GPU_REPLY_STATS.replace(enable.then(GpuReplyStats::default))
+    }
+
     /// Intercambios, bytes de petición y espera de submit en el hilo de ensayo.
     pub fn sample_ipc(enable: bool) -> Option<(usize, usize, Duration)> {
         GPU_IPC_STATS.replace(enable.then_some((0, 0, Duration::ZERO)))
@@ -488,7 +516,7 @@ impl ProcessGpuService {
             device_caps: None,
             caps_revision: 1,
             child_gen: 1,
-            pending_tickets: BTreeMap::new(),
+            pending_tickets: crate::Tickets::new(),
             pending_reads: BTreeMap::new(),
             next_read_id: 1,
             total_async_read_bytes: 0,
@@ -877,6 +905,8 @@ impl ProcessGpuService {
             c.command_submissions = c.command_submissions.saturating_sub(done);
             self.total_command_submissions = self.total_command_submissions.saturating_sub(done);
         }
+        // El auxiliar retira los tickets al concluir el render.
+        self.pending_tickets.retain_session(session.0, |_| false);
         Ok(pixels)
     }
 
@@ -972,6 +1002,7 @@ impl ProcessGpuService {
                 self.total_command_submissions =
                     self.total_command_submissions.saturating_sub(done);
             }
+            self.pending_tickets.retain_session(session.0, |_| false);
             let Some((ref fd, cached_gen, cached_desc)) = self.dmabuf_cache else {
                 return Ok(None);
             };
@@ -1027,12 +1058,12 @@ impl ProcessGpuService {
             c.command_submissions -= done;
             self.total_command_submissions -= done;
         }
-        self.pending_tickets.retain(|_, t| t.owner != session);
+        self.pending_tickets.retain_session(session.0, |_| false);
         Ok(())
     }
 
     pub fn close_session(&mut self, session: SessionId) {
-        self.pending_tickets.retain(|_, t| t.owner != session);
+        self.pending_tickets.retain_session(session.0, |_| false);
         self.pending_reads.retain(|_, r| r.owner != session);
         if let Some(counts) = self.session_counts.remove(&session.0) {
             self.total_vram_bytes = self.total_vram_bytes.saturating_sub(counts.vram_bytes);
@@ -1059,7 +1090,10 @@ impl ProcessGpuService {
             if self.session_counts.is_empty() && self.handles.is_empty() {
                 self.shutdown();
             } else {
-                let _ = self.call(OP_CLOSE_SESSION, &session.0.to_le_bytes());
+                let reply = self.call(OP_CLOSE_SESSION, &session.0.to_le_bytes());
+                if !matches!(reply, Ok(bytes) if bytes.is_empty()) && self.child.is_some() {
+                    self.kill_child();
+                }
             }
         }
         if self.child.is_none() {

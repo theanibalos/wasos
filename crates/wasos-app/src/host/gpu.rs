@@ -25,7 +25,10 @@ pub struct GpuBudgetStats {
 pub(crate) trait GpuBackend: GpuBridge {
     fn as_bridge_mut(&mut self) -> &mut dyn GpuBridge;
     /// Un único préstamo para toda la llamada del host a la instancia.
-    fn begin_gpu_turn(&mut self) -> &mut dyn GpuBridge;
+    fn begin_gpu_turn(
+        &mut self,
+        media_handles: Vec<wasos_protocol::GpuHandle>,
+    ) -> &mut dyn GpuBridge;
     fn attach_window(
         &mut self,
         handle: NativeWindowHandle,

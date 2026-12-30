@@ -52,7 +52,7 @@ Para ejecutar un caso por nombre se usa el paquete, un filtro y después las opc
 
 `check` incluye `python3 scripts/test-docs.py -v`. Comprueba los enlaces relativos de la raíz y de `docs/` (sin el historial de cierres), los comandos de este manual frente a `./dev --help` y los binarios y versiones de [Publicación](PUBLICACION.md) frente al [perfil](../scripts/release-profile.json) y a `Cargo.lock`.
 
-`fast-gate` ejecuta `check`, `browser` y las suites `abi_process`, `nav` y `release` con todas las features. `gate` añade la regresión del workspace y del SDK, incluidas las pruebas de retirada. Antes de cerrar un ID, ejecuta sus casos y la puerta completa en el mismo destino.
+`fast-gate` ejecuta `check`, `browser` y las suites `abi_process`, `nav` y `release` con todas las features. `gate` añade la suite `media` con todas las features en un solo hilo y la regresión del workspace y del SDK, incluidas las pruebas de retirada. Antes de cerrar un ID, ejecuta sus casos y la puerta completa en el mismo destino.
 
 Los módulos de [abi_process](../crates/wasos-app/tests/abi_process/) comparten un solo ejecutable. Usa `--test abi_process --all-features` y el filtro del caso o módulo. Añade las pruebas específicas y la evidencia del ID. Si cambió la estructura, regenera el mapa localmente con `python3 scripts/gen-ai-context.py` antes de sincronizar. El mapa se verifica también en la VM.
 

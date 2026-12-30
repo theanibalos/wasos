@@ -193,6 +193,7 @@ fn format_ws_url(url: &wasos_protocol::WsUrl) -> String {
 struct ProcessInstanceResources {
     owner: wasos_protocol::SessionId,
     gpu_handles: Vec<wasos_protocol::GpuHandle>,
+    video_planes: std::collections::BTreeMap<u64, [wasos_protocol::GpuHandle; 3]>,
     reads: Vec<wasos_protocol::ReadRequestId>,
     audio_streams: Vec<wasos_protocol::AudioStreamId>,
     fetches: Vec<wasos_protocol::FetchRequestId>,
@@ -211,6 +212,7 @@ impl ProcessInstanceResources {
         Self {
             owner,
             gpu_handles: Vec::new(),
+            video_planes: Default::default(),
             reads: Vec::new(),
             audio_streams: Vec::new(),
             fetches: Vec::new(),

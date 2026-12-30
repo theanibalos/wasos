@@ -59,6 +59,7 @@ mod helper_tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
+    use wasos_media::MEDIA_HELPER_MAX_SOURCE_READS;
     use wasos_protocol::{
         AudioFormat, AudioSampleFormat, MediaCodec, MediaError, MediaFrameLeaseId, MediaGeneration,
         MediaLimits, MediaPixelFormat, MediaTrackConfig,
@@ -197,7 +198,7 @@ while True:
             time.sleep(2)
             break
         if MODE == "read-flood":
-            for _ in range(600):
+            for _ in range({MEDIA_HELPER_MAX_SOURCE_READS} + 1):
                 send(TAG_SOURCE_READ_REQ, corr, struct.pack("<QI", 0, 1))
                 hdr2 = read_exact(HDR)
                 if hdr2 is None:
@@ -755,10 +756,16 @@ while True:
         host.configure_media_helper(&flood.0, Duration::from_millis(1_000), 64 * 1024)
             .unwrap();
         let h_flood = host.media_open_helper_session(s_atk.id()).unwrap();
+        let mut reads = 0;
         assert_eq!(
-            host.media_probe_mp4_tracks(s_atk.id(), h_flood, 1024, &mut |_, _| Ok(vec![0; 1])),
+            host.media_probe_mp4_tracks(s_atk.id(), h_flood, 1024, &mut |off, len| {
+                assert_eq!((off, len), (0, 1));
+                reads += 1;
+                Ok(vec![0])
+            }),
             Err(MediaError::QuotaExceeded)
         );
+        assert_eq!(reads, MEDIA_HELPER_MAX_SOURCE_READS);
         assert_eq!(live_children().len(), 1);
 
         // La sesión vecina sigue operativa tras todos los errores y caídas.

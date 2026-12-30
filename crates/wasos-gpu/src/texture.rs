@@ -254,7 +254,8 @@ impl GpuService {
         let budget = self
             .effective_session_limits(session)
             .max_session_vram_bytes;
-        let state = self.state.as_mut().ok_or(GpuError::InvalidHandle)?;
+        let global = self.effective_total_vram_limit();
+        let state = self.state.as_ref().ok_or(GpuError::InvalidHandle)?;
         let tex = state.owned_texture(session, handle)?;
         if !tex.desc.format.is_color() {
             return Err(GpuError::InvalidArgument);
@@ -267,22 +268,9 @@ impl GpuService {
         // wgpu retiene las subidas hasta submit. Acotar también las ráfagas sin dibujo.
         // Un coste mínimo limita el número de transferencias diminutas por lote.
         let row = bytes_per_row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let charge = (row as usize * tex.desc.height as usize).max(64 * 1024);
-        if state.upload_bytes > 0 && state.upload_bytes + charge > budget {
-            let index = state.queue.submit([]);
-            state
-                .device
-                .poll(wgpu::PollType::Wait {
-                    submission_index: index,
-                    timeout: Some(std::time::Duration::from_secs(2)),
-                })
-                .map_err(|_| GpuError::RenderFailed)?;
-        }
-        let next = if state.upload_bytes + charge > budget {
-            charge
-        } else {
-            state.upload_bytes + charge
-        };
+        let charge = row as usize * tex.desc.height as usize;
+        self.uploads
+            .reserve(state, session, charge, budget, global)?;
         state.queue.write_texture(
             tex.image.as_image_copy(),
             data,
@@ -293,7 +281,7 @@ impl GpuService {
             },
             tex.image.size(),
         );
-        state.upload_bytes = next;
+
         Ok(())
     }
 
@@ -312,7 +300,8 @@ impl GpuService {
         let budget = self
             .effective_session_limits(session)
             .max_session_vram_bytes;
-        let state = self.state.as_mut().ok_or(GpuError::InvalidHandle)?;
+        let global = self.effective_total_vram_limit();
+        let state = self.state.as_ref().ok_or(GpuError::InvalidHandle)?;
         let tex = state.owned_texture(session, handle)?;
         region.validate_against(tex.desc)?;
         if (bytes_per_row as usize) > budget {
@@ -324,23 +313,9 @@ impl GpuService {
             .ok_or(GpuError::InvalidArgument)?;
         let charge = (row as usize)
             .checked_mul(region.height as usize)
-            .ok_or(GpuError::QuotaExceeded)?
-            .max(64 * 1024);
-        if state.upload_bytes > 0 && state.upload_bytes.saturating_add(charge) > budget {
-            let index = state.queue.submit([]);
-            state
-                .device
-                .poll(wgpu::PollType::Wait {
-                    submission_index: index,
-                    timeout: Some(std::time::Duration::from_secs(2)),
-                })
-                .map_err(|_| GpuError::RenderFailed)?;
-        }
-        let next = if state.upload_bytes.saturating_add(charge) > budget {
-            charge
-        } else {
-            state.upload_bytes + charge
-        };
+            .ok_or(GpuError::QuotaExceeded)?;
+        self.uploads
+            .reserve(state, session, charge, budget, global)?;
         state.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &tex.image,
@@ -364,7 +339,7 @@ impl GpuService {
                 depth_or_array_layers: 1,
             },
         );
-        state.upload_bytes = next;
+
         Ok(())
     }
 
@@ -419,6 +394,7 @@ impl GpuService {
             },
         );
         state.queue.submit([encoder.finish()]);
+        self.uploads.submitted(&state.queue);
         Ok(())
     }
 

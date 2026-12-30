@@ -7,10 +7,14 @@ mod dmabuf;
 mod pipeline;
 mod present;
 mod process;
+mod readback;
 mod sandbox;
 mod texture;
+mod uploads;
 
 pub(crate) use commands::encode_session_pass;
+#[cfg(debug_assertions)]
+pub use process::GpuReplyStats;
 pub use process::{GPU_PROCESS_PROVIDER_ID, ProcessGpuService, run_gpu_child_stdio};
 #[cfg(test)]
 mod texture_tests;
@@ -293,7 +297,6 @@ pub(crate) struct GpuDeviceState {
     _instance: wgpu::Instance,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    upload_bytes: usize,
     uniform_bgl: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     textures: BTreeMap<u32, texture::Texture>,
@@ -309,8 +312,80 @@ pub(crate) struct GpuDeviceState {
     dmabuf: Option<dmabuf::DmabufExportTarget>,
 }
 
+/// El índice de propietarios distingue una consulta ajena de un ID caducado.
+/// Los recorridos de presentación y retirada se limitan a una sola sesión.
+struct Tickets<T> {
+    owners: BTreeMap<u64, u64>,
+    sessions: BTreeMap<u64, BTreeMap<u64, T>>,
+}
+
+impl<T> Tickets<T> {
+    fn new() -> Self {
+        Self {
+            owners: BTreeMap::new(),
+            sessions: BTreeMap::new(),
+        }
+    }
+
+    fn full(&self, session: SessionId, budget: GpuExecutionBudget) -> bool {
+        self.owners.len() >= budget.max_inflight_global
+            || self.sessions.get(&session.0).map_or(0, BTreeMap::len)
+                >= budget.max_inflight_per_session
+    }
+
+    fn insert(&mut self, session: SessionId, id: u64, ticket: T) {
+        self.owners.insert(id, session.0);
+        self.sessions
+            .entry(session.0)
+            .or_default()
+            .insert(id, ticket);
+    }
+
+    fn get(&self, session: SessionId, id: u64) -> Result<&T, GpuError> {
+        match self.owners.get(&id) {
+            Some(&owner) if owner != session.0 => Err(GpuError::PermissionDenied),
+            Some(_) => self
+                .sessions
+                .get(&session.0)
+                .and_then(|entries| entries.get(&id))
+                .ok_or(GpuError::InvalidHandle),
+            None => Err(GpuError::InvalidHandle),
+        }
+    }
+
+    fn remove(&mut self, id: u64) -> Option<T> {
+        let owner = self.owners.remove(&id)?;
+        let entries = self.sessions.get_mut(&owner)?;
+        let ticket = entries.remove(&id);
+        if entries.is_empty() {
+            self.sessions.remove(&owner);
+        }
+        ticket
+    }
+
+    fn retain_session(&mut self, owner: u64, mut keep: impl FnMut(&mut T) -> bool) {
+        if let Some(entries) = self.sessions.get_mut(&owner) {
+            entries.retain(|id, ticket| {
+                if keep(ticket) {
+                    return true;
+                }
+                self.owners.remove(id);
+                false
+            });
+            if entries.is_empty() {
+                self.sessions.remove(&owner);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.owners.clear();
+        self.sessions.clear();
+    }
+}
+
 pub(crate) struct PendingTicket {
-    pub(crate) owner: SessionId,
+    pub(crate) tracked: bool,
     pub(crate) submitted: bool,
     pub(crate) counted_in_inflight: bool,
     pub(crate) window_counted: bool,
@@ -340,8 +415,6 @@ struct SessionCounts {
     shader_compiles: usize,
     command_submissions: usize,
     inflight_work: usize,
-    async_reads: usize,
-    async_read_bytes: usize,
     submission: u64,
     // Solo los lotes enviados a la ventana tienen una notificación pendiente.
     window_queued: usize,
@@ -364,6 +437,7 @@ pub struct GpuService {
     next_handle: u32,
     presenter: Option<WindowPresenter>,
     state: Option<GpuDeviceState>,
+    uploads: uploads::Uploads,
     session_counts: BTreeMap<u64, SessionCounts>,
     session_limits: BTreeMap<u64, GpuLimits>,
     total_vram_bytes: usize,
@@ -372,10 +446,11 @@ pub struct GpuService {
     total_inflight_work: usize,
     last_submission: u64,
     pending_frames: BTreeMap<u64, Vec<GpuCommand>>,
-    pending_tickets: BTreeMap<u64, PendingTicket>,
+    pending_tickets: Tickets<PendingTicket>,
     pending_reads: BTreeMap<u64, PendingAsyncRead>,
     next_read_id: u64,
-    total_async_read_bytes: usize,
+    retiring_reads: Vec<readback::RetiringRead>,
+    read_cache: BTreeMap<u64, wgpu::Buffer>,
     caps_revision: u64,
 }
 
@@ -406,15 +481,17 @@ impl GpuService {
             session_counts: BTreeMap::new(),
             session_limits: BTreeMap::new(),
             total_vram_bytes: 0,
+            uploads: uploads::Uploads::default(),
             total_shader_compiles: 0,
             total_command_submissions: 0,
             total_inflight_work: 0,
             last_submission: 0,
             pending_frames: BTreeMap::new(),
-            pending_tickets: BTreeMap::new(),
+            pending_tickets: Tickets::new(),
             pending_reads: BTreeMap::new(),
             next_read_id: 1,
-            total_async_read_bytes: 0,
+            retiring_reads: Vec::new(),
+            read_cache: BTreeMap::new(),
             caps_revision: 1,
         }
     }
@@ -445,15 +522,17 @@ impl GpuService {
             session_counts: BTreeMap::new(),
             session_limits: BTreeMap::new(),
             total_vram_bytes: 0,
+            uploads: uploads::Uploads::default(),
             total_shader_compiles: 0,
             total_command_submissions: 0,
             total_inflight_work: 0,
             last_submission: 0,
             pending_frames: BTreeMap::new(),
-            pending_tickets: BTreeMap::new(),
+            pending_tickets: Tickets::new(),
             pending_reads: BTreeMap::new(),
             next_read_id: 1,
-            total_async_read_bytes: 0,
+            retiring_reads: Vec::new(),
+            read_cache: BTreeMap::new(),
             caps_revision: 1,
         })
     }
@@ -555,18 +634,17 @@ impl GpuService {
             counts.command_submissions = counts.command_submissions.saturating_sub(done);
             self.total_command_submissions = self.total_command_submissions.saturating_sub(done);
             let mut left = done;
-            for ticket in self.pending_tickets.values_mut() {
-                if left == 0 {
-                    break;
-                }
-                if ticket.owner.0 == sid && ticket.window_counted && ticket.counted_in_inflight {
+            self.pending_tickets.retain_session(sid, |ticket| {
+                if left > 0 && ticket.window_counted && ticket.counted_in_inflight {
                     ticket
                         .done
                         .store(GpuCompletionStatus::Completed as u8, Ordering::Release);
                     ticket.counted_in_inflight = false;
                     left -= 1;
+                    return ticket.tracked;
                 }
-            }
+                true
+            });
         }
     }
 
@@ -581,7 +659,7 @@ impl GpuService {
     pub fn invalidate_frame(&mut self, session: SessionId) {
         self.pending_frames.remove(&session.0);
         self.pending_tickets
-            .retain(|_, t| t.owner != session || t.submitted);
+            .retain_session(session.0, |t| t.submitted);
         if let Some(c) = self.session_counts.get_mut(&session.0) {
             c.submission = 0;
         }
@@ -613,7 +691,7 @@ impl GpuService {
     }
 
     fn retire_session_inflight(&mut self, session: SessionId) {
-        self.pending_tickets.retain(|_, t| t.owner != session);
+        self.pending_tickets.retain_session(session.0, |_| false);
         if let Some(counts) = self.session_counts.get_mut(&session.0)
             && counts.inflight_work > 0
         {
@@ -664,8 +742,8 @@ impl GpuService {
 
     pub fn close_session(&mut self, session: SessionId) {
         self.pending_frames.remove(&session.0);
-        self.pending_tickets.retain(|_, t| t.owner != session);
-        self.pending_reads.retain(|_, r| r.owner != session);
+        self.pending_tickets.retain_session(session.0, |_| false);
+        self.close_reads(Some(session));
         if let Some(counts) = self.session_counts.remove(&session.0) {
             self.total_vram_bytes = self.total_vram_bytes.saturating_sub(counts.vram_bytes);
             self.total_shader_compiles = self
@@ -677,13 +755,11 @@ impl GpuService {
             self.total_inflight_work = self
                 .total_inflight_work
                 .saturating_sub(counts.inflight_work);
-            self.total_async_read_bytes = self
-                .total_async_read_bytes
-                .saturating_sub(counts.async_read_bytes);
         }
         let Some(state) = self.state.as_mut() else {
             return;
         };
+        self.uploads.flush(&state.queue);
         state.buffers.retain(|_, buf| buf.owner != session);
         state.textures.retain(|_, tex| tex.owner != session);
         state.shaders.retain(|_, sh| sh.owner != session);
@@ -698,16 +774,16 @@ impl GpuService {
     pub fn clear_all(&mut self) {
         self.pending_frames.clear();
         self.pending_tickets.clear();
-        self.pending_reads.clear();
+        self.close_reads(None);
         self.session_counts.clear();
         self.session_limits.clear();
         self.total_vram_bytes = 0;
         self.total_shader_compiles = 0;
         self.total_command_submissions = 0;
         self.total_inflight_work = 0;
-        self.total_async_read_bytes = 0;
         self.caps_revision = self.caps_revision.wrapping_add(1).max(1);
         if let Some(state) = self.state.as_mut() {
+            self.uploads.flush(&state.queue);
             state.buffers.clear();
             state.textures.clear();
             state.shaders.clear();
@@ -732,6 +808,8 @@ impl GpuService {
         self.clear_all();
         self.presenter = None;
         self.state = None;
+        self.retiring_reads.clear();
+        self.uploads = uploads::Uploads::default();
 
         let instance = create_vulkan_instance();
         // SAFETY: El caller de ventana nativa mantiene viva la ventana mientras exista `WindowPresenter`.
@@ -789,19 +867,14 @@ impl GpuService {
             if batch > 0 {
                 counts.window_queued += batch;
                 let mut marked = 0usize;
-                for ticket in self.pending_tickets.values_mut() {
-                    if marked >= batch {
-                        break;
-                    }
-                    if ticket.owner == session
-                        && ticket.counted_in_inflight
-                        && !ticket.window_counted
-                    {
+                self.pending_tickets.retain_session(session.0, |ticket| {
+                    if marked < batch && ticket.counted_in_inflight && !ticket.window_counted {
                         ticket.window_counted = true;
                         ticket.submitted = true;
                         marked += 1;
                     }
-                }
+                    true
+                });
                 let done = Arc::clone(&counts.window_done);
                 state.queue.on_submitted_work_done(move || {
                     done.fetch_add(batch, Ordering::Relaxed);
@@ -996,6 +1069,7 @@ impl GpuService {
             },
         );
         let submission_index = state.queue.submit([encoder.finish()]);
+        self.uploads.submitted(&state.queue);
 
         let status = Arc::new(std::sync::Mutex::new(None));
         let status_cb = Arc::clone(&status);
@@ -1168,6 +1242,7 @@ impl GpuService {
             },
         );
         let submission_index = state.queue.submit([encoder.finish()]);
+        self.uploads.submitted(&state.queue);
         state
             .device
             .poll(wgpu::PollType::Wait {
@@ -1495,7 +1570,6 @@ fn build_device_state(
         _instance: instance,
         device,
         queue,
-        upload_bytes: 0,
         uniform_bgl,
         pipeline_layout,
         textures: BTreeMap::new(),

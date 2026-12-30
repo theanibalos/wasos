@@ -83,9 +83,20 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                     return Some(AbiBridgeOutcome::Unavailable);
                 };
                 let h = u64::from_le_bytes(payload[0..8].try_into().unwrap());
+                if owner != self.tracked.owner || !self.tracked.media_handles.contains(&h) {
+                    return Some(AbiBridgeOutcome::Ok(vec![
+                        2,
+                        encode_media_error(wasos_protocol::MediaError::WrongOwner),
+                    ]));
+                }
                 match bridge.video_planes(owner, h) {
                     Ok(None) => AbiBridgeOutcome::Ok(vec![0]),
                     Ok(Some(planes)) => {
+                        self.tracked.video_planes.insert(
+                            h,
+                            [planes.y_handle, planes.u_handle, planes.v_handle]
+                                .map(wasos_protocol::GpuHandle),
+                        );
                         let enc = planes.encode();
                         let mut out = Vec::with_capacity(1 + enc.len());
                         out.push(1);
@@ -184,7 +195,19 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                     return Some(AbiBridgeOutcome::Unavailable);
                 };
                 let h = u64::from_le_bytes(payload[0..8].try_into().unwrap());
+                if owner != self.tracked.owner || !self.tracked.media_handles.contains(&h) {
+                    return Some(AbiBridgeOutcome::Ok(vec![
+                        2,
+                        encode_media_error(wasos_protocol::MediaError::WrongOwner),
+                    ]));
+                }
                 self.tracked.media_handles.retain(|&m| m != h);
+                if let Some(closed) = self.tracked.video_planes.remove(&h) {
+                    // Varios tokens pueden referirse a la misma reproducción.
+                    self.tracked
+                        .video_planes
+                        .retain(|_, planes| *planes != closed);
+                }
                 match bridge.close(owner, h) {
                     Ok(()) => AbiBridgeOutcome::Ok(vec![1]),
                     Err(err) => AbiBridgeOutcome::Ok(vec![2, encode_media_error(err)]),

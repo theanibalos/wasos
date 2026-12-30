@@ -130,7 +130,7 @@ impl GpuBridge for ProcessGpuService {
             c.command_submissions = c.command_submissions.saturating_sub(done);
             self.total_command_submissions = self.total_command_submissions.saturating_sub(done);
         }
-        self.pending_tickets.retain(|_, t| t.owner != session);
+        self.pending_tickets.retain_session(session.0, |_| false);
         Ok(resp)
     }
 
@@ -571,6 +571,7 @@ impl GpuBridge for ProcessGpuService {
             >= self.budget.max_command_submissions_per_session
             || cur.map_or(0, |c| c.inflight_work) >= self.budget.max_inflight_per_session
             || self.total_inflight_work >= self.budget.max_inflight_global
+            || self.pending_tickets.full(session, self.budget)
         {
             return Err(GpuError::QuotaExceeded);
         }
@@ -594,9 +595,9 @@ impl GpuBridge for ProcessGpuService {
         };
         self.last_submission = next;
         self.pending_tickets.insert(
+            session,
             next,
             ProcPendingTicket {
-                owner: session,
                 child_ticket,
                 child_gen: self.child_gen,
                 counted_in_inflight: true,
@@ -620,15 +621,9 @@ impl GpuBridge for ProcessGpuService {
         if ticket.0 == 0 {
             return Err(GpuError::InvalidHandle);
         }
-        let entry = *self
-            .pending_tickets
-            .get(&ticket.0)
-            .ok_or(GpuError::InvalidHandle)?;
-        if entry.owner != session {
-            return Err(GpuError::PermissionDenied);
-        }
+        let entry = *self.pending_tickets.get(session, ticket.0)?;
         if entry.child_gen != self.child_gen || self.failed {
-            self.pending_tickets.remove(&ticket.0);
+            self.pending_tickets.remove(ticket.0);
             return Err(GpuError::InvalidHandle);
         }
         let mut payload = [0u8; 16];
@@ -640,7 +635,7 @@ impl GpuBridge for ProcessGpuService {
         }
         let status = GpuCompletionStatus::from_u8(resp[0]).ok_or(GpuError::RenderFailed)?;
         if status.is_terminal() {
-            self.pending_tickets.remove(&ticket.0);
+            self.pending_tickets.remove(ticket.0);
             if entry.counted_in_inflight {
                 if let Some(c) = self.session_counts.get_mut(&session.0) {
                     c.inflight_work = c.inflight_work.saturating_sub(1);
@@ -914,11 +909,21 @@ impl GpuBridge for ProcessGpuService {
         if entry.owner != session {
             return Err(GpuError::PermissionDenied);
         }
-        if entry.child_gen == self.child_gen && !self.failed && self.child.is_some() {
-            let mut payload = [0u8; 16];
-            payload[0..8].copy_from_slice(&session.0.to_le_bytes());
-            payload[8..16].copy_from_slice(&entry.child_read_id.to_le_bytes());
-            let _ = self.call_for_session(session, OP_READ_CANCEL, &payload);
+        if entry.child_gen != self.child_gen || self.failed || self.child.is_none() {
+            return Err(GpuError::InvalidHandle);
+        }
+        let mut payload = [0u8; 16];
+        payload[0..8].copy_from_slice(&session.0.to_le_bytes());
+        payload[8..16].copy_from_slice(&entry.child_read_id.to_le_bytes());
+        // Una sesión bloqueada por el circuit breaker aún debe poder retirar reservas.
+        match self.call(OP_READ_CANCEL, &payload) {
+            Ok(reply) if reply.is_empty() => {}
+            result => {
+                if self.child.is_some() {
+                    self.kill_child();
+                }
+                return Err(result.err().unwrap_or(GpuError::RenderFailed));
+            }
         }
         self.pending_reads.remove(&read_id.0);
         self.total_async_read_bytes = self

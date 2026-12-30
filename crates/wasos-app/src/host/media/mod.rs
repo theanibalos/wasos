@@ -223,6 +223,28 @@ impl Default for MediaPlaybackState {
 }
 
 impl MediaPlaybackState {
+    /// La instancia puede adivinar un identificador antes de pedir los planos.
+    /// Conservar la protección hasta que termine el turno, también tras un cierre diferido.
+    pub(in crate::host) fn gpu_handles(&self, owner: SessionId) -> Vec<GpuHandle> {
+        self.slots
+            .values()
+            .chain(&self.dirty_closes)
+            .filter(|slot| slot.owner == owner)
+            .flat_map(|slot| {
+                slot.plane_handles
+                    .into_iter()
+                    .chain(slot.preview_handles)
+                    .flatten()
+            })
+            .chain(
+                self.dirty_preview_releases
+                    .iter()
+                    .filter(|(session, _)| *session == owner)
+                    .flat_map(|(_, handles)| handles.iter().copied()),
+            )
+            .collect()
+    }
+
     fn stats(&self) -> MediaPlaybackStats {
         let mut s = MediaPlaybackStats {
             active_playbacks: self.slots.len(),

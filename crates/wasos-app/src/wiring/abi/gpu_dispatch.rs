@@ -1,5 +1,19 @@
 use super::*;
 
+impl ProcessInstanceResources {
+    fn owns_gpu(&self, handle: wasos_protocol::GpuHandle) -> bool {
+        self.gpu_handles.contains(&handle)
+    }
+
+    fn may_sample(&self, handle: wasos_protocol::GpuHandle) -> bool {
+        self.owns_gpu(handle)
+            || self
+                .video_planes
+                .values()
+                .any(|planes| planes.contains(&handle))
+    }
+}
+
 impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
     pub(super) fn dispatch_gpu(
         &mut self,
@@ -25,6 +39,7 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
             OP_BRIDGE_GPU_WRITE_BUFFER, OP_BRIDGE_GPU_WRITE_TEXTURE,
             OP_BRIDGE_GPU_WRITE_TEXTURE_REGION, encode_file_error, encode_gpu_error,
         };
+        let denied = || AbiBridgeOutcome::Ok(vec![2, encode_gpu_error(GpuError::PermissionDenied)]);
         Some(match op {
             OP_BRIDGE_GPU_CREATE_BUFFER => {
                 if payload.len() != 5 {
@@ -64,6 +79,9 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                 ]));
                 let offset =
                     u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
+                if !self.tracked.owns_gpu(h) {
+                    return Some(denied());
+                }
                 match bridge.write_buffer(owner, h, offset, &payload[8..]) {
                     Ok(()) => AbiBridgeOutcome::Ok(vec![1]),
                     Err(err) => AbiBridgeOutcome::Ok(vec![2, encode_gpu_error(err)]),
@@ -88,6 +106,9 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                         2,
                         encode_gpu_error(GpuError::QuotaExceeded),
                     ]));
+                }
+                if !self.tracked.owns_gpu(h) {
+                    return Some(denied());
                 }
                 match bridge.read_buffer(owner, h, offset, len) {
                     Ok(bytes) => {
@@ -149,6 +170,9 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                         encode_gpu_error(GpuError::InvalidArgument),
                     ]));
                 };
+                if !self.tracked.owns_gpu(gpu_handle) {
+                    return Some(denied());
+                }
                 let Some(fs_bridge) = self.fs.as_deref() else {
                     return Some(AbiBridgeOutcome::Ok(vec![
                         3,
@@ -242,6 +266,9 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                     payload[0], payload[1], payload[2], payload[3],
                 ]));
                 let stride = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
+                if !self.tracked.owns_gpu(h) {
+                    return Some(denied());
+                }
                 match bridge.write_texture(owner, h, stride, &payload[8..]) {
                     Ok(()) => AbiBridgeOutcome::Ok(vec![1]),
                     Err(err) => AbiBridgeOutcome::Ok(vec![2, encode_gpu_error(err)]),
@@ -288,6 +315,11 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                     alpha_blend: flags & 4 != 0,
                     line_list: flags & 8 != 0,
                 };
+                if !self.tracked.owns_gpu(shader)
+                    || !planes.iter().all(|&h| self.tracked.may_sample(h))
+                {
+                    return Some(denied());
+                }
                 match bridge.create_texture_pipeline(owner, desc, &planes) {
                     Ok(h) => {
                         self.tracked.gpu_handles.push(h);
@@ -385,6 +417,15 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                         handle,
                     });
                 }
+                if !entries.iter().all(|entry| match entry.kind {
+                    wasos_protocol::GpuBindEntryKind::Texture2D => {
+                        self.tracked.may_sample(entry.handle)
+                    }
+                    wasos_protocol::GpuBindEntryKind::SamplerLinear => entry.handle.0 == 0,
+                    _ => self.tracked.owns_gpu(entry.handle),
+                }) {
+                    return Some(denied());
+                }
                 match bridge.create_bind_group(owner, &entries) {
                     Ok(h) => {
                         self.tracked.gpu_handles.push(h);
@@ -439,6 +480,10 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                     alpha_blend: flags & 4 != 0,
                     line_list: flags & 8 != 0,
                 };
+                if !self.tracked.owns_gpu(shader) || !bgs.iter().all(|&h| self.tracked.owns_gpu(h))
+                {
+                    return Some(denied());
+                }
                 match bridge.create_bind_group_pipeline(owner, desc, &bgs) {
                     Ok(h) => {
                         self.tracked.gpu_handles.push(h);
@@ -488,6 +533,10 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                         payload[base + 2],
                         payload[base + 3],
                     ])));
+                }
+                if !self.tracked.owns_gpu(shader) || !bgs.iter().all(|&h| self.tracked.owns_gpu(h))
+                {
+                    return Some(denied());
                 }
                 match bridge.create_compute_pipeline(owner, shader, entry_point, &bgs) {
                     Ok(h) => {
@@ -548,6 +597,9 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                     alpha_blend: flags & 4 != 0,
                     line_list: flags & 8 != 0,
                 };
+                if !self.tracked.owns_gpu(desc.shader) {
+                    return Some(denied());
+                }
                 match bridge.create_pipeline(owner, desc) {
                     Ok(h) => {
                         self.tracked.gpu_handles.push(h);
@@ -578,6 +630,9 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                 let h = GpuHandle(u32::from_le_bytes([
                     payload[0], payload[1], payload[2], payload[3],
                 ]));
+                if !self.tracked.owns_gpu(h) {
+                    return Some(denied());
+                }
                 match bridge.destroy_handle(owner, h) {
                     Ok(()) => {
                         self.tracked.gpu_handles.retain(|&g| g != h);
@@ -649,6 +704,9 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                 let h = GpuHandle(u32::from_le_bytes(payload[0..4].try_into().unwrap()));
                 let offset = u32::from_le_bytes(payload[4..8].try_into().unwrap()) as usize;
                 let len = u32::from_le_bytes(payload[8..12].try_into().unwrap()) as usize;
+                if !self.tracked.owns_gpu(h) {
+                    return Some(denied());
+                }
                 match bridge.read_buffer_start(owner, h, offset, len) {
                     Ok(id) => {
                         let mut out = Vec::with_capacity(9);
@@ -673,6 +731,9 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                     width: u32::from_le_bytes(payload[12..16].try_into().unwrap()),
                     height: u32::from_le_bytes(payload[16..20].try_into().unwrap()),
                 };
+                if !self.tracked.owns_gpu(h) {
+                    return Some(denied());
+                }
                 match bridge.read_texture_start(owner, h, region) {
                     Ok(id) => {
                         let mut out = Vec::with_capacity(9);
@@ -749,6 +810,9 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                     height: u32::from_le_bytes(payload[16..20].try_into().unwrap()),
                 };
                 let stride = u32::from_le_bytes(payload[20..24].try_into().unwrap());
+                if !self.tracked.owns_gpu(h) {
+                    return Some(denied());
+                }
                 match bridge.write_texture_region(owner, h, region, stride, &payload[24..]) {
                     Ok(()) => AbiBridgeOutcome::Ok(vec![1]),
                     Err(err) => AbiBridgeOutcome::Ok(vec![2, encode_gpu_error(err)]),
@@ -766,6 +830,9 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                 let dst = GpuHandle(u32::from_le_bytes(payload[8..12].try_into().unwrap()));
                 let dst_offset = u32::from_le_bytes(payload[12..16].try_into().unwrap()) as usize;
                 let len = u32::from_le_bytes(payload[16..20].try_into().unwrap()) as usize;
+                if !self.tracked.owns_gpu(src) || !self.tracked.owns_gpu(dst) {
+                    return Some(denied());
+                }
                 match bridge.copy_buffer(owner, src, src_offset, dst, dst_offset, len) {
                     Ok(()) => AbiBridgeOutcome::Ok(vec![1]),
                     Err(err) => AbiBridgeOutcome::Ok(vec![2, encode_gpu_error(err)]),
@@ -788,6 +855,9 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                     width: u32::from_le_bytes(payload[24..28].try_into().unwrap()),
                     height: u32::from_le_bytes(payload[28..32].try_into().unwrap()),
                 };
+                if !self.tracked.owns_gpu(src) || !self.tracked.owns_gpu(dst) {
+                    return Some(denied());
+                }
                 match bridge.copy_texture(owner, src, dst, copy) {
                     Ok(()) => AbiBridgeOutcome::Ok(vec![1]),
                     Err(err) => AbiBridgeOutcome::Ok(vec![2, encode_gpu_error(err)]),
@@ -795,5 +865,126 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
             }
             _ => return None,
         })
+    }
+}
+
+#[cfg(all(test, feature = "gpu"))]
+mod tests {
+    use super::*;
+    use wasos_protocol::{
+        GpuBridge, GpuError, GpuHandle, GpuTextureDesc, GpuTextureFormat, SessionId,
+    };
+    use wasos_worker::abi_ipc::{
+        AbiBridgeOutcome, OP_BRIDGE_GPU_COPY_TEXTURE, OP_BRIDGE_GPU_CREATE_TEXTURE,
+        OP_BRIDGE_GPU_DESTROY, OP_BRIDGE_GPU_READ_TEXTURE_START, OP_BRIDGE_GPU_WRITE_TEXTURE,
+        OP_BRIDGE_GPU_WRITE_TEXTURE_REGION, encode_gpu_error,
+    };
+
+    fn dispatcher<'a>(
+        gpu: &'a mut wasos_gpu::GpuService,
+        tracked: &'a mut ProcessInstanceResources,
+    ) -> ProcessBridgeDispatcher<'a, 'a, 'a, 'a, 'a, 'a, 'a, 'a, 'a, 'a, 'a> {
+        ProcessBridgeDispatcher {
+            activation: None,
+            gpu: Some(gpu),
+            resources: None,
+            audio: None,
+            fetch: None,
+            ws: None,
+            fs: None,
+            clipboard: None,
+            media: None,
+            storage: None,
+            local_server: None,
+            tracked,
+        }
+    }
+
+    #[test]
+    fn gpu_authority_ipc_owned_texture() {
+        let owner = SessionId(1);
+        let mut gpu = wasos_gpu::GpuService::default();
+        let mut tracked = ProcessInstanceResources::new(owner);
+        let mut bridge = dispatcher(&mut gpu, &mut tracked);
+        let create = [2u32, 2, GpuTextureFormat::R8Unorm as u32]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>();
+        let Some(AbiBridgeOutcome::Ok(reply)) =
+            bridge.dispatch_gpu(owner, OP_BRIDGE_GPU_CREATE_TEXTURE, &create)
+        else {
+            panic!("falló la creación de la textura");
+        };
+        assert_eq!(reply[0], 1);
+        let handle = &reply[1..];
+        let mut write = handle.to_vec();
+        write.extend_from_slice(&2u32.to_le_bytes());
+        write.extend_from_slice(&[1, 2, 3, 4]);
+        assert_eq!(
+            bridge.dispatch_gpu(owner, OP_BRIDGE_GPU_WRITE_TEXTURE, &write),
+            Some(AbiBridgeOutcome::Ok(vec![1]))
+        );
+        assert_eq!(
+            bridge.dispatch_gpu(owner, OP_BRIDGE_GPU_DESTROY, handle),
+            Some(AbiBridgeOutcome::Ok(vec![1]))
+        );
+        assert!(bridge.tracked.gpu_handles.is_empty());
+        assert_eq!(gpu.total_vram_bytes(), 0);
+    }
+
+    #[test]
+    fn gpu_authority_ipc_plane_attack() {
+        let owner = SessionId(1);
+        let mut gpu = wasos_gpu::GpuService::default();
+        let desc = GpuTextureDesc {
+            width: 2,
+            height: 2,
+            format: GpuTextureFormat::R8Unorm,
+        };
+        let plane = gpu.create_texture(owner, desc).unwrap();
+        let own = gpu.create_texture(owner, desc).unwrap();
+        let mut tracked = ProcessInstanceResources::new(owner);
+        tracked.gpu_handles.push(own);
+        let denied = Some(AbiBridgeOutcome::Ok(vec![
+            2,
+            encode_gpu_error(GpuError::PermissionDenied),
+        ]));
+        let mut bridge = dispatcher(&mut gpu, &mut tracked);
+        for granted in [false, true] {
+            if granted {
+                bridge
+                    .tracked
+                    .video_planes
+                    .insert(7, [plane, GpuHandle(8), GpuHandle(9)]);
+            }
+            assert_eq!(bridge.tracked.may_sample(plane), granted);
+            for (op, words) in [
+                (OP_BRIDGE_GPU_WRITE_TEXTURE, vec![plane.0, 2, 0]),
+                (
+                    OP_BRIDGE_GPU_WRITE_TEXTURE_REGION,
+                    vec![plane.0, 0, 0, 2, 2, 2, 0],
+                ),
+                (
+                    OP_BRIDGE_GPU_COPY_TEXTURE,
+                    vec![plane.0, own.0, 0, 0, 0, 0, 2, 2],
+                ),
+                (
+                    OP_BRIDGE_GPU_COPY_TEXTURE,
+                    vec![own.0, plane.0, 0, 0, 0, 0, 2, 2],
+                ),
+                (OP_BRIDGE_GPU_READ_TEXTURE_START, vec![plane.0, 0, 0, 2, 2]),
+                (OP_BRIDGE_GPU_DESTROY, vec![plane.0]),
+            ] {
+                let payload = words
+                    .into_iter()
+                    .flat_map(u32::to_le_bytes)
+                    .collect::<Vec<_>>();
+                assert_eq!(bridge.dispatch_gpu(owner, op, &payload), denied);
+            }
+        }
+        assert_eq!(gpu.total_vram_bytes(), 8);
+        gpu.destroy_handle(owner, plane).unwrap();
+        gpu.destroy_handle(owner, own).unwrap();
+        assert_eq!(gpu.total_vram_bytes(), 0);
     }
 }

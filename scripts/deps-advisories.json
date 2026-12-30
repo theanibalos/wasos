@@ -16,7 +16,7 @@
       "source_uri": "https://api.osv.dev/v1/querybatch",
       "updated_at": "2026-12-30",
       "record_count": 8,
-      "sha256": "127a07cc9944bc46d3e6ae5f8deb29d3a03c05ba1a5db76a26819ec7f47a7d57",
+      "sha256": "d1475304100ae2d81a61df6d6dde54030edfed67c8b0d49a5069b40a7b06bc26",
       "filter_policy": "debian-dsa-open-for-target-version"
     }
   },

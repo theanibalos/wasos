@@ -135,6 +135,12 @@ impl GpuBridge for GpuService {
             return Err(GpuError::InvalidArgument);
         }
         if !data.is_empty() {
+            let limit = self
+                .effective_session_limits(session)
+                .max_session_vram_bytes;
+            let global = self.effective_total_vram_limit();
+            self.uploads
+                .reserve(state, session, data.len(), limit, global)?;
             state.queue.write_buffer(&res.buffer, offset as u64, data);
         }
         Ok(())
@@ -224,6 +230,7 @@ impl GpuBridge for GpuService {
             len as u64,
         );
         state.queue.submit([encoder.finish()]);
+        self.uploads.submitted(&state.queue);
         Ok(())
     }
 
@@ -337,7 +344,13 @@ impl GpuBridge for GpuService {
     }
 
     fn submit_commands(&mut self, session: SessionId, cmd_bytes: &[u8]) -> Result<(), GpuError> {
-        let _ = self.submit_commands_tracked(session, cmd_bytes)?;
+        let ticket = self.submit_commands_tracked(session, cmd_bytes)?;
+        self.pending_tickets
+            .sessions
+            .get_mut(&session.0)
+            .and_then(|entries| entries.get_mut(&ticket.0))
+            .expect("el envío acaba de registrar el ticket")
+            .tracked = false;
         Ok(())
     }
 
@@ -353,6 +366,7 @@ impl GpuBridge for GpuService {
         if cur_submissions >= self.budget.max_command_submissions_per_session
             || cur_inflight >= self.budget.max_inflight_per_session
             || self.total_inflight_work >= self.budget.max_inflight_global
+            || self.pending_tickets.full(session, self.budget)
         {
             return Err(GpuError::QuotaExceeded);
         }
@@ -665,6 +679,9 @@ impl GpuBridge for GpuService {
             .ok_or(GpuError::QuotaExceeded)?;
         let state = self.state.as_mut().ok_or(GpuError::DeviceUnavailable)?;
         let submitted_flag = crate::commands::submit_passes(state, &mut cmds);
+        if submitted_flag.is_some() {
+            self.uploads.submitted(&state.queue);
+        }
         let (submitted, done) = match submitted_flag {
             Some(flag) => (true, flag),
             None => (
@@ -677,9 +694,10 @@ impl GpuBridge for GpuService {
         }
         self.last_submission = next;
         self.pending_tickets.insert(
+            session,
             next,
             crate::PendingTicket {
-                owner: session,
+                tracked: true,
                 submitted,
                 counted_in_inflight: true,
                 window_counted: false,
@@ -709,12 +727,11 @@ impl GpuBridge for GpuService {
             let _ = state.device.poll(wgpu::PollType::Poll);
         }
         self.reap_window_work();
-        let entry = self
-            .pending_tickets
-            .get(&ticket.0)
-            .ok_or(GpuError::InvalidHandle)?;
-        if entry.owner != session {
-            return Err(GpuError::PermissionDenied);
+        let entry = self.pending_tickets.get(session, ticket.0)?;
+        // El callback de la ventana contabiliza el lote entero. Una consulta
+        // temprana no puede consumir por separado el crédito de una pasada.
+        if entry.window_counted && entry.counted_in_inflight {
+            return Ok(GpuCompletionStatus::Pending);
         }
         let raw = entry.done.load(Ordering::Acquire);
         let status = GpuCompletionStatus::from_u8(raw).unwrap_or(GpuCompletionStatus::Failed);
@@ -723,7 +740,7 @@ impl GpuBridge for GpuService {
         }
         let removed = self
             .pending_tickets
-            .remove(&ticket.0)
+            .remove(ticket.0)
             .ok_or(GpuError::InvalidHandle)?;
         if removed.counted_in_inflight {
             if let Some(counts) = self.session_counts.get_mut(&session.0) {
@@ -755,21 +772,7 @@ impl GpuBridge for GpuService {
             return Err(GpuError::QuotaExceeded);
         }
         let end = offset.checked_add(len).ok_or(GpuError::InvalidArgument)?;
-        let cur = self.session_counts.get(&session.0);
-        let cur_reads = cur.map_or(0, |c| c.async_reads);
-        let cur_read_bytes = cur.map_or(0, |c| c.async_read_bytes);
-        if cur_reads >= wasos_protocol::GPU_MAX_ASYNC_READS_PER_SESSION
-            || self.pending_reads.len() >= wasos_protocol::GPU_MAX_ASYNC_READS_GLOBAL
-            || cur_read_bytes
-                .checked_add(len)
-                .is_none_or(|v| v > wasos_protocol::GPU_MAX_ASYNC_READ_BYTES_PER_SESSION)
-            || self
-                .total_async_read_bytes
-                .checked_add(len)
-                .is_none_or(|v| v > wasos_protocol::GPU_MAX_ASYNC_READ_BYTES_GLOBAL)
-        {
-            return Err(GpuError::QuotaExceeded);
-        }
+        self.reap_reads();
         let read_id = self.next_read_id;
         let next_read_id = read_id.checked_add(1).ok_or(GpuError::QuotaExceeded)?;
         let state = self.state.as_ref().ok_or(GpuError::DeviceUnavailable)?;
@@ -788,14 +791,17 @@ impl GpuBridge for GpuService {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("wasos-read-buffer-async"),
             });
-        let staging = state.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("wasos-readback-async-staging"),
-            size: len as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let staging = crate::readback::reserve(
+            state,
+            &self.pending_reads,
+            &self.retiring_reads,
+            &mut self.read_cache,
+            session,
+            len,
+        )?;
         encoder.copy_buffer_to_buffer(&res.buffer, offset as u64, &staging, 0, len as u64);
         state.queue.submit([encoder.finish()]);
+        self.uploads.submitted(&state.queue);
         let status = Arc::new(AtomicU8::new(wasos_protocol::GpuReadStatus::Pending as u8));
         let status_cb = Arc::clone(&status);
         staging.map_async(wgpu::MapMode::Read, .., move |r| {
@@ -818,10 +824,6 @@ impl GpuBridge for GpuService {
                 status,
             },
         );
-        let counts = self.session_counts.entry(session.0).or_default();
-        counts.async_reads += 1;
-        counts.async_read_bytes += len;
-        self.total_async_read_bytes += len;
         Ok(wasos_protocol::GpuReadId(read_id))
     }
 
@@ -839,6 +841,7 @@ impl GpuBridge for GpuService {
         if handle.0 == 0 {
             return Err(GpuError::InvalidHandle);
         }
+        self.reap_reads();
         let state = self.state.as_ref().ok_or(GpuError::DeviceUnavailable)?;
         let tex = state
             .textures
@@ -858,21 +861,6 @@ impl GpuBridge for GpuService {
         if (staging_bytes as u64) > state.device.limits().max_buffer_size {
             return Err(GpuError::QuotaExceeded);
         }
-        let cur = self.session_counts.get(&session.0);
-        let cur_reads = cur.map_or(0, |c| c.async_reads);
-        let cur_read_bytes = cur.map_or(0, |c| c.async_read_bytes);
-        if cur_reads >= wasos_protocol::GPU_MAX_ASYNC_READS_PER_SESSION
-            || self.pending_reads.len() >= wasos_protocol::GPU_MAX_ASYNC_READS_GLOBAL
-            || cur_read_bytes
-                .checked_add(staging_bytes)
-                .is_none_or(|v| v > wasos_protocol::GPU_MAX_ASYNC_READ_BYTES_PER_SESSION)
-            || self
-                .total_async_read_bytes
-                .checked_add(staging_bytes)
-                .is_none_or(|v| v > wasos_protocol::GPU_MAX_ASYNC_READ_BYTES_GLOBAL)
-        {
-            return Err(GpuError::QuotaExceeded);
-        }
         let read_id = self.next_read_id;
         let next_read_id = read_id.checked_add(1).ok_or(GpuError::QuotaExceeded)?;
         let mut encoder = state
@@ -880,12 +868,14 @@ impl GpuBridge for GpuService {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("wasos-read-texture-async"),
             });
-        let staging = state.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("wasos-texture-export-staging"),
-            size: staging_bytes as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let staging = crate::readback::reserve(
+            state,
+            &self.pending_reads,
+            &self.retiring_reads,
+            &mut self.read_cache,
+            session,
+            staging_bytes,
+        )?;
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &tex.image,
@@ -912,6 +902,7 @@ impl GpuBridge for GpuService {
             },
         );
         state.queue.submit([encoder.finish()]);
+        self.uploads.submitted(&state.queue);
         let status = Arc::new(AtomicU8::new(wasos_protocol::GpuReadStatus::Pending as u8));
         let status_cb = Arc::clone(&status);
         staging.map_async(wgpu::MapMode::Read, .., move |r| {
@@ -934,10 +925,6 @@ impl GpuBridge for GpuService {
                 status,
             },
         );
-        let counts = self.session_counts.entry(session.0).or_default();
-        counts.async_reads += 1;
-        counts.async_read_bytes += staging_bytes;
-        self.total_async_read_bytes += staging_bytes;
         Ok(wasos_protocol::GpuReadId(read_id))
     }
 
@@ -991,16 +978,7 @@ impl GpuBridge for GpuService {
         match status {
             GpuReadStatus::Pending => Err(GpuError::InvalidArgument),
             GpuReadStatus::Failed => {
-                if let Some(removed) = self.pending_reads.remove(&read_id.0) {
-                    self.total_async_read_bytes = self
-                        .total_async_read_bytes
-                        .saturating_sub(removed.staging_bytes);
-                    if let Some(c) = self.session_counts.get_mut(&session.0) {
-                        c.async_reads = c.async_reads.saturating_sub(1);
-                        c.async_read_bytes =
-                            c.async_read_bytes.saturating_sub(removed.staging_bytes);
-                    }
-                }
+                self.retire_read(read_id.0);
                 Err(GpuError::RenderFailed)
             }
             GpuReadStatus::Ready => {
@@ -1012,40 +990,17 @@ impl GpuBridge for GpuService {
                     .pending_reads
                     .remove(&read_id.0)
                     .ok_or(GpuError::InvalidHandle)?;
-                self.total_async_read_bytes = self
-                    .total_async_read_bytes
-                    .saturating_sub(removed.staging_bytes);
-                if let Some(c) = self.session_counts.get_mut(&session.0) {
-                    c.async_reads = c.async_reads.saturating_sub(1);
-                    c.async_read_bytes = c.async_read_bytes.saturating_sub(removed.staging_bytes);
-                }
                 let mapped = removed
                     .staging
                     .slice(..)
                     .get_mapped_range()
                     .map_err(|_| GpuError::RenderFailed)?;
-                let extracted = match removed.texture_layout {
-                    None => Ok(mapped.to_vec()),
-                    Some((row_bytes, padded_row, height)) => {
-                        let expected = padded_row.checked_mul(height);
-                        if expected.is_none_or(|e| mapped.len() < e) || row_bytes > padded_row {
-                            Err(GpuError::RenderFailed)
-                        } else {
-                            let mut out = Vec::with_capacity(removed.len);
-                            for row in 0..height {
-                                let start = row * padded_row;
-                                out.extend_from_slice(&mapped[start..start + row_bytes]);
-                            }
-                            Ok(out)
-                        }
-                    }
-                };
+                let extracted =
+                    crate::readback::compact(&mapped, removed.texture_layout, removed.len);
                 drop(mapped);
                 removed.staging.unmap();
                 let data = extracted?;
-                if data.len() != removed.len {
-                    return Err(GpuError::RenderFailed);
-                }
+                self.read_cache.insert(session.0, removed.staging);
                 Ok(data)
             }
         }
@@ -1066,17 +1021,8 @@ impl GpuBridge for GpuService {
         if entry.owner != session {
             return Err(GpuError::PermissionDenied);
         }
-        let removed = self
-            .pending_reads
-            .remove(&read_id.0)
-            .ok_or(GpuError::InvalidHandle)?;
-        self.total_async_read_bytes = self
-            .total_async_read_bytes
-            .saturating_sub(removed.staging_bytes);
-        if let Some(c) = self.session_counts.get_mut(&session.0) {
-            c.async_reads = c.async_reads.saturating_sub(1);
-            c.async_read_bytes = c.async_read_bytes.saturating_sub(removed.staging_bytes);
-        }
+        self.retire_read(read_id.0);
+        self.reap_reads();
         Ok(())
     }
 
@@ -1128,6 +1074,7 @@ impl GpuBridge for GpuService {
         });
         encoder.copy_buffer_to_buffer(&res.buffer, offset as u64, &staging, 0, len as u64);
         let submission_index = state.queue.submit([encoder.finish()]);
+        self.uploads.submitted(&state.queue);
 
         let status = std::sync::Arc::new(std::sync::Mutex::new(None));
         let status_cb = std::sync::Arc::clone(&status);

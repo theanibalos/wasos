@@ -178,8 +178,77 @@ pub(crate) fn gpu_child_binary() -> std::path::PathBuf {
     resolve_gpu_child_binary_from(&exe)
 }
 
+#[derive(Default)]
+struct GpuTurn {
+    transfers: usize,
+    transfer_time: std::time::Duration,
+    usage: wasos_protocol::GpuTurnUsage,
+    media_handles: Vec<wasos_protocol::GpuHandle>,
+}
+
+impl GpuTurn {
+    const MAX_TRANSFERS: usize = 512;
+    const TRANSFER_TIME: std::time::Duration =
+        std::time::Duration::from_millis(wasos_protocol::ABI_DEFAULT_FRAME_MS as u64 / 2);
+
+    // Medir solo el tiempo de puente. La cancelación y la destrucción siguen
+    // disponibles al agotar el turno. Nunca interrumpimos una llamada en curso.
+    fn transfer<T>(
+        &mut self,
+        operation: impl FnOnce() -> Result<T, wasos_protocol::GpuError>,
+    ) -> Result<T, wasos_protocol::GpuError> {
+        if self.transfers >= Self::MAX_TRANSFERS || self.transfer_time >= Self::TRANSFER_TIME {
+            return Err(wasos_protocol::GpuError::QuotaExceeded);
+        }
+        self.transfers += 1;
+        let start = std::time::Instant::now();
+        let result = operation();
+        self.transfer_time = self.transfer_time.saturating_add(start.elapsed());
+        result
+    }
+
+    fn require_mutable(
+        &self,
+        handle: wasos_protocol::GpuHandle,
+    ) -> Result<(), wasos_protocol::GpuError> {
+        if self.media_handles.contains(&handle) {
+            return Err(wasos_protocol::GpuError::PermissionDenied);
+        }
+        Ok(())
+    }
+
+    fn after_batch(
+        &self,
+        bytes: &[u8],
+        limits: &wasos_protocol::GpuLimits,
+    ) -> Result<wasos_protocol::GpuTurnUsage, wasos_protocol::GpuError> {
+        let next = self.usage.after_batch(bytes, limits)?;
+        if !self.media_handles.is_empty() {
+            use wasos_protocol::GpuCommand;
+            for command in wasos_protocol::decode_gpu_commands(bytes, limits)? {
+                match command {
+                    GpuCommand::BeginRenderPassOffscreen { color, depth, .. } => {
+                        self.require_mutable(color)?;
+                        self.require_mutable(depth)?;
+                    }
+                    GpuCommand::SetPipeline(handle) | GpuCommand::SetComputePipeline(handle) => {
+                        self.require_mutable(handle)?;
+                    }
+                    GpuCommand::SetVertexBuffer { buffer, .. }
+                    | GpuCommand::SetIndexBuffer { buffer }
+                    | GpuCommand::SetUniformBuffer { buffer, .. } => {
+                        self.require_mutable(buffer)?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(next)
+    }
+}
+
 struct ProcessGpuAdapter {
-    turn: wasos_protocol::GpuTurnUsage,
+    turn: GpuTurn,
     inner: wasos_gpu::ProcessGpuService,
 }
 
@@ -211,7 +280,7 @@ impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
             .turn
             .after_batch(cmd_bytes, &self.inner.session_limits(session))?;
         let ticket = self.inner.submit_commands_tracked(session, cmd_bytes)?;
-        self.turn = next;
+        self.turn.usage = next;
         Ok(ticket)
     }
 
@@ -220,7 +289,8 @@ impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
         session: wasos_protocol::SessionId,
         ticket: wasos_protocol::GpuTicket,
     ) -> Result<wasos_protocol::GpuCompletionStatus, wasos_protocol::GpuError> {
-        self.inner.poll_ticket(session, ticket)
+        self.turn
+            .transfer(|| self.inner.poll_ticket(session, ticket))
     }
 
     fn read_buffer_start(
@@ -230,7 +300,8 @@ impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
         offset: usize,
         len: usize,
     ) -> Result<wasos_protocol::GpuReadId, wasos_protocol::GpuError> {
-        self.inner.read_buffer_start(session, handle, offset, len)
+        self.turn
+            .transfer(|| self.inner.read_buffer_start(session, handle, offset, len))
     }
 
     fn read_texture_start(
@@ -239,7 +310,9 @@ impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
         handle: wasos_protocol::GpuHandle,
         region: wasos_protocol::GpuTextureRegion,
     ) -> Result<wasos_protocol::GpuReadId, wasos_protocol::GpuError> {
-        self.inner.read_texture_start(session, handle, region)
+        self.turn.require_mutable(handle)?;
+        self.turn
+            .transfer(|| self.inner.read_texture_start(session, handle, region))
     }
 
     fn read_buffer_poll(
@@ -247,7 +320,8 @@ impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
         session: wasos_protocol::SessionId,
         read_id: wasos_protocol::GpuReadId,
     ) -> Result<wasos_protocol::GpuReadStatus, wasos_protocol::GpuError> {
-        self.inner.read_buffer_poll(session, read_id)
+        self.turn
+            .transfer(|| self.inner.read_buffer_poll(session, read_id))
     }
 
     fn read_buffer_take(
@@ -256,7 +330,8 @@ impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
         read_id: wasos_protocol::GpuReadId,
         max_len: usize,
     ) -> Result<Vec<u8>, wasos_protocol::GpuError> {
-        self.inner.read_buffer_take(session, read_id, max_len)
+        self.turn
+            .transfer(|| self.inner.read_buffer_take(session, read_id, max_len))
     }
 
     fn read_buffer_cancel(
@@ -283,7 +358,8 @@ impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
         offset: usize,
         data: &[u8],
     ) -> Result<(), wasos_protocol::GpuError> {
-        self.inner.write_buffer(session, handle, offset, data)
+        self.turn
+            .transfer(|| self.inner.write_buffer(session, handle, offset, data))
     }
 
     fn create_texture(
@@ -301,8 +377,11 @@ impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
         bytes_per_row: u32,
         data: &[u8],
     ) -> Result<(), wasos_protocol::GpuError> {
-        self.inner
-            .write_texture(session, handle, bytes_per_row, data)
+        self.turn.require_mutable(handle)?;
+        self.turn.transfer(|| {
+            self.inner
+                .write_texture(session, handle, bytes_per_row, data)
+        })
     }
 
     fn write_texture_region(
@@ -313,8 +392,11 @@ impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
         bytes_per_row: u32,
         data: &[u8],
     ) -> Result<(), wasos_protocol::GpuError> {
-        self.inner
-            .write_texture_region(session, handle, region, bytes_per_row, data)
+        self.turn.require_mutable(handle)?;
+        self.turn.transfer(|| {
+            self.inner
+                .write_texture_region(session, handle, region, bytes_per_row, data)
+        })
     }
 
     fn copy_buffer(
@@ -326,8 +408,10 @@ impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
         dst_offset: usize,
         len: usize,
     ) -> Result<(), wasos_protocol::GpuError> {
-        self.inner
-            .copy_buffer(session, src, src_offset, dst, dst_offset, len)
+        self.turn.transfer(|| {
+            self.inner
+                .copy_buffer(session, src, src_offset, dst, dst_offset, len)
+        })
     }
 
     fn copy_texture(
@@ -337,7 +421,10 @@ impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
         dst: wasos_protocol::GpuHandle,
         copy: wasos_protocol::GpuTextureCopy,
     ) -> Result<(), wasos_protocol::GpuError> {
-        self.inner.copy_texture(session, src, dst, copy)
+        self.turn.require_mutable(src)?;
+        self.turn.require_mutable(dst)?;
+        self.turn
+            .transfer(|| self.inner.copy_texture(session, src, dst, copy))
     }
 
     fn create_texture_pipeline(
@@ -411,7 +498,7 @@ impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
             .turn
             .after_batch(cmd_bytes, &self.inner.session_limits(session))?;
         self.inner.submit_commands(session, cmd_bytes)?;
-        self.turn = next;
+        self.turn.usage = next;
         Ok(())
     }
 
@@ -422,7 +509,8 @@ impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
         offset: usize,
         len: usize,
     ) -> Result<Vec<u8>, wasos_protocol::GpuError> {
-        self.inner.read_buffer(session, handle, offset, len)
+        self.turn
+            .transfer(|| self.inner.read_buffer(session, handle, offset, len))
     }
 
     fn destroy_handle(
@@ -430,6 +518,7 @@ impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
         session: wasos_protocol::SessionId,
         handle: wasos_protocol::GpuHandle,
     ) -> Result<(), wasos_protocol::GpuError> {
+        self.turn.require_mutable(handle)?;
         self.inner.destroy_handle(session, handle)
     }
 }
@@ -439,8 +528,14 @@ impl crate::GpuBackend for ProcessGpuAdapter {
         &mut self.inner
     }
 
-    fn begin_gpu_turn(&mut self) -> &mut dyn wasos_protocol::GpuBridge {
-        self.turn = Default::default();
+    fn begin_gpu_turn(
+        &mut self,
+        media_handles: Vec<wasos_protocol::GpuHandle>,
+    ) -> &mut dyn wasos_protocol::GpuBridge {
+        self.turn = GpuTurn {
+            media_handles,
+            ..Default::default()
+        };
         self
     }
 
@@ -583,7 +678,7 @@ impl crate::GpuBackend for ProcessGpuAdapter {
 }
 
 struct GpuAdapter {
-    turn: wasos_protocol::GpuTurnUsage,
+    turn: GpuTurn,
     inner: wasos_gpu::GpuService,
 }
 
@@ -615,7 +710,7 @@ impl wasos_protocol::GpuBridge for GpuAdapter {
             .turn
             .after_batch(cmd_bytes, &self.inner.session_limits(session))?;
         let ticket = self.inner.submit_commands_tracked(session, cmd_bytes)?;
-        self.turn = next;
+        self.turn.usage = next;
         Ok(ticket)
     }
 
@@ -624,7 +719,8 @@ impl wasos_protocol::GpuBridge for GpuAdapter {
         session: wasos_protocol::SessionId,
         ticket: wasos_protocol::GpuTicket,
     ) -> Result<wasos_protocol::GpuCompletionStatus, wasos_protocol::GpuError> {
-        self.inner.poll_ticket(session, ticket)
+        self.turn
+            .transfer(|| self.inner.poll_ticket(session, ticket))
     }
 
     fn read_buffer_start(
@@ -634,7 +730,8 @@ impl wasos_protocol::GpuBridge for GpuAdapter {
         offset: usize,
         len: usize,
     ) -> Result<wasos_protocol::GpuReadId, wasos_protocol::GpuError> {
-        self.inner.read_buffer_start(session, handle, offset, len)
+        self.turn
+            .transfer(|| self.inner.read_buffer_start(session, handle, offset, len))
     }
 
     fn read_texture_start(
@@ -643,7 +740,9 @@ impl wasos_protocol::GpuBridge for GpuAdapter {
         handle: wasos_protocol::GpuHandle,
         region: wasos_protocol::GpuTextureRegion,
     ) -> Result<wasos_protocol::GpuReadId, wasos_protocol::GpuError> {
-        self.inner.read_texture_start(session, handle, region)
+        self.turn.require_mutable(handle)?;
+        self.turn
+            .transfer(|| self.inner.read_texture_start(session, handle, region))
     }
 
     fn read_buffer_poll(
@@ -651,7 +750,8 @@ impl wasos_protocol::GpuBridge for GpuAdapter {
         session: wasos_protocol::SessionId,
         read_id: wasos_protocol::GpuReadId,
     ) -> Result<wasos_protocol::GpuReadStatus, wasos_protocol::GpuError> {
-        self.inner.read_buffer_poll(session, read_id)
+        self.turn
+            .transfer(|| self.inner.read_buffer_poll(session, read_id))
     }
 
     fn read_buffer_take(
@@ -660,7 +760,8 @@ impl wasos_protocol::GpuBridge for GpuAdapter {
         read_id: wasos_protocol::GpuReadId,
         max_len: usize,
     ) -> Result<Vec<u8>, wasos_protocol::GpuError> {
-        self.inner.read_buffer_take(session, read_id, max_len)
+        self.turn
+            .transfer(|| self.inner.read_buffer_take(session, read_id, max_len))
     }
 
     fn read_buffer_cancel(
@@ -687,7 +788,8 @@ impl wasos_protocol::GpuBridge for GpuAdapter {
         offset: usize,
         data: &[u8],
     ) -> Result<(), wasos_protocol::GpuError> {
-        self.inner.write_buffer(session, handle, offset, data)
+        self.turn
+            .transfer(|| self.inner.write_buffer(session, handle, offset, data))
     }
 
     fn create_texture(
@@ -705,8 +807,11 @@ impl wasos_protocol::GpuBridge for GpuAdapter {
         bytes_per_row: u32,
         data: &[u8],
     ) -> Result<(), wasos_protocol::GpuError> {
-        self.inner
-            .write_texture(session, handle, bytes_per_row, data)
+        self.turn.require_mutable(handle)?;
+        self.turn.transfer(|| {
+            self.inner
+                .write_texture(session, handle, bytes_per_row, data)
+        })
     }
 
     fn write_texture_region(
@@ -717,8 +822,11 @@ impl wasos_protocol::GpuBridge for GpuAdapter {
         bytes_per_row: u32,
         data: &[u8],
     ) -> Result<(), wasos_protocol::GpuError> {
-        self.inner
-            .write_texture_region(session, handle, region, bytes_per_row, data)
+        self.turn.require_mutable(handle)?;
+        self.turn.transfer(|| {
+            self.inner
+                .write_texture_region(session, handle, region, bytes_per_row, data)
+        })
     }
 
     fn copy_buffer(
@@ -730,8 +838,10 @@ impl wasos_protocol::GpuBridge for GpuAdapter {
         dst_offset: usize,
         len: usize,
     ) -> Result<(), wasos_protocol::GpuError> {
-        self.inner
-            .copy_buffer(session, src, src_offset, dst, dst_offset, len)
+        self.turn.transfer(|| {
+            self.inner
+                .copy_buffer(session, src, src_offset, dst, dst_offset, len)
+        })
     }
 
     fn copy_texture(
@@ -741,7 +851,10 @@ impl wasos_protocol::GpuBridge for GpuAdapter {
         dst: wasos_protocol::GpuHandle,
         copy: wasos_protocol::GpuTextureCopy,
     ) -> Result<(), wasos_protocol::GpuError> {
-        self.inner.copy_texture(session, src, dst, copy)
+        self.turn.require_mutable(src)?;
+        self.turn.require_mutable(dst)?;
+        self.turn
+            .transfer(|| self.inner.copy_texture(session, src, dst, copy))
     }
 
     fn create_texture_pipeline(
@@ -815,7 +928,7 @@ impl wasos_protocol::GpuBridge for GpuAdapter {
             .turn
             .after_batch(cmd_bytes, &self.inner.session_limits(session))?;
         self.inner.submit_commands(session, cmd_bytes)?;
-        self.turn = next;
+        self.turn.usage = next;
         Ok(())
     }
 
@@ -826,7 +939,8 @@ impl wasos_protocol::GpuBridge for GpuAdapter {
         offset: usize,
         len: usize,
     ) -> Result<Vec<u8>, wasos_protocol::GpuError> {
-        self.inner.read_buffer(session, handle, offset, len)
+        self.turn
+            .transfer(|| self.inner.read_buffer(session, handle, offset, len))
     }
 
     fn destroy_handle(
@@ -834,6 +948,7 @@ impl wasos_protocol::GpuBridge for GpuAdapter {
         session: wasos_protocol::SessionId,
         handle: wasos_protocol::GpuHandle,
     ) -> Result<(), wasos_protocol::GpuError> {
+        self.turn.require_mutable(handle)?;
         self.inner.destroy_handle(session, handle)
     }
 }
@@ -843,8 +958,14 @@ impl crate::GpuBackend for GpuAdapter {
         &mut self.inner
     }
 
-    fn begin_gpu_turn(&mut self) -> &mut dyn wasos_protocol::GpuBridge {
-        self.turn = Default::default();
+    fn begin_gpu_turn(
+        &mut self,
+        media_handles: Vec<wasos_protocol::GpuHandle>,
+    ) -> &mut dyn wasos_protocol::GpuBridge {
+        self.turn = GpuTurn {
+            media_handles,
+            ..Default::default()
+        };
         self
     }
 
@@ -1027,13 +1148,53 @@ mod tests {
     }
 
     #[test]
+    fn gpu_fair_turn_progress() {
+        let mut adapter = GpuAdapter {
+            turn: Default::default(),
+            inner: Default::default(),
+        };
+        let a = SessionId(1);
+        let b = SessionId(2);
+        let handle = adapter
+            .begin_gpu_turn(vec![])
+            .create_texture(a, PLANE)
+            .unwrap();
+        adapter.turn.transfer_time = super::GpuTurn::TRANSFER_TIME;
+        assert_eq!(
+            adapter.write_texture(a, handle, 2, &[1; 4]),
+            Err(GpuError::QuotaExceeded)
+        );
+        adapter.destroy_handle(a, handle).unwrap();
+        let bridge = adapter.begin_gpu_turn(vec![]);
+        let other = bridge.create_texture(b, PLANE).unwrap();
+        bridge.write_texture(b, other, 2, &[2; 4]).unwrap();
+        bridge.destroy_handle(b, other).unwrap();
+        assert_eq!(adapter.stats().total_vram_bytes, 0);
+    }
+
+    #[test]
+    fn gpu_fair_turn_split_attack() {
+        let mut turn = super::GpuTurn::default();
+        for _ in 0..super::GpuTurn::MAX_TRANSFERS {
+            assert_eq!(
+                turn.transfer::<()>(|| Err(GpuError::InvalidHandle)),
+                Err(GpuError::InvalidHandle)
+            );
+        }
+        assert_eq!(
+            turn.transfer::<()>(|| panic!("operación fuera de cuota")),
+            Err(GpuError::QuotaExceeded)
+        );
+    }
+
+    #[test]
     fn gpu_texture_bridge_planes() {
         let mut adapter = GpuAdapter {
             turn: Default::default(),
             inner: Default::default(),
         };
         let session = SessionId(1);
-        let bridge = adapter.begin_gpu_turn();
+        let bridge = adapter.begin_gpu_turn(Vec::new());
         let planes = [76, 84, 255].map(|value| {
             let plane = bridge.create_texture(session, PLANE).unwrap();
             bridge
@@ -1050,6 +1211,70 @@ mod tests {
         adapter.close_session(session);
         assert_eq!(adapter.stats().total_vram_bytes, 0);
         assert_eq!(adapter.stats().active_pipelines, 0);
+    }
+
+    #[test]
+    fn gpu_authority_media_plane_attack() {
+        use wasos_protocol::{GpuCommand, GpuHandle, GpuTextureRegion, encode_gpu_commands};
+        let mut adapter = GpuAdapter {
+            turn: Default::default(),
+            inner: Default::default(),
+        };
+        let owner = SessionId(1);
+        let planes = [76, 84, 255].map(|value| {
+            let media = adapter.as_bridge_mut();
+            let handle = media.create_texture(owner, PLANE).unwrap();
+            media.write_texture(owner, handle, 2, &[value; 4]).unwrap();
+            handle
+        });
+        let bridge = adapter.begin_gpu_turn(planes.to_vec());
+        let desc = pipeline(bridge, owner);
+        bridge
+            .create_texture_pipeline(owner, desc, &planes)
+            .unwrap();
+        let plane = planes[0];
+        assert_eq!(
+            bridge.write_texture(owner, plane, 2, &[0; 4]),
+            Err(GpuError::PermissionDenied)
+        );
+        assert_eq!(
+            bridge.read_texture_start(
+                owner,
+                plane,
+                GpuTextureRegion {
+                    x: 0,
+                    y: 0,
+                    width: 2,
+                    height: 2
+                }
+            ),
+            Err(GpuError::PermissionDenied)
+        );
+        assert_eq!(
+            bridge.destroy_handle(owner, plane),
+            Err(GpuError::PermissionDenied)
+        );
+        let batch = encode_gpu_commands(&[
+            GpuCommand::BeginRenderPassOffscreen {
+                color: plane,
+                depth: GpuHandle(0),
+                clear_r: 0.,
+                clear_g: 0.,
+                clear_b: 0.,
+                clear_a: 1.,
+            },
+            GpuCommand::EndRenderPass,
+        ]);
+        assert_eq!(
+            bridge.submit_commands(owner, &batch),
+            Err(GpuError::PermissionDenied)
+        );
+        adapter
+            .as_bridge_mut()
+            .write_texture(owner, plane, 2, &[2; 4])
+            .unwrap();
+        adapter.close_session(owner);
+        assert_eq!(adapter.stats().total_vram_bytes, 0);
     }
 
     #[test]
@@ -1075,7 +1300,7 @@ mod tests {
         adapter.close_session(other);
         assert_eq!(adapter.stats().total_vram_bytes, 4);
         adapter
-            .begin_gpu_turn()
+            .begin_gpu_turn(Vec::new())
             .write_texture(owner, foreign, 2, &[2; 4])
             .unwrap();
         adapter.close_session(owner);
