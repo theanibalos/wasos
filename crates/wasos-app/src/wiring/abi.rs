@@ -335,30 +335,34 @@ impl wasos_worker::abi_ipc::AbiRpcDispatcher
             AbiBridgeOutcome, MAX_ABI_BULK_PAYLOAD_BYTES, OP_BRIDGE_ACTIVATION_PROBE,
             OP_BRIDGE_AUDIO_CLOCK, OP_BRIDGE_AUDIO_CLOSE, OP_BRIDGE_AUDIO_OPEN,
             OP_BRIDGE_AUDIO_WRITE, OP_BRIDGE_CLIPBOARD_READ, OP_BRIDGE_CLIPBOARD_WRITE,
-            OP_BRIDGE_GPU_COPY_BUFFER, OP_BRIDGE_GPU_COPY_TEXTURE, OP_BRIDGE_GPU_CREATE_BUFFER,
-            OP_BRIDGE_GPU_CREATE_COMPUTE_PIPELINE, OP_BRIDGE_GPU_READ_TEXTURE_START,
-            OP_BRIDGE_GPU_WRITE_TEXTURE_REGION, OP_BRIDGE_RESOURCE_INFO,
-            OP_BRIDGE_RESOURCE_READ_CANCEL, OP_BRIDGE_RESOURCE_READ_POLL,
+            OP_BRIDGE_RESOURCE_INFO, OP_BRIDGE_RESOURCE_READ_CANCEL, OP_BRIDGE_RESOURCE_READ_POLL,
             OP_BRIDGE_RESOURCE_READ_START, OP_BRIDGE_STORAGE_DELETE, OP_BRIDGE_STORAGE_GET,
             OP_BRIDGE_STORAGE_SET, encode_audio_error, encode_block_error, encode_input_error,
             encode_storage_error,
         };
 
         #[cfg(debug_assertions)]
-        if ((OP_BRIDGE_GPU_CREATE_BUFFER..=OP_BRIDGE_GPU_CREATE_COMPUTE_PIPELINE).contains(&op)
-            || matches!(
-                op,
-                OP_BRIDGE_GPU_WRITE_TEXTURE_REGION
-                    | OP_BRIDGE_GPU_COPY_BUFFER
-                    | OP_BRIDGE_GPU_COPY_TEXTURE
-                    | OP_BRIDGE_GPU_READ_TEXTURE_START
-            ))
-            && let Some((calls, bytes)) = GPU_BRIDGE_STATS.get()
         {
-            GPU_BRIDGE_STATS.set(Some((
-                calls.saturating_add(1),
-                bytes.saturating_add(payload.len()),
-            )));
+            use wasos_worker::abi_ipc::{
+                OP_BRIDGE_GPU_COPY_BUFFER, OP_BRIDGE_GPU_COPY_TEXTURE, OP_BRIDGE_GPU_CREATE_BUFFER,
+                OP_BRIDGE_GPU_CREATE_COMPUTE_PIPELINE, OP_BRIDGE_GPU_READ_TEXTURE_START,
+                OP_BRIDGE_GPU_WRITE_TEXTURE_REGION,
+            };
+            if ((OP_BRIDGE_GPU_CREATE_BUFFER..=OP_BRIDGE_GPU_CREATE_COMPUTE_PIPELINE).contains(&op)
+                || matches!(
+                    op,
+                    OP_BRIDGE_GPU_WRITE_TEXTURE_REGION
+                        | OP_BRIDGE_GPU_COPY_BUFFER
+                        | OP_BRIDGE_GPU_COPY_TEXTURE
+                        | OP_BRIDGE_GPU_READ_TEXTURE_START
+                ))
+                && let Some((calls, bytes)) = GPU_BRIDGE_STATS.get()
+            {
+                GPU_BRIDGE_STATS.set(Some((
+                    calls.saturating_add(1),
+                    bytes.saturating_add(payload.len()),
+                )));
+            }
         }
 
         if let Some(out) = self.dispatch_net(owner, op, payload) {
