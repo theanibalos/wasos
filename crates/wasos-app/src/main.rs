@@ -13,6 +13,34 @@ fn main() -> ExitCode {
         if arg == "--list-gpus" && args.next().is_none() {
             return wasos_app::run_list_gpus();
         }
+        if arg == "--check" {
+            let Some(raw_path) = args.next() else {
+                eprintln!("falta ruta de archivo .wasm tras --check");
+                return ExitCode::from(2);
+            };
+            let path = PathBuf::from(raw_path);
+            let mut frames: u32 = 5;
+            let mut compute_gpu = false;
+            while let Some(next) = args.next() {
+                if next == "--compute" {
+                    compute_gpu = true;
+                } else if next == "--frames" {
+                    let Some(raw_n) = args.next() else {
+                        eprintln!("falta número tras --frames");
+                        return ExitCode::from(2);
+                    };
+                    let Ok(parsed) = raw_n.to_string_lossy().parse::<u32>() else {
+                        eprintln!("número de frames inválido");
+                        return ExitCode::from(2);
+                    };
+                    frames = parsed;
+                } else {
+                    eprintln!("uso: wasos-app --check <app.wasm> [--frames N] [--compute]");
+                    return ExitCode::from(2);
+                }
+            }
+            return wasos_app::run_check_wasm(&path, frames, compute_gpu);
+        }
         if arg == "--abi-child" {
             let rest: Vec<std::ffi::OsString> = args.collect();
             return wasos_app::run_abi_child_from_args(&rest);
@@ -127,7 +155,7 @@ fn main() -> ExitCode {
             return wasos_app::run_serve(&dir, port);
         }
         eprintln!(
-            "uso: wasos-app [--worker-child | --abi-child | --list-gpus | --desktop [--gpu-adapter <auto|performance|eco|index:N|VVVV:DDDD|name:TEXTO>] [--third-party [--check-profile]] [url|app.wasm] [--media-fixture <archivo.mp4>] | --serve <dir> [--port 8443]]"
+            "uso: wasos-app [--worker-child | --abi-child | --list-gpus | --check <app.wasm> [--frames N] [--compute] | --desktop [--gpu-adapter <auto|performance|eco|index:N|VVVV:DDDD|name:TEXTO>] [--third-party [--check-profile]] [url|app.wasm] [--media-fixture <archivo.mp4>] | --serve <dir> [--port 8443]]"
         );
         return ExitCode::from(2);
     }

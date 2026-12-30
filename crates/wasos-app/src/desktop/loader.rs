@@ -140,10 +140,20 @@ pub(super) fn load_local_into_tab(
         }
         Err(err) => {
             let limits = host.session_abi_limits(tab.session).unwrap_or_default();
-            let msg = match err {
-                wasos_protocol::LoadError::Abi(abi_err) => abi_err.diagnostic_es(&limits),
-                other => format!("{other:?}"),
+            let detail = match &err {
+                wasos_protocol::LoadError::Abi(
+                    wasos_protocol::AbiError::InvalidModule
+                    | wasos_protocol::AbiError::ForbiddenImport
+                    | wasos_protocol::AbiError::MissingExport,
+                ) => wasos_worker::diagnose_abi_module(&local_bytes, &limits).err(),
+                _ => None,
             };
+            let msg = match (err, detail) {
+                (_, Some(why)) => why,
+                (wasos_protocol::LoadError::Abi(abi_err), None) => abi_err.diagnostic_es(&limits),
+                (other, None) => format!("{other:?}"),
+            };
+            eprintln!("[wasos-desktop] BLOQUEADO ({raw_path}): {msg}");
             tab.alert = Some(format!("BLOQUEADO: {msg}"));
         }
     }

@@ -17,7 +17,7 @@ mod wasi_lite;
 pub(crate) use epoch::EpochTicker;
 pub use manager::AbiManager;
 pub(crate) use threads::GuestThreadPool;
-pub use validate::ValidatedAbiModule;
+pub use validate::{ValidatedAbiModule, diagnose_abi_module};
 
 /// Calcula una huella determinista de 32 bytes para invalidar caché AOT ante cambios
 /// de versión de Wasmtime, arquitectura, SO o configuración del `Engine`.

@@ -819,3 +819,38 @@ fn abi_resource_attack() {
     );
     assert_eq!(trap_bridge.cancelled, vec![ReadRequestId(1)]);
 }
+
+#[test]
+fn abi_diagnose_reports_specific_errors() {
+    let limits = AbiLimits::default();
+    let valid = compile(
+        r#"(module
+            (memory (export "memory") 1)
+            (func (export "wasos_init") (param i32 i32))
+            (func (export "wasos_frame") (param i32)))"#,
+    );
+    assert_eq!(crate::diagnose_abi_module(&valid, &limits), Ok(()));
+
+    let bad_init = compile(
+        r#"(module
+            (memory (export "memory") 1)
+            (func (export "wasos_init"))
+            (func (export "wasos_frame") (param i32)))"#,
+    );
+    let err_init = crate::diagnose_abi_module(&bad_init, &limits).unwrap_err();
+    assert!(err_init.contains("wasos_init"), "got: {err_init}");
+    assert!(err_init.contains("(I32, I32)"), "got: {err_init}");
+
+    let forbidden = compile(
+        r#"(module
+            (import "wasi_snapshot_preview1" "fd_write" (func (param i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (func (export "wasos_init") (param i32 i32))
+            (func (export "wasos_frame") (param i32)))"#,
+    );
+    let err_imp = crate::diagnose_abi_module(&forbidden, &limits).unwrap_err();
+    assert!(
+        err_imp.contains("wasi_snapshot_preview1.fd_write"),
+        "got: {err_imp}"
+    );
+}

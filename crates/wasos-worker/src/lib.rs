@@ -18,7 +18,9 @@ pub use child::{ChildRunner, ProcessWorker, run_child_stdio};
 mod profile;
 pub use profile::ValidatedModule;
 mod abi;
-pub use abi::{ABI_PROVIDER_ID, AbiManager, ValidatedAbiModule, aot_engine_fingerprint};
+pub use abi::{
+    ABI_PROVIDER_ID, AbiManager, ValidatedAbiModule, aot_engine_fingerprint, diagnose_abi_module,
+};
 pub(crate) use abi::{EpochTicker, GuestThreadPool};
 mod abi_child;
 pub mod abi_ipc;

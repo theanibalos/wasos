@@ -731,6 +731,7 @@ fn step_active_tab_frame(
             tab.badge = "ERROR".to_owned();
             let limits = host.session_abi_limits(tab.session).unwrap_or_default();
             let detail = err.diagnostic_es(&limits);
+            eprintln!("[wasos-desktop] ERROR EN FRAME ({}): {detail}", tab.url);
             tab.alert = Some(format!(
                 "ERROR EN FRAME: {detail} (R recargar, Ctrl+W cerrar)"
             ));

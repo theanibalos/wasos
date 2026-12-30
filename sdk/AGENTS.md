@@ -45,15 +45,15 @@ Elige el motor según la aplicación. La [plantilla GPU](template-gpu/src/lib.rs
 - **`Canvas`:** además de `clear`, `set_pixel` y `fill_rect`, dispone de `copy_within` (copia interna con soporte de solapamiento vertical y horizontal sin heap), `scroll_y`, `blit_row`, `get_pixel`, `pixels` y `pixels_mut`.
 - **`gpu` (`GP07`):** además de los pipelines gráficos clásicos, dispone de `BufferUsage::Storage`, `TextureFormat::Depth32Float`, `BindEntryKind` / `BindGroupEntry`, `create_render_target`, `create_bind_group`, `create_bind_group_pipeline`, `create_compute_pipeline` y los comandos `CommandBuffer::{begin_render_pass_offscreen, end_render_pass, set_viewport, set_bind_group, begin_compute_pass, set_compute_pipeline, dispatch_workgroups, end_compute_pass}` (con validación Naga y `CompareFunction::LessEqual` para aristas CAD coplanares sin *z-fighting*).
 
-## 3. Mapa completo de los 67 imports estándar de `wasos_v0`
+## 3. Mapa completo de los 69 imports estándar de `wasos_v0`
 
-Todos están envueltos de forma segura en `wasos-sdk` (`wasos-sdk/src/raw.rs` + `wasos-sdk/src/lib.rs`). El validador del host (`validate.rs`) admite además `thread_spawn` y `thread_join` (total **69**) únicamente bajo perfil pesado con `wasm-threads` (`THR01`).
+Todos están envueltos de forma segura en `wasos-sdk` (`wasos-sdk/src/raw.rs` + `wasos-sdk/src/lib.rs`). El validador del host (`validate.rs`) admite además `thread_spawn` y `thread_join` (total **71**) únicamente bajo perfil pesado con `wasm-threads` (`THR01`).
 
 | Módulo `wasos_sdk` | Imports `wasos_v0` | Total | Notas |
 | --- | --- | --- | --- |
 | Raíz | `surface_present`, `time_now_ms`, `log`, `nav_request` | 4 | Helpers: `App`, `export_app!`, `use_default_allocator!`, `Canvas` (`copy_within`, `scroll_y`, `blit_row`), `rgba`, `heap` |
 | `input` | `input_poll`, `input_capture`, `gamepad_state` | 3 | `input::poll() -> Option<Event>`, `input::capture(enable)`, `input::gamepad_state(pad)` |
-| `gpu` | `gpu_create_buffer`, `gpu_write_buffer`, `gpu_create_texture`, `gpu_write_texture`, `gpu_create_texture_pipeline`, `gpu_create_render_target`, `gpu_create_bind_group`, `gpu_create_bind_group_pipeline`, `gpu_create_compute_pipeline`, `gpu_create_shader`, `gpu_create_pipeline`, `gpu_submit`, `gpu_destroy` | 13 | Vulkan/wgpu + WGSL en `--gpu-child` confinado; `CommandBuffer`, `VertexLayout`, `BufferUsage::Storage`, `TextureFormat::Depth32Float`, `BindGroupEntry`, `PIPELINE_*`, render targets offscreen y cómputo WGSL |
+| `gpu` | `gpu_create_buffer`, `gpu_write_buffer`, `gpu_read_buffer`, `gpu_upload_from_file`, `gpu_create_texture`, `gpu_write_texture`, `gpu_create_texture_pipeline`, `gpu_create_render_target`, `gpu_create_bind_group`, `gpu_create_bind_group_pipeline`, `gpu_create_compute_pipeline`, `gpu_create_shader`, `gpu_create_pipeline`, `gpu_submit`, `gpu_destroy` | 15 | Vulkan/wgpu + WGSL en `--gpu-child` confinado; batch `0x82`, `Draw`/`DrawIndexed` con instancing `count \| (instances << 24)` (`GW06`), readback acotado `gpu_read_buffer` (`CMP01`, `<= 4 MiB`), carga directa `gpu_upload_from_file` (`CMP02`, `<= 16 MiB`/bloque) y cómputo WGSL |
 | `resources` | `resource_info`, `resource_read_start`, `resource_read_poll`, `resource_read_cancel` | 4 | Recursos grandes verificados con manifiesto `.wasman` |
 | `audio` | `audio_open`, `audio_write_pcm`, `audio_clock_ms`, `audio_close` | 4 | Salida PCM aislada por sesión |
 | `net` | `fetch_start`, `fetch_poll`, `fetch_cancel`, `ws_open`, `ws_send`, `ws_recv`, `ws_close` | 7 | HTTP/HTTPS y WebSocket autorizados por el host |
@@ -100,7 +100,7 @@ No dependas de estos atajos dentro de la app porque el host los intercepta:
 - `Ctrl+L` (barra de URL), `Ctrl+R` (recargar), `Ctrl+H` (diálogo del host)
 - `Ctrl+T` (nueva pestaña), `Ctrl+D` (duplicar pestaña), `Ctrl+W` (cerrar pestaña), `Ctrl+1`/`2`/`3` (cambiar pestaña)
 - `Ctrl+E` (selector de red), `Ctrl+B` (política de segundo plano)
-- `Ctrl+Shift+U` (toggle `wasi-lite` por pestaña), `Ctrl+Shift+X` (purgar caché AOT con modal de confirmación)
+- `Ctrl+Shift+U` (toggle `wasi-lite` por pestaña), `Ctrl+Shift+X` (purgar caché AOT con modal de confirmación), `Ctrl+Shift+G` (toggle `Perfil GPU Compute (16 GiB)` por pestaña)
 - `F11` (pantalla completa), `Esc` (cerrar ventana)
 
 ## 5. Códigos de retorno y error frecuentes
@@ -139,6 +139,13 @@ sdk/target/wasm32-unknown-unknown/release/wasos_template_gpu.wasm
 
 ## Probar en WasOS
 
+Antes de arrastrar al escritorio, valida ABI, `wasos_init`, primeros frames, logs y uso GPU en menos de un segundo:
+
+```sh
+./target/wasos-desktop --check ruta/a/tu_app.wasm --frames 5
+./target/wasos-desktop --check ruta/a/tu_app.wasm --frames 5 --compute
+```
+
 Abre WasOS y arrastra cualquiera de los tres archivos `.wasm` desde el gestor de archivos hasta la ventana. Cada aplicación se abre en una pestaña nueva. Puedes probar las plantillas directamente desde el directorio de compilación, sin copiar los archivos a `www/` ni iniciar Nginx.
 
 Si tu aplicación carga recursos progresivamente mediante `.wasman`, abre la URL del módulo en un servidor que publique también el manifiesto y los recursos. Consulta la [guía de aplicaciones](../docs/GUIA_APPS.md).
@@ -149,7 +156,11 @@ Si tu aplicación carga recursos progresivamente mediante `.wasman`, abre la URL
 - **Shaders WGSL y Naga:** inicializa siempre variables locales, evita conversiones implícitas y comprueba que todos los handles (`shader`, `buffer`, `bind_group`, `pipeline`) sean `> 0`. `--gpu-child` valida con Naga y no emite error visible en pantalla si falla.
 - **No doble gamma:** en swapchains sRGB evita aplicar `pow(col, 1/2.2)` completo tras tone mapping ACES (lava negros y neón). Usa lineal o `~1.0/1.12`.
 - **Responsive obligatorio:** actualiza tamaño, aspecto de cámara/vídeo y hit-testing en `Event::Resize` (`kind = 8`). Para distinguir clic izquierdo/medio/derecho usa `input::poll_raw()` y lee `c` (`0`/`1`/`2`).
-- **Compute + Storage (`GP07`):** una grilla `64×48×64` con workgroups `4×4×4` equivale a `3 072` workgroups (cabe en el límite por defecto de `4 096`/frame). En niebla volumétrica dentro de un AABB usa decaimiento radial suave para ocultar los bordes de la caja.
+- **Compute + Storage (`GP07` / `CMP01`–`CMP03`):** una grilla `64×48×64` con workgroups `4×4×4` equivale a `3 072` workgroups (cabe en el límite por defecto de `4 096`/frame). En niebla volumétrica dentro de un AABB usa decaimiento radial suave para ocultar los bordes de la caja. Con **`Ctrl+Shift+G`** (o desde el popover `Ctrl+I`) el usuario activa el **Perfil GPU Compute** (`16 GiB`/sesión, `24 GiB` global en 64-bit, `256 MiB`/buffer, `256` dispatches/frame). Mantén cada buffer `storage` en `<= 120 MiB` para respetar `max_storage_buffer_binding_size = 128 MiB` de `wgpu::Limits::default()`.
+- **Carga cooperativa (`< 250 ms/frame`):** nunca reserves decenas de buffers grandes ni compiles 10+ pipelines WGSL dentro de un mismo `wasos_frame` ni en `wasos_init`. Divide la inicialización en una máquina de estados (p. ej. 1 slab/frame, 1 pipeline/frame, subida `gpu_upload_from_file` por bloques de `16 MiB`/frame).
+- **Formato GPU `0x82` e instancing (`GW06`):** si empaquetas lotes GPU a mano (sin `wasos_sdk::gpu::CommandBuffer`), usa cabecera `[0x82, payload_len_lo, payload_len_hi]` y codifica `count | (instances << 24)` en `Draw` (`6`) / `DrawIndexed` (`7`).
+- **`fs_pick_open` puede ser síncrono o asíncrono:** si devuelve `> 0`, ya es un `FileHandle` listo para usar; solo si devuelve `0` debes sondear `fs_pick_poll()`.
+- **`Event::Text` usa el campo `c`:** el codepoint Unicode viene en `c` (`bytes[12..16]`), no en `a`. Si usas `wasos_sdk::input::poll()`, el SDK ya lo decodifica correctamente.
 
 ## 8. Checklist antes de entregar una app
 
@@ -157,6 +168,6 @@ Si tu aplicación carga recursos progresivamente mediante `.wasman`, abre la URL
 - [ ] No realiza red, archivos, recursos ni portapapeles dentro de `App::init`.
 - [ ] `nav_request` se invoca en el mismo frame del gesto de usuario.
 - [ ] Maneja `Event::Resize` para aspecto, layout y hit-testing del puntero.
-- [ ] Si usa GPU/WGSL, comprueba handles `> 0` y ha sido verificada visualmente en `wasos-app --desktop`.
+- [ ] Si usa GPU/WGSL, comprueba handles `> 0`, divide cargas grandes en varios frames y ha sido verificada con `wasos-desktop --check app.wasm`.
 - [ ] Compila limpio con `cargo build --manifest-path sdk/Cargo.toml --target wasm32-unknown-unknown --release`.
 - [ ] Tamaño `.wasm <= 8 MiB` y memoria lineal `<= 64 MiB` (para funcionar con `AbiLimits::default()`; o documentar si requiere perfil pesado consentido).
