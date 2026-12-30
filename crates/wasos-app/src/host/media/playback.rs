@@ -773,15 +773,19 @@ impl Host {
         pipeline: GpuHandle,
         vbuf: GpuHandle,
     ) -> Result<(), MediaError> {
-        let mut cmds = [0u8; 23];
-        cmds[0] = 2; // SetPipeline
-        cmds[1..5].copy_from_slice(&pipeline.0.to_le_bytes());
-        cmds[5] = 3; // SetVertexBuffer
-        cmds[6..10].copy_from_slice(&0u32.to_le_bytes());
-        cmds[10..14].copy_from_slice(&vbuf.0.to_le_bytes());
-        cmds[14] = 6; // Draw
-        cmds[15..19].copy_from_slice(&3u32.to_le_bytes());
-        cmds[19..23].copy_from_slice(&0u32.to_le_bytes());
+        let cmds = wasos_protocol::encode_gpu_commands(&[
+            wasos_protocol::GpuCommand::SetPipeline(pipeline),
+            wasos_protocol::GpuCommand::SetVertexBuffer {
+                slot: 0,
+                buffer: vbuf,
+            },
+            wasos_protocol::GpuCommand::Draw {
+                vertex_count: 3,
+                first_vertex: 0,
+                first_instance: 0,
+                instance_count: 1,
+            },
+        ]);
         let mut gpu = self.gpu.borrow_mut();
         let (_, backend) = gpu.as_mut().ok_or(MediaError::Unavailable)?;
         backend
