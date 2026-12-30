@@ -233,6 +233,15 @@ impl wasos_protocol::GpuBridge for ProcessGpuAdapter {
         self.inner.read_buffer_start(session, handle, offset, len)
     }
 
+    fn read_texture_start(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        handle: wasos_protocol::GpuHandle,
+        region: wasos_protocol::GpuTextureRegion,
+    ) -> Result<wasos_protocol::GpuReadId, wasos_protocol::GpuError> {
+        self.inner.read_texture_start(session, handle, region)
+    }
+
     fn read_buffer_poll(
         &mut self,
         session: wasos_protocol::SessionId,
@@ -626,6 +635,15 @@ impl wasos_protocol::GpuBridge for GpuAdapter {
         len: usize,
     ) -> Result<wasos_protocol::GpuReadId, wasos_protocol::GpuError> {
         self.inner.read_buffer_start(session, handle, offset, len)
+    }
+
+    fn read_texture_start(
+        &mut self,
+        session: wasos_protocol::SessionId,
+        handle: wasos_protocol::GpuHandle,
+        region: wasos_protocol::GpuTextureRegion,
+    ) -> Result<wasos_protocol::GpuReadId, wasos_protocol::GpuError> {
+        self.inner.read_texture_start(session, handle, region)
     }
 
     fn read_buffer_poll(

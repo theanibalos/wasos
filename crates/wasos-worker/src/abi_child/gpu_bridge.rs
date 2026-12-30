@@ -549,6 +549,36 @@ impl<R: Read, W: Write> GpuBridge for ChildGpuBridge<'_, R, W> {
         }
     }
 
+    fn read_texture_start(
+        &mut self,
+        _session: SessionId,
+        handle: GpuHandle,
+        region: wasos_protocol::GpuTextureRegion,
+    ) -> Result<wasos_protocol::GpuReadId, GpuError> {
+        let mut payload = Vec::with_capacity(20);
+        payload.extend_from_slice(&handle.0.to_le_bytes());
+        payload.extend_from_slice(&region.x.to_le_bytes());
+        payload.extend_from_slice(&region.y.to_le_bytes());
+        payload.extend_from_slice(&region.width.to_le_bytes());
+        payload.extend_from_slice(&region.height.to_le_bytes());
+        match self
+            .0
+            .rpc_call(OP_BRIDGE_GPU_READ_TEXTURE_START, payload)
+            .map_err(|_| GpuError::DeviceUnavailable)?
+        {
+            AbiBridgeOutcome::Ok(d) if d.len() == 9 && d[0] == 1 => Ok(wasos_protocol::GpuReadId(
+                u64::from_le_bytes(d[1..9].try_into().unwrap()),
+            )),
+            AbiBridgeOutcome::Ok(d) if d.len() == 2 && d[0] == 2 => {
+                Err(decode_gpu_error(d[1]).unwrap_or(GpuError::RenderFailed))
+            }
+            AbiBridgeOutcome::Unavailable => Err(GpuError::Unavailable),
+            AbiBridgeOutcome::Denied => Err(GpuError::PermissionDenied),
+            AbiBridgeOutcome::InvalidInput => Err(GpuError::InvalidArgument),
+            _ => Err(GpuError::RenderFailed),
+        }
+    }
+
     fn read_buffer_poll(
         &mut self,
         _session: SessionId,

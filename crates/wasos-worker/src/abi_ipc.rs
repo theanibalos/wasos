@@ -439,6 +439,7 @@ pub const OP_BRIDGE_GPU_READ_CANCEL: u16 = 0x0815;
 pub const OP_BRIDGE_GPU_WRITE_TEXTURE_REGION: u16 = 0x0816;
 pub const OP_BRIDGE_GPU_COPY_BUFFER: u16 = 0x0817;
 pub const OP_BRIDGE_GPU_COPY_TEXTURE: u16 = 0x0818;
+pub const OP_BRIDGE_GPU_READ_TEXTURE_START: u16 = 0x0819;
 
 pub fn encode_gpu_error(err: wasos_protocol::GpuError) -> u8 {
     use wasos_protocol::GpuError;

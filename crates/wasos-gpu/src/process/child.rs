@@ -496,6 +496,21 @@ fn handle_child_op(
             let read_id = svc.read_buffer_start(session, handle, offset, len)?;
             Ok(read_id.0.to_le_bytes().to_vec())
         }
+        OP_READ_TEXTURE_START => {
+            if p.len() != 28 {
+                return Err(GpuError::InvalidArgument);
+            }
+            let session = SessionId(read_u64(p, 0)?);
+            let handle = GpuHandle(read_u32(p, 8)?);
+            let region = wasos_protocol::GpuTextureRegion {
+                x: read_u32(p, 12)?,
+                y: read_u32(p, 16)?,
+                width: read_u32(p, 20)?,
+                height: read_u32(p, 24)?,
+            };
+            let read_id = svc.read_texture_start(session, handle, region)?;
+            Ok(read_id.0.to_le_bytes().to_vec())
+        }
         OP_READ_POLL => {
             if p.len() != 16 {
                 return Err(GpuError::InvalidArgument);

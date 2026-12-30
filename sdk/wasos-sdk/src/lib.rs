@@ -1602,6 +1602,104 @@ pub mod gpu {
         }
     }
 
+    pub fn caps(out: &mut [u8]) -> i32 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe { super::raw::gpu_caps(out.as_mut_ptr() as i32, out.len() as i32) }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = out;
+            -1
+        }
+    }
+
+    pub fn submit_tracked(commands: &[u8]) -> i64 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe {
+                super::raw::gpu_submit_tracked(commands.as_ptr() as i32, commands.len() as i32)
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = commands;
+            -1
+        }
+    }
+
+    pub fn poll_ticket(ticket: i64) -> i32 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe { super::raw::gpu_poll_ticket(ticket) }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = ticket;
+            -1
+        }
+    }
+
+    pub fn read_start(handle: i32, offset: i32, len: i32) -> i64 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe { super::raw::gpu_read_start(handle, offset, len) }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (handle, offset, len);
+            -1
+        }
+    }
+
+    pub fn read_texture_start(handle: i32, x: i32, y: i32, width: i32, height: i32) -> i64 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe { super::raw::gpu_read_texture_start(handle, x, y, width, height) }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (handle, x, y, width, height);
+            -1
+        }
+    }
+
+    pub fn read_poll(read_id: i64) -> i32 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe { super::raw::gpu_read_poll(read_id) }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = read_id;
+            -1
+        }
+    }
+
+    pub fn read_take(read_id: i64, dst: &mut [u8]) -> i32 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe { super::raw::gpu_read_take(read_id, dst.as_mut_ptr() as i32, dst.len() as i32) }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (read_id, dst);
+            -1
+        }
+    }
+
+    pub fn read_cancel(read_id: i64) -> i32 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe { super::raw::gpu_read_cancel(read_id) }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = read_id;
+            -1
+        }
+    }
+
     pub fn create_shader(wgsl: &str) -> i32 {
         let b = wgsl.as_bytes();
         #[cfg(target_arch = "wasm32")]

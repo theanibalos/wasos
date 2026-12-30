@@ -964,6 +964,64 @@ pub(super) fn register_gpu_hostcalls(linker: &mut Linker<AbiHostState>) -> Resul
     linker
         .func_wrap(
             ABI_MODULE,
+            "gpu_read_texture_start",
+            |caller: Caller<'_, AbiHostState>,
+             handle_raw: i32,
+             x_raw: i32,
+             y_raw: i32,
+             width_raw: i32,
+             height_raw: i32|
+             -> i64 {
+                let (Ok(handle_u32), Ok(x), Ok(y), Ok(width), Ok(height)) = (
+                    u32::try_from(handle_raw),
+                    u32::try_from(x_raw),
+                    u32::try_from(y_raw),
+                    u32::try_from(width_raw),
+                    u32::try_from(height_raw),
+                ) else {
+                    return -1;
+                };
+                if handle_u32 == 0
+                    || width == 0
+                    || height == 0
+                    || x.checked_add(width).is_none()
+                    || y.checked_add(height).is_none()
+                {
+                    return -1;
+                }
+                // Impedir exportar píxeles de planos de vídeo prestados (solo lectura para muestreo).
+                if caller
+                    .data()
+                    .readonly_gpu_handles
+                    .contains(&GpuHandle(handle_u32))
+                {
+                    return -5;
+                }
+                let session = caller.data().session;
+                let Some(bridge_ptr) = caller.data().gpu_bridge else {
+                    return -1;
+                };
+                let region = wasos_protocol::GpuTextureRegion {
+                    x,
+                    y,
+                    width,
+                    height,
+                };
+                // SAFETY: `HostBridgeScope` mantiene válido `bridge_ptr` durante la llamada.
+                let res = unsafe {
+                    (&mut *bridge_ptr).read_texture_start(session, GpuHandle(handle_u32), region)
+                };
+                match res {
+                    Ok(id) => i64::try_from(id.0).unwrap_or(-4),
+                    Err(err) => map_gpu_err_code(err) as i64,
+                }
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
+    linker
+        .func_wrap(
+            ABI_MODULE,
             "gpu_read_poll",
             |caller: Caller<'_, AbiHostState>, read_id_raw: i64| -> i32 {
                 if read_id_raw <= 0 {

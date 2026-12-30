@@ -1192,3 +1192,29 @@ mod gq10;
 ))]
 #[path = "gpu/gq11.rs"]
 mod gq11;
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "gpu",
+    feature = "abi",
+    feature = "nav",
+    feature = "media",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "display"
+))]
+#[path = "gpu/gq12.rs"]
+mod gq12;
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "gpu",
+    feature = "abi",
+    feature = "shell",
+    feature = "surface",
+    feature = "input",
+    feature = "display"
+))]
+#[path = "gpu/gq13.rs"]
+mod gq13;

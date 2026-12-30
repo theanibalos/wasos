@@ -67,6 +67,7 @@ const OP_WRITE_TEXTURE_REGION: u16 = 32;
 const OP_WRITE_TEXTURE_REGION_SHM: u16 = 33;
 const OP_COPY_BUFFER: u16 = 34;
 const OP_COPY_TEXTURE: u16 = 35;
+const OP_READ_TEXTURE_START: u16 = 36;
 #[cfg(target_os = "linux")]
 pub(crate) const GPU_SHM_FD: i32 = 3;
 #[cfg(target_os = "linux")]
@@ -126,7 +127,10 @@ struct ProcPendingRead {
     owner: SessionId,
     child_read_id: u64,
     child_gen: u64,
+    /// Bytes compactos esperados en `read_buffer_take`.
     len: usize,
+    /// Bytes contabilizados contra la cuota de staging (incluye padding de fila en texturas).
+    staging_bytes: usize,
 }
 
 struct GpuChildProcess {

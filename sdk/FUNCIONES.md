@@ -51,6 +51,9 @@ Crea `Canvas::new(&mut pixeles, ancho, alto)` con espacio para ancho × alto val
 | `gpu::upload_from_file(file_handle: i64, file_offset: u64, gpu_buf: u32, gpu_offset: u32, len: u32) -> i32` | `gpu_upload_from_file` | 0 tras cargar desde un archivo con lectura concedida. Pasa `archivo.0`. Máximo 16 MiB por bloque. |
 | `gpu::create_texture(width: i32, height: i32, format: i32) -> i32` | `gpu_create_texture` | Identificador de textura. Formato 1 RGBA8 o 2 R8. |
 | `gpu::write_texture(handle: i32, bytes_per_row: i32, data: &[u8]) -> i32` | `gpu_write_texture` | Sube filas con el paso indicado en bytes. 0 al completar. |
+| `gpu::write_texture_region(handle, x, y, width, height, bytes_per_row, data) -> i32` | `gpu_write_texture_region` | Actualiza un rectángulo de textura de color propia. 0 al completar. |
+| `gpu::copy_buffer(src, src_offset, dst, dst_offset, len) -> i32` | `gpu_copy_buffer` | Copia rangos alineados a 4 B desde `Storage` propio hacia otro búfer propio (`src != dst`). |
+| `gpu::copy_texture(src, src_x, src_y, dst, dst_x, dst_y, width, height) -> i32` | `gpu_copy_texture` | Copia una región entre texturas de color propias del mismo formato (`src != dst`). |
 | `gpu::create_render_target(width: i32, height: i32, format: TextureFormat) -> i32` | `gpu_create_render_target` | Destino intermedio de color o profundidad. Admite también Depth32Float. |
 | `gpu::create_shader(wgsl: &str) -> i32` | `gpu_create_shader` | Compila WGSL. Conserva el identificador positivo o revisa el shader. |
 | `gpu::create_pipeline(shader: i32, layout: i32, flags: i32) -> i32` | `gpu_create_pipeline` | Pipeline gráfico. Elige VertexLayout y combina flags con OR. |
@@ -59,9 +62,17 @@ Crea `Canvas::new(&mut pixeles, ancho, alto)` con espacio para ancho × alto val
 | `gpu::create_bind_group_pipeline(shader: i32, layout: i32, flags: i32, bind_groups: &[i32]) -> i32` | `gpu_create_bind_group_pipeline` | Pipeline gráfico con hasta 2 grupos de recursos. |
 | `gpu::create_compute_pipeline(shader: i32, entry: &str, bind_groups: &[i32]) -> i32` | `gpu_create_compute_pipeline` | Pipeline de cálculo con nombre de entrada WGSL y grupos de recursos. |
 | `gpu::submit(commands: &[u8]) -> i32` | `gpu_submit` | Envía `comandos.as_bytes()`. 0 si se acepta el lote. |
+| `gpu::caps(out: &mut [u8]) -> i32` | `gpu_caps` | Escribe `136` bytes LE con las capacidades efectivas de la sesión (sin IDs físicos). |
+| `gpu::submit_tracked(commands: &[u8]) -> i64` | `gpu_submit_tracked` | Envía un lote y devuelve un ticket monotónico positivo para consultar con `poll_ticket`. |
+| `gpu::poll_ticket(ticket: i64) -> i32` | `gpu_poll_ticket` | Consulta no bloqueante: 0 pendiente, 1 completado, 2 fallido, 3 cancelado. |
+| `gpu::read_start(handle: i32, offset: i32, len: i32) -> i64` | `gpu_read_start` | Inicia lectura asíncrona de `Storage` alineada a 4 B. Devuelve `read_id > 0`. |
+| `gpu::read_texture_start(handle, x, y, width, height) -> i64` | `gpu_read_texture_start` | Inicia exportación asíncrona de región de color propia (filas compactas sin relleno, de arriba abajo). |
+| `gpu::read_poll(read_id: i64) -> i32` | `gpu_read_poll` | Consulta no bloqueante de lectura/exportación: 0 pendiente, 1 lista, 2 fallida. |
+| `gpu::read_take(read_id: i64, dst: &mut [u8]) -> i32` | `gpu_read_take` | Recoge bytes exactos (sin relleno en texturas). Devuelve −3 si `dst` es corto sin perder la reserva. |
+| `gpu::read_cancel(read_id: i64) -> i32` | `gpu_read_cancel` | Cancela lectura/exportación pendiente y libera cupo y staging inmediatamente. |
 | `gpu::destroy(handle: i32) -> i32` | `gpu_destroy` | Libera un recurso propio. 0 al completar. No destruyas los planos de vídeo prestados. |
 
-Usa `gpu::VertexLayout` según los atributos del vértice, con valores `Pos3Color3`, `Pos3Normal3Color3`, `Pos3Uv2` o `Pos3Normal3Uv2`. Los flags son `PIPELINE_DEPTH_TEST`, `PIPELINE_CULL_BACK`, `PIPELINE_ALPHA_BLEND` y `PIPELINE_LINE_LIST`. Para lectura y carga desde archivo, longitud positiva y tanto longitud como desplazamiento GPU múltiplos de cuatro.
+Especificación portable verificable: [`docs/abi/wasos_v0_gpu.json`](../docs/abi/wasos_v0_gpu.json). Usa `gpu::VertexLayout` según los atributos del vértice, con valores `Pos3Color3`, `Pos3Normal3Color3`, `Pos3Uv2` o `Pos3Normal3Uv2`. Los flags son `PIPELINE_DEPTH_TEST`, `PIPELINE_CULL_BACK`, `PIPELINE_ALPHA_BLEND` y `PIPELINE_LINE_LIST`. Para lectura y carga desde archivo, longitud positiva y tanto longitud como desplazamiento GPU múltiplos de cuatro.
 
 ### Grabar comandos
 

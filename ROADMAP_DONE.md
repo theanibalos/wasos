@@ -799,3 +799,5 @@ El ensayo físico de UX01 se cerró en [M30](docs/evidence/UX01.md).
 - [x] **Estable · [GQ09](docs/ENTREGAS.md#gq09) · Escrituras parciales.** Modificar una región de textura sin reenviar la imagen completa. [Evidencia](docs/evidence/GQ09.md).
 - [x] **Estable · [GQ10](docs/ENTREGAS.md#gq10) · Copias de búfer.** Transferir rangos entre búferes propios sin pasar por la memoria del Wasm. [Evidencia](docs/evidence/GQ10.md).
 - [x] **Estable · [GQ11](docs/ENTREGAS.md#gq11) · Copias de textura.** Transferir regiones entre texturas compatibles sin descargar los píxeles al guest. [Evidencia](docs/evidence/GQ11.md).
+- [x] **[GQ12](docs/ENTREGAS.md#gq12) · Exportación de imagen.** Leer de forma asíncrona una región autorizada de textura con formato y filas definidos. (Estable · Ejecución y portabilidad GPU, [Evidencia](docs/evidence/GQ12.md))
+- [x] **[GQ13](docs/ENTREGAS.md#gq13) · Contrato portable.** Verificar que C directo y Rust producen los mismos resultados y errores a partir de una especificación común. (Estable · Ejecución y portabilidad GPU, [Evidencia](docs/evidence/GQ13.md))

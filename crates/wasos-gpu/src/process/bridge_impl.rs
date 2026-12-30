@@ -715,12 +715,85 @@ impl GpuBridge for ProcessGpuService {
                 child_read_id,
                 child_gen: self.child_gen,
                 len,
+                staging_bytes: len,
             },
         );
         let c = self.session_counts.entry(session.0).or_default();
         c.async_reads += 1;
         c.async_read_bytes += len;
         self.total_async_read_bytes += len;
+        Ok(wasos_protocol::GpuReadId(read_id))
+    }
+
+    fn read_texture_start(
+        &mut self,
+        session: SessionId,
+        handle: GpuHandle,
+        region: wasos_protocol::GpuTextureRegion,
+    ) -> Result<wasos_protocol::GpuReadId, GpuError> {
+        if handle.0 == 0 {
+            return Err(GpuError::InvalidHandle);
+        }
+        if self.failed {
+            return Err(GpuError::DeviceUnavailable);
+        }
+        let tex_desc = match self.handles.get(&handle.0) {
+            Some((owner, HandleKind::Texture { desc, .. })) if *owner == session => *desc,
+            Some(_) => return Err(GpuError::PermissionDenied),
+            None => return Err(GpuError::InvalidHandle),
+        };
+        let (row_bytes, total_bytes) = region.export_layout(tex_desc)?;
+        let align = wasos_protocol::GPU_TEXTURE_COPY_ROW_ALIGNMENT as usize;
+        let padded_row = row_bytes
+            .checked_next_multiple_of(align)
+            .ok_or(GpuError::QuotaExceeded)?;
+        let staging_bytes = padded_row
+            .checked_mul(region.height as usize)
+            .ok_or(GpuError::QuotaExceeded)?;
+        let cur = self.session_counts.get(&session.0);
+        let cur_reads = cur.map_or(0, |c| c.async_reads);
+        let cur_read_bytes = cur.map_or(0, |c| c.async_read_bytes);
+        if cur_reads >= wasos_protocol::GPU_MAX_ASYNC_READS_PER_SESSION
+            || self.pending_reads.len() >= wasos_protocol::GPU_MAX_ASYNC_READS_GLOBAL
+            || cur_read_bytes
+                .checked_add(staging_bytes)
+                .is_none_or(|v| v > wasos_protocol::GPU_MAX_ASYNC_READ_BYTES_PER_SESSION)
+            || self
+                .total_async_read_bytes
+                .checked_add(staging_bytes)
+                .is_none_or(|v| v > wasos_protocol::GPU_MAX_ASYNC_READ_BYTES_GLOBAL)
+        {
+            return Err(GpuError::QuotaExceeded);
+        }
+        let read_id = self.next_read_id;
+        let next_read_id = read_id.checked_add(1).ok_or(GpuError::QuotaExceeded)?;
+        let mut payload = [0u8; 28];
+        payload[0..8].copy_from_slice(&session.0.to_le_bytes());
+        payload[8..12].copy_from_slice(&handle.0.to_le_bytes());
+        payload[12..16].copy_from_slice(&region.x.to_le_bytes());
+        payload[16..20].copy_from_slice(&region.y.to_le_bytes());
+        payload[20..24].copy_from_slice(&region.width.to_le_bytes());
+        payload[24..28].copy_from_slice(&region.height.to_le_bytes());
+        let resp = self.call_for_session(session, OP_READ_TEXTURE_START, &payload)?;
+        if resp.len() != 8 {
+            return Err(GpuError::RenderFailed);
+        }
+        let child_read_id = u64::from_le_bytes(resp[0..8].try_into().unwrap());
+        self.next_read_id = next_read_id;
+        self.pending_reads.insert(
+            read_id,
+            ProcPendingRead {
+                owner: session,
+                child_read_id,
+                child_gen: self.child_gen,
+                len: total_bytes,
+                staging_bytes,
+            },
+        );
+        let c = self.session_counts.entry(session.0).or_default();
+        c.async_reads += 1;
+        c.async_read_bytes += staging_bytes;
+        self.total_async_read_bytes += staging_bytes;
         Ok(wasos_protocol::GpuReadId(read_id))
     }
 
@@ -742,10 +815,12 @@ impl GpuBridge for ProcessGpuService {
         }
         if entry.child_gen != self.child_gen || self.failed {
             self.pending_reads.remove(&read_id.0);
-            self.total_async_read_bytes = self.total_async_read_bytes.saturating_sub(entry.len);
+            self.total_async_read_bytes = self
+                .total_async_read_bytes
+                .saturating_sub(entry.staging_bytes);
             if let Some(c) = self.session_counts.get_mut(&session.0) {
                 c.async_reads = c.async_reads.saturating_sub(1);
-                c.async_read_bytes = c.async_read_bytes.saturating_sub(entry.len);
+                c.async_read_bytes = c.async_read_bytes.saturating_sub(entry.staging_bytes);
             }
             return Err(GpuError::InvalidHandle);
         }
@@ -777,10 +852,12 @@ impl GpuBridge for ProcessGpuService {
         }
         if entry.child_gen != self.child_gen || self.failed {
             self.pending_reads.remove(&read_id.0);
-            self.total_async_read_bytes = self.total_async_read_bytes.saturating_sub(entry.len);
+            self.total_async_read_bytes = self
+                .total_async_read_bytes
+                .saturating_sub(entry.staging_bytes);
             if let Some(c) = self.session_counts.get_mut(&session.0) {
                 c.async_reads = c.async_reads.saturating_sub(1);
-                c.async_read_bytes = c.async_read_bytes.saturating_sub(entry.len);
+                c.async_read_bytes = c.async_read_bytes.saturating_sub(entry.staging_bytes);
             }
             return Err(GpuError::InvalidHandle);
         }
@@ -797,10 +874,12 @@ impl GpuBridge for ProcessGpuService {
             Ok(data) => data,
             Err(GpuError::RenderFailed) => {
                 self.pending_reads.remove(&read_id.0);
-                self.total_async_read_bytes = self.total_async_read_bytes.saturating_sub(entry.len);
+                self.total_async_read_bytes = self
+                    .total_async_read_bytes
+                    .saturating_sub(entry.staging_bytes);
                 if let Some(c) = self.session_counts.get_mut(&session.0) {
                     c.async_reads = c.async_reads.saturating_sub(1);
-                    c.async_read_bytes = c.async_read_bytes.saturating_sub(entry.len);
+                    c.async_read_bytes = c.async_read_bytes.saturating_sub(entry.staging_bytes);
                 }
                 return Err(GpuError::RenderFailed);
             }
@@ -810,10 +889,12 @@ impl GpuBridge for ProcessGpuService {
             return Err(GpuError::RenderFailed);
         }
         self.pending_reads.remove(&read_id.0);
-        self.total_async_read_bytes = self.total_async_read_bytes.saturating_sub(entry.len);
+        self.total_async_read_bytes = self
+            .total_async_read_bytes
+            .saturating_sub(entry.staging_bytes);
         if let Some(c) = self.session_counts.get_mut(&session.0) {
             c.async_reads = c.async_reads.saturating_sub(1);
-            c.async_read_bytes = c.async_read_bytes.saturating_sub(entry.len);
+            c.async_read_bytes = c.async_read_bytes.saturating_sub(entry.staging_bytes);
         }
         Ok(resp)
     }
@@ -840,10 +921,12 @@ impl GpuBridge for ProcessGpuService {
             let _ = self.call_for_session(session, OP_READ_CANCEL, &payload);
         }
         self.pending_reads.remove(&read_id.0);
-        self.total_async_read_bytes = self.total_async_read_bytes.saturating_sub(entry.len);
+        self.total_async_read_bytes = self
+            .total_async_read_bytes
+            .saturating_sub(entry.staging_bytes);
         if let Some(c) = self.session_counts.get_mut(&session.0) {
             c.async_reads = c.async_reads.saturating_sub(1);
-            c.async_read_bytes = c.async_read_bytes.saturating_sub(entry.len);
+            c.async_read_bytes = c.async_read_bytes.saturating_sub(entry.staging_bytes);
         }
         Ok(())
     }

@@ -259,6 +259,17 @@ impl ValidatedAbiModule {
                     sig.params() == [ValType::I32, ValType::I32, ValType::I32]
                         && sig.results() == [ValType::I64]
                 }
+                "gpu_read_texture_start" => {
+                    sig.params()
+                        == [
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                        ]
+                        && sig.results() == [ValType::I64]
+                }
                 "gpu_read_poll" => {
                     sig.params() == [ValType::I64] && sig.results() == [ValType::I32]
                 }
@@ -649,6 +660,42 @@ impl ValidatedAbiModule {
                 "gpu_read_start" => {
                     sig.params() == [ValType::I32, ValType::I32, ValType::I32]
                         && sig.results() == [ValType::I64]
+                }
+                "gpu_read_texture_start" => {
+                    sig.params()
+                        == [
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                        ]
+                        && sig.results() == [ValType::I64]
+                }
+                "gpu_copy_buffer" => {
+                    sig.params()
+                        == [
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                        ]
+                        && sig.results() == [ValType::I32]
+                }
+                "gpu_write_texture_region" | "gpu_copy_texture" => {
+                    sig.params()
+                        == [
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                        ]
+                        && sig.results() == [ValType::I32]
                 }
                 "resource_read_start" => {
                     sig.params() == [ValType::I64, ValType::I64, ValType::I32]

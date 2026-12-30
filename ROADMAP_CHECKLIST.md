@@ -35,12 +35,10 @@ Conservar el [microkernel](ARCHITECTURE.md) y el proveedor opcional 22. [Fronter
 
 **Primero, que el trabajo aceptado produzca el resultado correcto.**
 
-Entrega 1 (`GQ01`–`GQ02`), Entrega 2 (`GQ03`–`GQ05`), Entrega 3 (`GQ06`–`GQ08`) y Entrega 4 (`GQ09`–`GQ11`) cerradas ([GQ01](docs/evidence/GQ01.md), [GQ02](docs/evidence/GQ02.md), [GQ03](docs/evidence/GQ03.md), [GQ04](docs/evidence/GQ04.md), [GQ05](docs/evidence/GQ05.md), [GQ06](docs/evidence/GQ06.md), [GQ07](docs/evidence/GQ07.md), [GQ08](docs/evidence/GQ08.md), [GQ09](docs/evidence/GQ09.md), [GQ10](docs/evidence/GQ10.md), [GQ11](docs/evidence/GQ11.md)).
+Entrega 1 (`GQ01`–`GQ02`), Entrega 2 (`GQ03`–`GQ05`), Entrega 3 (`GQ06`–`GQ08`), Entrega 4 (`GQ09`–`GQ11`) y Entrega 5 (`GQ12`–`GQ13`) cerradas ([GQ01](docs/evidence/GQ01.md), [GQ02](docs/evidence/GQ02.md), [GQ03](docs/evidence/GQ03.md), [GQ04](docs/evidence/GQ04.md), [GQ05](docs/evidence/GQ05.md), [GQ06](docs/evidence/GQ06.md), [GQ07](docs/evidence/GQ07.md), [GQ08](docs/evidence/GQ08.md), [GQ09](docs/evidence/GQ09.md), [GQ10](docs/evidence/GQ10.md), [GQ11](docs/evidence/GQ11.md), [GQ12](docs/evidence/GQ12.md), [GQ13](docs/evidence/GQ13.md)).
 
 **Después, que cualquier lenguaje pueda usar el dispositivo sin adivinar límites ni bloquear la interfaz.**
 
-- [ ] **[GQ12](docs/ENTREGAS.md#gq12) · Exportación de imagen.** Leer de forma asíncrona una región autorizada de textura con formato y filas definidos.
-- [ ] **[GQ13](docs/ENTREGAS.md#gq13) · Contrato portable.** Verificar que C directo y Rust producen los mismos resultados y errores a partir de una especificación común.
 - [ ] **GP09 · GPU física** (aplazado hasta disponer de Intel, [evidencia parcial](docs/evidence/GP09.md)). Probar Intel y comparar con AMD y NVIDIA. Registrar equipo, controlador, transporte, recuperación ante caída del hijo y progreso de otra sesión. Comparar con AMD y documentar los límites del controlador.
 - [ ] **[GQ14](docs/ENTREGAS.md#gq14) · Validación física.** Comprobar la misma carga y la continuidad de otra sesión en AMD, NVIDIA e Intel, incluida la retirada del proveedor.
 

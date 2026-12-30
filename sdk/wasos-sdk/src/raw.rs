@@ -75,6 +75,14 @@ unsafe extern "C" {
     pub fn gpu_create_shader(ptr: i32, len: i32) -> i32;
     pub fn gpu_create_pipeline(shader: i32, layout: i32, flags: i32) -> i32;
     pub fn gpu_submit(ptr: i32, len: i32) -> i32;
+    pub fn gpu_caps(out_ptr: i32, out_len: i32) -> i32;
+    pub fn gpu_submit_tracked(ptr: i32, len: i32) -> i64;
+    pub fn gpu_poll_ticket(ticket: i64) -> i32;
+    pub fn gpu_read_start(handle: i32, offset: i32, len: i32) -> i64;
+    pub fn gpu_read_texture_start(handle: i32, x: i32, y: i32, width: i32, height: i32) -> i64;
+    pub fn gpu_read_poll(read_id: i64) -> i32;
+    pub fn gpu_read_take(read_id: i64, dst_ptr: i32, dst_cap: i32) -> i32;
+    pub fn gpu_read_cancel(read_id: i64) -> i32;
     pub fn gpu_destroy(handle: i32) -> i32;
 
     // Recursos (.wasman)

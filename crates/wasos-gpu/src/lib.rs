@@ -319,7 +319,12 @@ pub(crate) struct PendingTicket {
 
 pub(crate) struct PendingAsyncRead {
     pub(crate) owner: SessionId,
+    /// Bytes compactos comprometidos para entregar en `read_buffer_take`.
     pub(crate) len: usize,
+    /// Bytes reservados realmente en el buffer `MAP_READ` (incluye padding de fila en texturas).
+    pub(crate) staging_bytes: usize,
+    /// `Some((row_bytes, padded_row, height))` para exportaciones de textura (GQ12).
+    pub(crate) texture_layout: Option<(usize, usize, usize)>,
     pub(crate) staging: wgpu::Buffer,
     pub(crate) status: Arc<AtomicU8>,
 }

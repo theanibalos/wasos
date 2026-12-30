@@ -20,10 +20,10 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
             OP_BRIDGE_GPU_CREATE_TEXTURE, OP_BRIDGE_GPU_CREATE_TEXTURE_PIPELINE,
             OP_BRIDGE_GPU_DESTROY, OP_BRIDGE_GPU_POLL_TICKET, OP_BRIDGE_GPU_READ_BUFFER,
             OP_BRIDGE_GPU_READ_CANCEL, OP_BRIDGE_GPU_READ_POLL, OP_BRIDGE_GPU_READ_START,
-            OP_BRIDGE_GPU_READ_TAKE, OP_BRIDGE_GPU_SUBMIT, OP_BRIDGE_GPU_SUBMIT_TRACKED,
-            OP_BRIDGE_GPU_UPLOAD_FROM_FILE, OP_BRIDGE_GPU_WRITE_BUFFER,
-            OP_BRIDGE_GPU_WRITE_TEXTURE, OP_BRIDGE_GPU_WRITE_TEXTURE_REGION, encode_file_error,
-            encode_gpu_error,
+            OP_BRIDGE_GPU_READ_TAKE, OP_BRIDGE_GPU_READ_TEXTURE_START, OP_BRIDGE_GPU_SUBMIT,
+            OP_BRIDGE_GPU_SUBMIT_TRACKED, OP_BRIDGE_GPU_UPLOAD_FROM_FILE,
+            OP_BRIDGE_GPU_WRITE_BUFFER, OP_BRIDGE_GPU_WRITE_TEXTURE,
+            OP_BRIDGE_GPU_WRITE_TEXTURE_REGION, encode_file_error, encode_gpu_error,
         };
         Some(match op {
             OP_BRIDGE_GPU_CREATE_BUFFER => {
@@ -650,6 +650,30 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                 let offset = u32::from_le_bytes(payload[4..8].try_into().unwrap()) as usize;
                 let len = u32::from_le_bytes(payload[8..12].try_into().unwrap()) as usize;
                 match bridge.read_buffer_start(owner, h, offset, len) {
+                    Ok(id) => {
+                        let mut out = Vec::with_capacity(9);
+                        out.push(1);
+                        out.extend_from_slice(&id.0.to_le_bytes());
+                        AbiBridgeOutcome::Ok(out)
+                    }
+                    Err(err) => AbiBridgeOutcome::Ok(vec![2, encode_gpu_error(err)]),
+                }
+            }
+            OP_BRIDGE_GPU_READ_TEXTURE_START => {
+                if payload.len() != 20 {
+                    return Some(AbiBridgeOutcome::InvalidInput);
+                }
+                let Some(bridge) = self.gpu.as_deref_mut() else {
+                    return Some(AbiBridgeOutcome::Unavailable);
+                };
+                let h = GpuHandle(u32::from_le_bytes(payload[0..4].try_into().unwrap()));
+                let region = wasos_protocol::GpuTextureRegion {
+                    x: u32::from_le_bytes(payload[4..8].try_into().unwrap()),
+                    y: u32::from_le_bytes(payload[8..12].try_into().unwrap()),
+                    width: u32::from_le_bytes(payload[12..16].try_into().unwrap()),
+                    height: u32::from_le_bytes(payload[16..20].try_into().unwrap()),
+                };
+                match bridge.read_texture_start(owner, h, region) {
                     Ok(id) => {
                         let mut out = Vec::with_capacity(9);
                         out.push(1);

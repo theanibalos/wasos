@@ -164,6 +164,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
   - `gpu_submit_tracked` `(i32, i32) -> i64`
   - `gpu_poll_ticket` `(i64) -> i32`
   - `gpu_read_start` `(i32, i32, i32) -> i64`
+  - `gpu_read_texture_start` `(i32, i32, i32, i32, i32) -> i64`
   - `gpu_read_poll` `(i64) -> i32`
   - `gpu_read_take` `(i64, i32, i32) -> i32`
   - `gpu_read_cancel` `(i64) -> i32`

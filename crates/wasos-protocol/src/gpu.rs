@@ -31,6 +31,9 @@ pub const GPU_HEAVY_MAX_COMPUTE_DISPATCHES_PER_FRAME: usize = 64;
 pub const GPU_HEAVY_MAX_WORKGROUPS_PER_DIM: u32 = 1024;
 pub const GPU_HEAVY_MAX_TOTAL_WORKGROUPS_PER_FRAME: u64 = 65_536;
 
+/// Alineación interna por fila exigida para copias textura->búfer (`wgpu::COPY_BYTES_PER_ROW_ALIGNMENT`).
+pub const GPU_TEXTURE_COPY_ROW_ALIGNMENT: u32 = 256;
+
 /// Límites de readback acotado y perfil de cómputo consentido (CMP01).
 pub const GPU_MAX_READBACK_BYTES: usize = 4 * 1024 * 1024;
 pub const GPU_COMPUTE_MAX_BUFFER_BYTES: usize = 256 * 1024 * 1024;
@@ -204,6 +207,22 @@ impl GpuTextureRegion {
             return Err(GpuError::InvalidArgument);
         }
         Ok(min_bytes)
+    }
+
+    /// Calcula `(bytes_por_fila_compactos, bytes_totales)` para exportar una región de color (GQ12).
+    /// Orientación fija: fila 0 = `region.y` (arriba), columna 0 = `region.x` (izquierda), sin relleno.
+    pub fn export_layout(self, desc: GpuTextureDesc) -> Result<(usize, usize), GpuError> {
+        self.validate_against(desc)?;
+        let row_bytes = (self.width as usize)
+            .checked_mul(desc.format.bytes_per_pixel())
+            .ok_or(GpuError::InvalidArgument)?;
+        let total_bytes = row_bytes
+            .checked_mul(self.height as usize)
+            .ok_or(GpuError::QuotaExceeded)?;
+        if total_bytes > GPU_MAX_READBACK_BYTES {
+            return Err(GpuError::QuotaExceeded);
+        }
+        Ok((row_bytes, total_bytes))
     }
 }
 
@@ -1433,6 +1452,7 @@ impl GpuEffectiveCaps {
     pub const OP_TEXTURE_REGION: u32 = 1 << 8;
     pub const OP_BUFFER_COPY: u32 = 1 << 9;
     pub const OP_TEXTURE_COPY: u32 = 1 << 10;
+    pub const OP_TEXTURE_EXPORT: u32 = 1 << 11;
 
     pub const FMT_RGBA8_UNORM: u32 = 1 << 0;
     pub const FMT_R8_UNORM: u32 = 1 << 1;
@@ -1495,7 +1515,8 @@ impl GpuEffectiveCaps {
                 | Self::OP_ASYNC_READ
                 | Self::OP_TEXTURE_REGION
                 | Self::OP_BUFFER_COPY
-                | Self::OP_TEXTURE_COPY,
+                | Self::OP_TEXTURE_COPY
+                | Self::OP_TEXTURE_EXPORT,
             texture_sample_formats: Self::FMT_RGBA8_UNORM | Self::FMT_R8_UNORM,
             texture_write_formats: Self::FMT_RGBA8_UNORM | Self::FMT_R8_UNORM,
             render_target_color_formats: Self::FMT_RGBA8_UNORM | Self::FMT_R8_UNORM,
@@ -1668,6 +1689,17 @@ pub trait GpuBridge {
         _handle: GpuHandle,
         _offset: usize,
         _len: usize,
+    ) -> Result<GpuReadId, GpuError> {
+        Err(GpuError::Unavailable)
+    }
+
+    /// Inicia una lectura asíncrona de una región rectangular de textura de color propia (GQ12).
+    /// Reutiliza `read_buffer_poll`, `read_buffer_take` (sin relleno interno) y `read_buffer_cancel`.
+    fn read_texture_start(
+        &mut self,
+        _session: SessionId,
+        _handle: GpuHandle,
+        _region: GpuTextureRegion,
     ) -> Result<GpuReadId, GpuError> {
         Err(GpuError::Unavailable)
     }
