@@ -1,5 +1,9 @@
 # Crear y publicar aplicaciones para WasOS v0.2.7-beta (`wasos_v0`)
 
+**[Empieza con un botón interactivo](../sdk/GUIA.md)** · [Eventos del host](../sdk/GUIA.md#eventos) · [WebGPU y cómputo](../sdk/GUIA.md#gpu) · [Buscar una función de Rust](../sdk/FUNCIONES.md)
+
+Si ya tienes una app, ve a [compilar y probar](#3-compila-y-prueba) o [publicar por HTTPS](#4-publica-y-comprueba-la-url). La sección 2 es la referencia de bajo nivel para implementar las llamadas desde cualquier lenguaje.
+
 > [!NOTE]
 > Esta guía es para **quien crea y publica aplicaciones `.wasm`**. No necesitas compilar ni modificar el navegador WasOS. Si buscas compilar o publicar el **navegador/host**, consulta [DESARROLLO.md](DESARROLLO.md) y [PUBLICACION.md](PUBLICACION.md).
 
@@ -101,6 +105,17 @@ Export opcional:
 
 ## 2. Imports permitidos (`wasos_v0`)
 
+Hay 69 funciones estándar y dos para hilos opcionales. En Rust consulta [funciones, retornos y formatos de salida](../sdk/FUNCIONES.md).
+
+### Hilos opcionales
+
+Solo para módulos preparados con memoria compartida y perfil con hilos habilitado. Las plantillas Rust del SDK son monohilo. Consulta [requisitos, punto de entrada y códigos de error](../sdk/FUNCIONES.md#hilos).
+
+| Función | Firma | Uso |
+| --- | --- | --- |
+| `thread_spawn` | `(arg: i32) -> i32` | Ejecuta `wasos_thread_entry(arg)` y devuelve el identificador positivo o un error. |
+| `thread_join` | `(handle: i32) -> i32` | Espera dentro del plazo del frame. Devuelve 0 al completar. |
+
 ### Núcleo (presentación, entrada, tiempo, log, navegación)
 | Función | Firma | Notas |
 | --- | --- | --- |
@@ -110,7 +125,7 @@ Export opcional:
 | `gamepad_state` | `(pad: i32, out_ptr: i32) -> i32` | Escribe el estado instantáneo (24 bytes) del mando `0..=3`. Devuelve `1` si está conectado |
 | `time_now_ms` | `() -> i64` | Reloj monotónico en ms |
 | `log` | `(ptr: i32, len: i32) -> i32` | Log de diagnóstico UTF-8 |
-| `nav_request` | `(ptr: i32, len: i32, mode: i32) -> i32` | Solicita navegar a URL (`mode = 0` push) |
+| `nav_request` | `(ptr: i32, len: i32, mode: i32) -> i32` | Solicita navegar a URL (`0` añade al historial, `1` reemplaza). Devuelve 1 al registrar y −4 sin activación |
 
 #### Eventos de `input_poll` (`[kind, a, b, c]`)
 | `kind` | Nombre | `a` | `b` | `c` |
@@ -171,7 +186,7 @@ Export opcional:
 - `gpu_submit(ptr: i32, len: i32) -> i32` (opcodes `1..=8`: `Clear`, `SetPipeline`, `SetVertexBuffer`, `SetUniformBuffer`, `SetIndexBuffer`, `Draw`, `DrawIndexed`, `SetScissorRect`; opcodes `9..=16` de `GP07`: `BeginRenderPassOffscreen`, `EndRenderPass`, `SetViewport`, `SetBindGroup`, `BeginComputePass`, `SetComputePipeline`, `DispatchWorkgroups`, `EndComputePass`)
 - `gpu_destroy(handle: i32) -> i32`
 
-Para aplicaciones Rust usa [wgpu-wasos](../sdk/wgpu-wasos/) para el subconjunto de WebGPU disponible. Las dos transferencias anteriores corresponden a `gpu::read_buffer` y `gpu::upload_from_file` del transporte interno. En ambas, la longitud debe ser positiva y tanto la longitud como el desplazamiento GPU deben ser múltiplos de cuatro bytes. Cero indica éxito. Ante un error negativo descarta el resultado. Divide las cargas grandes entre varios frames y libera los identificadores al terminar.
+Para aplicaciones Rust usa [wgpu-wasos](../sdk/wgpu-wasos/) para el subconjunto de WebGPU disponible. El adaptador admite renderizado. Para cómputo usa `wasos_sdk::gpu::create_compute_pipeline`. La lectura y la carga desde archivo corresponden a `gpu::read_buffer` y `gpu::upload_from_file` del transporte interno. En ambas, la longitud debe ser positiva y tanto la longitud como el desplazamiento GPU deben ser múltiplos de cuatro bytes. Cero indica éxito. Ante un error negativo descarta el resultado. Divide las cargas grandes entre varios frames y libera los identificadores al terminar.
 
 El usuario puede activar **GPU Compute** con Ctrl+Shift+G para ampliar las cuotas de cómputo de la pestaña. La aplicación debe gestionar el rechazo. Para probar ese perfil con tu módulo, añade `--compute` al comando `--check` del tutorial.
 
@@ -192,7 +207,7 @@ Usa el reloj del stream para sincronizar la animación y libera el stream al ter
 
 ### Recursos verificados
 
-Conserva el identificador de cada lectura entre frames. Si deja de ser necesaria, cancélala. Consulta [progressive](../examples/progressive/main.rs) para el flujo completo.
+Reserva **16 bytes** para `resource_info` (identificador y tamaño como dos `u64` LE). Conserva el identificador de cada lectura entre frames. Si deja de ser necesaria, cancélala. Consulta [progressive](../examples/progressive/main.rs) para el flujo completo.
 
 | Función | Firma |
 |---|---|
@@ -217,14 +232,14 @@ El host decide qué destinos están permitidos. Consulta las peticiones pendient
 
 ### Medios
 
-El origen es un identificador autorizado por el host. Libera cada frame adquirido con su generación e identificador. Consulta [player](../examples/player/main.rs).
+El origen es un identificador autorizado por el host. El volumen se expresa en porcentaje de 0 a 100. Consulta [los formatos de los tres bloques de salida](../sdk/FUNCIONES.md#medios). Libera cada frame adquirido con su generación e identificador. Consulta [player](../examples/player/main.rs).
 
 | Función | Firma |
 |---|---|
 | `media_open` | `(source_handle: i64) -> i64` |
 | `media_info` | `(handle: i64, out_ptr: i32, out_cap: i32) -> i32` |
 | `media_set_paused` | `(handle: i64, paused: i32) -> i32` |
-| `media_set_volume` | `(handle: i64, vol_permille: i32) -> i32` |
+| `media_set_volume` | `(handle: i64, volume_pct: i32) -> i32` |
 | `media_video_planes` | `(handle: i64, out_ptr: i32, out_cap: i32) -> i32` |
 | `media_seek` | `(handle: i64, position_ms: i64) -> i32` |
 | `media_poll_frame` | `(handle: i64, out_ptr: i32, out_cap: i32) -> i32` |
@@ -294,7 +309,7 @@ Para probar la carga progresiva con `resource_*`, abre la URL del módulo. Sirve
 Estas reglas salen de apps reales en producción (`index-glass`, `voxel-world`, `player-3d`, `fluid-sim`, `stl-viewer`) y evitan fallos silenciosos:
 
 1. **`nav_request` exige activación de usuario en el mismo frame.**
-   Si difieres la navegación esperando una animación o temporizador, el host **descarta la solicitud en silencio**. Lanza `nav_request` directamente al procesar el evento `MouseDown`/`MouseUp` o `KeyDown` (`Enter`/`Espacio`).
+   En la pestaña enfocada, llama a `nav_request` al leer `MouseDown` o `KeyDown`. Un `MouseUp` aislado no concede activación. Navegación, selectores y portapapeles comparten una activación por frame. Sin ella, `nav_request` devuelve −4.
 2. **Validación estricta de shaders WGSL (Naga).**
    El servidor GPU (`--gpu-child`) valida cada shader con Naga. Cualquier error (variable local sin inicializar, conversión implícita `i32`/`u32`/`f32`, o acceso indebido a un `uniform` desde un helper) hace que `gpu_create_shader` devuelva `<= 0` y el draw falle. Comprueba siempre que todos los handles (`shader`, `buffer`, `bind_group`, `pipeline`) sean `> 0` y **verifica visualmente en `wasos-app --desktop`** antes de publicar.
 3. **Evita la doble corrección gamma en WGSL.**

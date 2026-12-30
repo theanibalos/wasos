@@ -49,7 +49,7 @@ El [SDK de Rust](sdk/README.md) permite crear aplicaciones sin compilar el naveg
 
 **¿Ya tienes una aplicación?** La [guía de compatibilidad](sdk/COMPATIBILITY.md) explica qué lógica puedes conservar, cómo adaptar archivos, red e interfaz y qué límites tienen WASI y los hilos. Para otros lenguajes, comprueba que el módulo generado cumple el contrato `wasos_v0`.
 
-[Guía de publicación](docs/GUIA_APPS.md) · [Instrucciones para agentes](sdk/AGENTS.md) · [Ejemplos](examples/README.md)
+[Crear una app](sdk/GUIA.md) · [Funciones del SDK](sdk/FUNCIONES.md) · [Guía de publicación](docs/GUIA_APPS.md) · [Instrucciones para agentes](sdk/AGENTS.md) · [Ejemplos](examples/README.md)
 
 ### Getting Started con IA (copiar y pegar)
 

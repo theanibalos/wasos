@@ -105,14 +105,16 @@ No dependas de estos atajos dentro de la app porque el host los intercepta:
 
 ## 5. Códigos de retorno y error frecuentes
 
+Consulta [el resultado específico de cada función](FUNCIONES.md). Los códigos dependen del servicio. Para `resources::info` reserva al menos 16 bytes. En `media::set_volume` usa 0–100.
+
 | Código | Significado habitual |
 | --- | --- |
 | `0` | En `fs_pick_*` / `fs_dir_pick_*`: operación pendiente (volver a hacer poll en el siguiente frame) |
-| `> 0` | En `pick_*` / `dir_open_file` / `local_*`: handle válido listo para usar |
+| `> 0` | En `pick_*` / `dir_open_file` / `local_listen` / `local_accept`: handle válido listo para usar |
 | `-5` | Operación prohibida / no autorizada por la política del host |
 | `-7` | Generación obsoleta (recurso o handle ya reemplazado/cerrado) |
 | `-8` | Operación cancelada por el usuario o por el host |
-| `-9` | Gesto de usuario requerido (llamar desde `MouseDown` / `KeyDown` o equivalente) |
+| `-9` | En selectores y portapapeles se requiere `MouseDown` o `KeyDown` |
 | `-12` | Handle o conexión cerrada |
 | `-13` | Consentimiento explícito del host requerido (p. ej. `local::listen`) |
 
@@ -152,7 +154,7 @@ Si tu aplicación carga recursos progresivamente mediante `.wasman`, abre la URL
 
 ## 7. Trampas críticas en apps GPU, navegación y responsive
 
-- **Activación en el mismo frame:** llama `nav_request` directamente al manejar `MouseDown`/`MouseUp` o `KeyDown`; si la difieres tras una animación el host la descarta en silencio.
+- En la pestaña enfocada, llama a `nav_request` al leer `MouseDown` o `KeyDown`. Un `MouseUp` aislado no concede activación. Navegación, selectores y portapapeles comparten una activación por frame. Sin ella, `nav_request` devuelve −4.
 - **Shaders WGSL y Naga:** inicializa siempre variables locales, evita conversiones implícitas y comprueba que todos los handles (`shader`, `buffer`, `bind_group`, `pipeline`) sean `> 0`. `--gpu-child` valida con Naga y no emite error visible en pantalla si falla.
 - **No doble gamma:** en swapchains sRGB evita aplicar `pow(col, 1/2.2)` completo tras tone mapping ACES (lava negros y neón). Usa lineal o `~1.0/1.12`.
 - **Responsive obligatorio:** actualiza tamaño, aspecto de cámara/vídeo y hit-testing en `Event::Resize` (`kind = 8`). Para distinguir clic izquierdo/medio/derecho usa `input::poll_raw()` y lee `c` (`0`/`1`/`2`).

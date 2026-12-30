@@ -1,5 +1,7 @@
 # WasOS SDK 0.2.7-beta (`wasos-sdk`)
 
+**[Crear una app paso a paso](GUIA.md)** · **[Buscar una función del SDK](FUNCIONES.md)** · [Eventos del host](GUIA.md#eventos) · [Usar la GPU](GUIA.md#gpu)
+
 Workspace independiente del navegador para crear y publicar aplicaciones `.wasm` para WasOS **sin `extern "C"`, sin `unsafe` y sin WASI**.
 
 > [!NOTE]
