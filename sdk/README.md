@@ -1,9 +1,20 @@
-# WasOS SDK (`wasos-sdk`)
+# WasOS SDK 0.2.7-beta (`wasos-sdk`)
 
 Workspace independiente del navegador para crear y publicar aplicaciones `.wasm` para WasOS **sin `extern "C"`, sin `unsafe` y sin WASI**.
 
 > [!NOTE]
 > Este directorio tiene su propio `Cargo.toml` y **no depende del host ni modifica el binario del navegador**. Para usarlo fuera de este repositorio, copia `wasos-sdk/` y la plantilla elegida como carpetas hermanas junto a las licencias. Si copias el [Cargo.toml del workspace](Cargo.toml), conserva en `members` solo las carpetas que hayas copiado.
+
+## Compatibilidad con WasOS v0.2.7-beta
+
+Esta entrega de `wasos-sdk`, sus tres plantillas y [`wgpu-wasos`](wgpu-wasos/) usa la versión de Cargo `0.2.7-beta`. La ABI sigue siendo `wasos_v0`. El protocolo GPU cambió a `0x82`. Recompila las aplicaciones GPU anteriores y actualiza juntos el escritorio y sus auxiliares.
+
+Para comprobar ambos espacios de trabajo desde la carpeta que contiene `sdk/`, instala el destino `wasm32-unknown-unknown` y ejecuta
+
+```sh
+cargo check --locked --manifest-path sdk/Cargo.toml --workspace --target wasm32-unknown-unknown
+cargo check --locked --manifest-path sdk/wgpu-wasos/Cargo.toml --workspace --target wasm32-unknown-unknown
+```
 
 ## Elegir un punto de partida
 

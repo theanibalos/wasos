@@ -4,25 +4,25 @@ version = 4
 
 [[package]]
 name = "wasos-sdk"
-version = "0.2.2"
+version = "0.2.7-beta"
 
 [[package]]
 name = "wasos-template"
-version = "0.2.2"
+version = "0.2.7-beta"
 dependencies = [
  "wasos-sdk",
 ]
 
 [[package]]
 name = "wasos-template-alloc"
-version = "0.2.2"
+version = "0.2.7-beta"
 dependencies = [
  "wasos-sdk",
 ]
 
 [[package]]
 name = "wasos-template-gpu"
-version = "0.2.2"
+version = "0.2.7-beta"
 dependencies = [
  "wasos-sdk",
 ]
