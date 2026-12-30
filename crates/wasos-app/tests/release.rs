@@ -481,7 +481,7 @@ fn release_package_profile() {
     assert_eq!(report["status"], "PASS");
     assert_eq!(report["profile_id"], "linux-x86_64-third-party-v1");
     assert_eq!(report["version"], "v0.2.2-test");
-    assert_eq!(report["protocol_versions"]["abi_ipc"], 1);
+    assert_eq!(report["protocol_versions"]["abi_ipc"], 2);
     assert_eq!(report["protocol_versions"]["media_helper"], 1);
     let profile: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("scripts/release-profile.json")).unwrap())
@@ -724,7 +724,7 @@ while True:
 
     assert_eq!(
         wasos_app::verify_helper_compatibility(&pkg_abi, &pkg_media),
-        Ok((1, 1))
+        Ok((2, 1))
     );
 
     let out = Command::new(&pkg_desktop)
@@ -768,7 +768,7 @@ fn release_helpers_mismatch() {
         "esperado rechazo por ausencia: {missing_err}"
     );
 
-    // (b) wasos-abi-child incompatible: reporta abi_ipc=99 y registra si recibe bytes de stdin.
+    // (b) wasos-abi-child incompatible: reporta abi_ipc=1 y registra si recibe bytes de stdin.
     let abi_sentinel = tmp.join("abi-stdin-bytes.txt");
     let bad_abi = tmp.join("wasos-abi-child");
     write_exec_script(
@@ -776,7 +776,7 @@ fn release_helpers_mismatch() {
         &format!(
             r#"#!/bin/sh
 if [ "$1" = "--abi-child" ] && [ "$2" = "--protocol-version" ]; then
-  echo "abi_ipc=99"
+  echo "abi_ipc=1"
   exit 0
 fi
 cat | wc -c > "{}"

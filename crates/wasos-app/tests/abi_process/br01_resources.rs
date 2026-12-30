@@ -606,3 +606,90 @@ fn child_resource_stale_attack() {
         assert!(live_children().is_empty());
     });
 }
+
+#[test]
+fn child_verified_resource_four_mib_pipeline() {
+    supervised(
+        "br01_resources::child_verified_resource_four_mib_pipeline",
+        || {
+            let host = wasos_app::boot().unwrap();
+            assert!(host.remove_abi());
+            host.install_abi_process().unwrap();
+            let origin = VerifiedOrigin::https("assets.example", None).unwrap();
+            let tab = host.open_tab(origin.clone()).unwrap();
+            let session = host.tab_session(tab).unwrap();
+            let entry = host
+                .host_navigate(session, origin.clone(), AppRoute::parse("/").unwrap())
+                .unwrap();
+            let surf = host
+                .create_tab_surface(tab, Rect::new(0, 48, 4, 4).unwrap())
+                .unwrap();
+            let url = NetUrl::parse_https("https://assets.example/game.bao").unwrap();
+            let mut pack = Vec::new();
+            const MIB: usize = 1 << 20;
+            let mut data = sample_resource_payload(4 * MIB);
+            for i in 0..4 {
+                data[(i + 1) * MIB - 1] = (i + 1) as u8;
+            }
+            let (index, root) = publish_bao(&url, &data, &mut pack).unwrap();
+            let barrier = Arc::new(BarrierResourceTransport::new(pack, false, false));
+            host.register_verified_resource_with_transport(
+                session,
+                &origin,
+                entry.generation,
+                url,
+                Blake3Hash(*root.as_bytes()),
+                data.len() as u64,
+                &index,
+                barrier.clone(),
+            )
+            .unwrap();
+            let module=wat::parse_str(r#"(module
+            (import "wasos_v0" "resource_info" (func $info (param i32 i32) (result i32)))
+            (import "wasos_v0" "resource_read_start" (func $start (param i64 i64 i32) (result i64)))
+            (import "wasos_v0" "resource_read_poll" (func $poll (param i64 i32 i32) (result i32)))
+            (memory (export "memory") 17)
+            (global $started (mut i32) (i32.const 0))
+            (func (export "wasos_init") (param i32 i32))
+            (func (export "wasos_frame") (param i32)
+                (local $i i32) (local $ptr i32) (local $n i32)
+                (if (i32.eqz (global.get $started))
+                    (then
+                        (if (i32.ne (call $info (i32.const 0) (i32.const 0)) (i32.const 1)) (then unreachable))
+                        (loop $start_all
+                            (i64.store offset=16 (i32.mul (local.get $i) (i32.const 8))
+                                (call $start (i64.load (i32.const 0))
+                                (i64.extend_i32_u (i32.shl (local.get $i) (i32.const 20))) (i32.const 1048576)))
+                            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                            (br_if $start_all (i32.lt_u (local.get $i) (i32.const 4))))
+                        (global.set $started (i32.const 1)) return))
+                (loop $poll_all
+                    (local.set $ptr (i32.add (i32.const 16) (i32.mul (local.get $i) (i32.const 8))))
+                    (if (i64.ne (i64.load (local.get $ptr)) (i64.const 0)) (then
+                        (local.set $n (call $poll (i64.load (local.get $ptr)) (i32.const 64) (i32.const 1048576)))
+                        (if (local.get $n) (then
+                            (if (i32.ne (local.get $n) (i32.const 1048576)) (then unreachable))
+                            (if (i32.ne (i32.load8_u (i32.const 1048639)) (i32.add (local.get $i) (i32.const 1))) (then unreachable))
+                            (i64.store (local.get $ptr) (i64.const 0))))))
+                    (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                    (br_if $poll_all (i32.lt_u (local.get $i) (i32.const 4))))))"#).unwrap();
+            let inst = host.spawn_abi_app(session, &module, 4, 4).unwrap();
+            let first = host.step_interactive_session(session, inst, surf, 16, 16);
+            let reserved = host.blocks_session_reserved_bytes(session);
+            barrier.release();
+            first.unwrap();
+            assert_eq!(reserved, Ok(4 * MIB));
+            let start = Instant::now();
+            while host.blocks_session_inflight(session).unwrap() != 0 {
+                assert!(start.elapsed() < Duration::from_secs(3));
+                host.step_interactive_session(session, inst, surf, 16, 32)
+                    .unwrap();
+                thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(host.blocks_session_bytes(session), Ok(4 * MIB));
+            assert_eq!(host.blocks_session_reserved_bytes(session), Ok(0));
+            assert_eq!(host.close_tab(tab), Ok(true));
+            host.shutdown();
+        },
+    );
+}

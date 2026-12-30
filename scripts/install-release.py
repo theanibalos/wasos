@@ -106,7 +106,7 @@ def cmd_install(args: argparse.Namespace) -> int:
         tarball=tarball,
         profile_path=profile,
         sums_path=sums,
-        expected_abi_ipc=1,
+        expected_abi_ipc=2,
         expected_media_helper=1,
     )
     if report["status"] != "PASS":

@@ -340,7 +340,7 @@ def main() -> int:
     parser.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
     parser.add_argument("--sums", type=Path, default=None)
     parser.add_argument("--no-sums", action="store_true")
-    parser.add_argument("--expected-abi-ipc", type=int, default=1)
+    parser.add_argument("--expected-abi-ipc", type=int, default=2)
     parser.add_argument("--expected-media-helper", type=int, default=1)
     args = parser.parse_args()
 

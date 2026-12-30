@@ -908,3 +908,88 @@ fn gpu_batch_is_compute_only_distinguishes_compute_and_render() {
     // Truncated SetComputePipeline payload inside compute pass.
     assert!(!batch_is_compute_only(&[0x82, 3, 0, 13, 14, 1]));
 }
+
+#[test]
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+fn random_get_unavailable() {
+    let mut manager = AbiManager::default();
+    let bytes = compile(
+        r#"(module
+        (import "wasos_v0" "random_get" (func $rand (param i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (func (export "wasos_init") (param i32 i32))
+        (func (export "wasos_frame") (param i32)
+            (if (i32.ne (call $rand (i32.const 0) (i32.const 8)) (i32.const -3)) (then unreachable))))"#,
+    );
+    let id = manager.spawn(SessionId(1), &bytes, 1, 1).unwrap();
+    manager.step_frame(SessionId(1), id, 16, 0, vec![]).unwrap();
+    manager.destroy(SessionId(1), id).unwrap();
+}
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn random_get_fills_buffer_with_wasi_lite_disabled() {
+    let mut manager = AbiManager::default();
+    assert!(!manager.limits().wasi_lite_enabled());
+    let bytes = compile(
+        r#"(module
+            (import "wasos_v0" "random_get" (func $rand (param i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (func (export "wasos_init") (param i32 i32))
+            (func (export "wasos_frame") (param i32)
+                (local $r1 i32)
+                (local $r2 i32)
+                (local $r0 i32)
+                (local $i i32)
+                (local $same i32)
+                (local.set $r0 (call $rand (i32.const 0) (i32.const 0)))
+                (if (i32.ne (local.get $r0) (i32.const 0)) (then (unreachable)))
+                (local.set $r1 (call $rand (i32.const 0) (i32.const 32)))
+                (if (i32.ne (local.get $r1) (i32.const 32)) (then (unreachable)))
+                (local.set $r2 (call $rand (i32.const 64) (i32.const 32)))
+                (if (i32.ne (local.get $r2) (i32.const 32)) (then (unreachable)))
+                (local.set $same (i32.const 1))
+                (loop $cmp
+                    (if (i32.ne
+                        (i32.load8_u (local.get $i))
+                        (i32.load8_u (i32.add (local.get $i) (i32.const 64))))
+                        (then (local.set $same (i32.const 0))))
+                    (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                    (br_if $cmp (i32.lt_u (local.get $i) (i32.const 32))))
+                (if (local.get $same) (then (unreachable)))))"#,
+    );
+    let id = manager.spawn(SessionId(1), &bytes, 1, 1).unwrap();
+    let res = manager.step_frame(SessionId(1), id, 16, 0, vec![]);
+    assert!(res.is_ok(), "random_get failed: {res:?}");
+    manager.destroy(SessionId(1), id).unwrap();
+}
+
+#[test]
+fn random_get_rejects_oversize_negative_and_oob() {
+    let mut manager = AbiManager::default();
+    let bytes = compile(
+        r#"(module
+            (import "wasos_v0" "random_get" (func $rand (param i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (func (export "wasos_init") (param i32 i32))
+            (func (export "wasos_frame") (param i32)
+                (if (i32.ne (call $rand (i32.const 0) (i32.const 65537)) (i32.const -1)) (then (unreachable)))
+                (if (i32.ne (call $rand (i32.const 0) (i32.const -1)) (i32.const -2)) (then (unreachable)))
+                (if (i32.ne (call $rand (i32.const -1) (i32.const 8)) (i32.const -2)) (then (unreachable)))
+                (if (i32.ne (call $rand (i32.const 65530) (i32.const 16)) (i32.const -2)) (then (unreachable)))
+                (if (i32.ne (call $rand (i32.const 2147483647) (i32.const 16)) (i32.const -2)) (then (unreachable)))))"#,
+    );
+    let id = manager.spawn(SessionId(1), &bytes, 1, 1).unwrap();
+    let res = manager.step_frame(SessionId(1), id, 16, 0, vec![]);
+    assert!(res.is_ok(), "random_get adversarial checks failed: {res:?}");
+    manager.destroy(SessionId(1), id).unwrap();
+
+    let bad_sig = compile(
+        r#"(module
+            (import "wasos_v0" "random_get" (func (param i32) (result i32)))
+            (memory (export "memory") 1)
+            (func (export "wasos_init") (param i32 i32))
+            (func (export "wasos_frame") (param i32)))"#,
+    );
+    let err = crate::diagnose_abi_module(&bad_sig, &AbiLimits::default()).unwrap_err();
+    assert!(err.contains("random_get"), "got: {err}");
+}

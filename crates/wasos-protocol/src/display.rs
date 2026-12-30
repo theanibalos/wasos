@@ -111,6 +111,7 @@ pub enum DisplayEvent {
     ToggleWasiLite,
     ToggleComputeGpu,
     PurgeAotCache,
+    PurgeOriginCache,
     OpenGpuMenu,
     SelectGpuRow(usize),
     ToggleSecurityPopover,

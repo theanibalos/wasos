@@ -467,3 +467,64 @@ fn disk_block_cache_tamper_and_isolation() {
     assert!(host.remove_blocks());
     assert_eq!(host.blocks_disk_cache_stats(), Err(BlockError::Unavailable));
 }
+
+#[test]
+fn disk_block_cache_desktop_progressive_reopen() {
+    // Mismo tamaño lógico que el paquete de prueba de 440 bloques. Datos sintéticos.
+    let bytes = sample_payload(28_795_076);
+    let url = NetUrl::parse_https("https://assets.example/level.bao").unwrap();
+    let origin = VerifiedOrigin::https("assets.example", None).unwrap();
+    let mut pack = Vec::new();
+    let (index, root) = publish_bao(&url, &bytes, &mut pack).unwrap();
+    let transport = Arc::new(CountingRangeTransport::new(pack, false));
+    let dir = TempCacheDir::new("progressive-reopen");
+    for offline in [false, true] {
+        let host = wasos_app::boot().unwrap();
+        host.enable_desktop_blocks_disk_cache(dir.path()).unwrap();
+        let session = host.open_session().unwrap();
+        let sid = session.id();
+        let generation = host
+            .host_navigate(sid, origin.clone(), AppRoute::parse("/").unwrap())
+            .unwrap()
+            .generation;
+        let resource = host
+            .register_verified_resource_with_transport(
+                sid,
+                &origin,
+                generation,
+                url.clone(),
+                Blake3Hash(*root.as_bytes()),
+                bytes.len() as u64,
+                &index,
+                transport.clone(),
+            )
+            .unwrap();
+        transport.offline.store(offline, Ordering::Release);
+        transport.calls.store(0, Ordering::Release);
+        const MIB: usize = 1024 * 1024;
+        for start in (0..bytes.len()).step_by(4 * MIB) {
+            let mut pending = Vec::new();
+            for offset in (start..(start + 4 * MIB).min(bytes.len())).step_by(MIB) {
+                let end = (offset + MIB).min(bytes.len());
+                let range = ByteRange::new(offset as u64, end as u64 - 1).unwrap();
+                pending.push((
+                    host.start_verified_read(sid, resource, range).unwrap(),
+                    offset,
+                    end,
+                ));
+            }
+            for (id, offset, end) in pending {
+                assert_eq!(wait_ready(&host, sid, id).unwrap(), &bytes[offset..end]);
+            }
+        }
+        let stats = host.blocks_disk_cache_stats().unwrap().unwrap();
+        assert_eq!(stats.entries, 440);
+        assert!(stats.total_bytes <= 30 * 1024 * 1024);
+        assert_eq!(
+            transport.calls.load(Ordering::Acquire),
+            if offline { 0 } else { 28 }
+        );
+        assert_eq!(host.blocks_session_reserved_bytes(sid), Ok(0));
+        assert_eq!(host.blocks_session_bytes(sid), Ok(bytes.len()));
+    }
+}

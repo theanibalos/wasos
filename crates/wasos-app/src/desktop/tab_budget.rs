@@ -26,6 +26,7 @@ pub(super) struct DesktopTab {
     pub(super) heavy_profile: bool,
     pub(super) compute_gpu_enabled: bool,
     pub(super) suspended: bool,
+    pub(super) ram_used_bytes: u64,
 }
 
 #[allow(dead_code)]

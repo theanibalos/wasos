@@ -8,7 +8,8 @@ use crate::shell::{TabId, VerifiedOrigin, is_disallowed_format_or_control};
 pub const ABI_MODULE: &str = "wasos_v0";
 pub const WASI_LITE_MODULE: &str = "wasi_snapshot_preview1";
 pub const ABI_DEFAULT_WASI_LITE: bool = false;
-pub const WASI_LITE_MAX_RANDOM_BYTES: usize = 64 * 1024;
+pub const ABI_MAX_RANDOM_BYTES: usize = 64 * 1024;
+pub const WASI_LITE_MAX_RANDOM_BYTES: usize = ABI_MAX_RANDOM_BYTES;
 pub const WASI_LITE_MAX_IOVS: usize = 16;
 pub const WASI_ERRNO_SUCCESS: u16 = 0;
 pub const WASI_ERRNO_BADF: u16 = 8;
@@ -669,6 +670,8 @@ pub struct AbiFrameReport {
     /// El módulo declara que puede esperar entrada y solo importa superficie, entrada o navegación.
     /// El host decide si hay trabajo pendiente antes de esperar.
     pub on_demand: bool,
+    /// Tamaño actual de la memoria lineal WASM de la instancia (solo para el host / UI).
+    pub memory_bytes: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

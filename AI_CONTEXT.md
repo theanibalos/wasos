@@ -112,7 +112,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
 - `crates/wasos-app/src/host/`:
   - `abi.rs`: trait `AbiBackend`; pub fn `abi_limits`, `abi_aot_engine_fingerprint`, `session_abi_limits`, `grant_session_heavy_profile`, `set_session_wasi_lite`, `revoke_session_abi_profile` (+13)
   - `audio.rs`: trait `AudioBackend`; pub fn `has_audio_backend`, `audio_stats`, `audio_drain_stream`, `audio_drain_all`, `set_audio_session_muted`, `toggle_audio_session_muted` (+6)
-  - `blocks.rs`: trait `BlocksBackend`; pub fn `blocks_stats`, `blocks_session_bytes`, `read_block`, `set_blocks_async_limits`, `set_blocks_compression_limits`, `blocks_compression_limits` (+25)
+  - `blocks.rs`: trait `BlocksBackend`; pub fn `blocks_stats`, `blocks_session_bytes`, `read_block`, `set_blocks_async_limits`, `set_blocks_compression_limits`, `blocks_compression_limits` (+26)
   - `browser.rs`: pub fn `navigate_and_load_wasm`, `load_wasm_without_nav`, `load_local_wasm`, `manifest_url_for_app`, `auto_mount_manifest`, `mount_manifest_bytes` (+2)
   - `cache.rs`: trait `CacheBackend`; pub fn `cache_stats`, `cache_begin_stage`, `cache_write_stage`, `cache_commit_stage`, `cache_put_verified`, `cache_put_verified_evicting` (+11)
   - `data.rs`: trait `DataBackend`; pub fn `data_plane_stats`, `session_buffer_bytes`, `allocate_buffer`, `write_buffer`, `read_buffer`, `seal_buffer` (+5)
@@ -141,6 +141,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
   - `input_capture` `(i32) -> i32`
   - `gamepad_state` `(i32, i32) -> i32`
   - `time_now_ms` `() -> i64`
+  - `random_get` `(i32, i32) -> i32`
   - `log` `(i32, i32) -> i32`
   - `nav_request` `(i32, i32, i32) -> i32`
   - `gpu_create_buffer` `(i32, i32) -> i32`

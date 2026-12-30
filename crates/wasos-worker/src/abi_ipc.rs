@@ -1,7 +1,7 @@
-//! Enmarcado RPC v1 entre proceso padre y subproceso aislado `wasos_v0` (IPC01).
+//! Enmarcado RPC v2 entre proceso padre y subproceso aislado `wasos_v0` (IPC01).
 //!
 //! Layout fijo little-endian de cabecera (20 bytes):
-//! - `[0..2]`   `version`: `u16` (`ABI_IPC_VERSION = 1`)
+//! - `[0..2]`   `version`: `u16` (`ABI_IPC_VERSION = 2`)
 //! - `[2]`      `class`: `u8` (`1 = Control`, `2 = BulkData`)
 //! - `[3]`      `kind`: `u8` (`1 = HostCommand`, `2 = HostReply`, `3 = BridgeCall`, `4 = BridgeReply`)
 //! - `[4..6]`   `op`: `u16`
@@ -16,7 +16,7 @@ use std::{
 };
 use wasos_protocol::{AbiEvent, AbiEventKind, SessionId};
 
-pub const ABI_IPC_VERSION: u16 = 1;
+pub const ABI_IPC_VERSION: u16 = 2;
 pub const ABI_IPC_HEADER_BYTES: usize = 20;
 pub const MAX_ABI_IPC_BYTES: usize = 66 * 1024 * 1024;
 /// Tope ampliado solo para tramas de arranque/precompilación AOT (`OP_SPAWN`, `OP_REP_SPAWN_OK`, `OP_REP_PRECOMPILE_OK`).

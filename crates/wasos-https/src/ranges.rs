@@ -5,8 +5,8 @@ use BlockError::{
 use rustls::{ClientConfig, ClientConnection, StreamOwned, pki_types::ServerName};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use wasos_protocol::{
     BlockError, ByteRange, ContentRange, HttpsLimits, NetUrl, RangeResponse, RangeTransport,
@@ -14,6 +14,62 @@ use wasos_protocol::{
 };
 
 const CANCEL_SLICE: Duration = Duration::from_millis(25);
+const MAX_IDLE_CONNS: usize = 8;
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+enum RangeConn {
+    Plain(TcpStream),
+    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+}
+
+impl RangeConn {
+    fn set_timeouts(&mut self, slice: Duration) -> Result<(), BlockError> {
+        let tcp = match self {
+            Self::Plain(tcp) => tcp,
+            Self::Tls(tls) => tls.get_mut(),
+        };
+        tcp.set_read_timeout(Some(slice))
+            .map_err(|_| TransportFailed)?;
+        tcp.set_write_timeout(Some(slice))
+            .map_err(|_| TransportFailed)?;
+        Ok(())
+    }
+}
+
+struct PooledConn {
+    conn: RangeConn,
+    last_used: Instant,
+}
+
+#[derive(Default)]
+struct ConnPool {
+    idle: Mutex<Vec<PooledConn>>,
+}
+
+impl ConnPool {
+    fn take(&self) -> Option<RangeConn> {
+        let now = Instant::now();
+        let mut guard = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        while let Some(entry) = guard.pop() {
+            if now.duration_since(entry.last_used) <= IDLE_TIMEOUT {
+                return Some(entry.conn);
+            }
+        }
+        None
+    }
+
+    fn put(&self, conn: RangeConn) {
+        let now = Instant::now();
+        let mut guard = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|e| now.duration_since(e.last_used) <= IDLE_TIMEOUT);
+        if guard.len() < MAX_IDLE_CONNS {
+            guard.push(PooledConn {
+                conn,
+                last_used: now,
+            });
+        }
+    }
+}
 
 fn validate_range_target(addr: SocketAddr, url: &NetUrl, total: u64) -> Result<(), BlockError> {
     let literal = url.host().parse::<IpAddr>().ok();
@@ -37,6 +93,7 @@ pub struct PinnedRangeTransport<'a> {
     addr: SocketAddr,
     url: &'a NetUrl,
     total: u64,
+    pool: ConnPool,
 }
 
 /// Transporte propio (`Send + Sync + 'static`) para lecturas asíncronas cancelables.
@@ -46,6 +103,7 @@ pub struct OwnedRangeTransport {
     addr: SocketAddr,
     url: NetUrl,
     total: u64,
+    pool: ConnPool,
 }
 
 impl OwnedRangeTransport {
@@ -66,6 +124,7 @@ impl OwnedRangeTransport {
             addr,
             url,
             total,
+            pool: ConnPool::default(),
         })
     }
 }
@@ -83,11 +142,16 @@ impl HttpsClient {
             addr,
             url,
             total,
+            pool: ConnPool::default(),
         })
     }
 }
 
 impl RangeTransport for PinnedRangeTransport<'_> {
+    fn max_range_bytes(&self) -> usize {
+        self.client.limits().max_download_bytes
+    }
+
     fn fetch_range(&self, url: &NetUrl, range: ByteRange) -> Result<RangeResponse, BlockError> {
         let cancel = AtomicBool::new(false);
         self.fetch_range_cancellable(url, range, &cancel)
@@ -113,11 +177,16 @@ impl RangeTransport for PinnedRangeTransport<'_> {
             url,
             range,
             cancel,
+            &self.pool,
         )
     }
 }
 
 impl RangeTransport for OwnedRangeTransport {
+    fn max_range_bytes(&self) -> usize {
+        self.limits.max_download_bytes
+    }
+
     fn fetch_range(&self, url: &NetUrl, range: ByteRange) -> Result<RangeResponse, BlockError> {
         let cancel = AtomicBool::new(false);
         self.fetch_range_cancellable(url, range, &cancel)
@@ -138,7 +207,40 @@ impl RangeTransport for OwnedRangeTransport {
             url,
             range,
             cancel,
+            &self.pool,
         )
+    }
+}
+
+fn connect_range_conn(
+    config: Option<&Arc<ClientConfig>>,
+    addr: SocketAddr,
+    url: &NetUrl,
+    total_timeout: Duration,
+    slice: Duration,
+    cancel: &AtomicBool,
+) -> Result<RangeConn, BlockError> {
+    let tcp = TcpStream::connect_timeout(&addr, total_timeout).map_err(|_| {
+        if cancel.load(Ordering::Acquire) {
+            Cancelled
+        } else {
+            TransportFailed
+        }
+    })?;
+    if cancel.load(Ordering::Acquire) {
+        return Err(Cancelled);
+    }
+    tcp.set_read_timeout(Some(slice))
+        .map_err(|_| TransportFailed)?;
+    tcp.set_write_timeout(Some(slice))
+        .map_err(|_| TransportFailed)?;
+    if url.is_plain_loopback() {
+        Ok(RangeConn::Plain(tcp))
+    } else {
+        let cfg = config.ok_or(TransportFailed)?;
+        let name = ServerName::try_from(url.host().to_owned()).map_err(|_| TransportFailed)?;
+        let conn = ClientConnection::new(cfg.clone(), name).map_err(|_| TransportFailed)?;
+        Ok(RangeConn::Tls(Box::new(StreamOwned::new(conn, tcp))))
     }
 }
 
@@ -152,6 +254,7 @@ fn fetch_range_inner(
     url: &NetUrl,
     range: ByteRange,
     cancel: &AtomicBool,
+    pool: &ConnPool,
 ) -> Result<RangeResponse, BlockError> {
     if cancel.load(Ordering::Acquire) {
         return Err(Cancelled);
@@ -166,44 +269,61 @@ fn fetch_range_inner(
     let total_timeout = Duration::from_millis(limits.timeout_ms);
     let deadline = Instant::now() + total_timeout;
     let slice = CANCEL_SLICE.min(total_timeout);
-    let mut tcp = TcpStream::connect_timeout(&addr, total_timeout).map_err(|_| {
+
+    // Reutiliza conexiones keep-alive del mismo paquete; reintenta una vez si el socket murió inactivo.
+    for attempt in 0..2 {
+        let reused = if attempt == 0 { pool.take() } else { None };
+        let is_reused = reused.is_some();
+        let mut conn = match reused {
+            Some(mut c) => {
+                if c.set_timeouts(slice).is_err() {
+                    continue;
+                }
+                c
+            }
+            None => {
+                let remaining = deadline
+                    .checked_duration_since(Instant::now())
+                    .filter(|d| !d.is_zero())
+                    .ok_or(TransportFailed)?;
+                connect_range_conn(config, addr, url, remaining, slice.min(remaining), cancel)?
+            }
+        };
+        let res = match &mut conn {
+            RangeConn::Plain(tcp) => {
+                let mut wrapped = CancellableStream {
+                    inner: tcp,
+                    cancel,
+                    deadline,
+                };
+                exchange(&mut wrapped, url, limits.max_header_bytes, range, total)
+            }
+            RangeConn::Tls(tls) => {
+                let mut wrapped = CancellableStream {
+                    inner: tls.as_mut(),
+                    cancel,
+                    deadline,
+                };
+                exchange(&mut wrapped, url, limits.max_header_bytes, range, total)
+            }
+        };
         if cancel.load(Ordering::Acquire) {
-            Cancelled
-        } else {
-            TransportFailed
+            return Err(Cancelled);
         }
-    })?;
-    if cancel.load(Ordering::Acquire) {
-        return Err(Cancelled);
+        match res {
+            Ok((resp, keep_alive)) => {
+                if keep_alive {
+                    pool.put(conn);
+                }
+                return Ok(resp);
+            }
+            Err(TransportFailed) if is_reused && attempt == 0 && Instant::now() < deadline => {
+                continue;
+            }
+            Err(err) => return Err(err),
+        }
     }
-    tcp.set_read_timeout(Some(slice))
-        .map_err(|_| TransportFailed)?;
-    tcp.set_write_timeout(Some(slice))
-        .map_err(|_| TransportFailed)?;
-    let res = if url.is_plain_loopback() {
-        let mut wrapped = CancellableStream {
-            inner: &mut tcp,
-            cancel,
-            deadline,
-        };
-        exchange(&mut wrapped, url, limits.max_header_bytes, range, total)
-    } else {
-        let cfg = config.ok_or(TransportFailed)?;
-        let name = ServerName::try_from(url.host().to_owned()).map_err(|_| TransportFailed)?;
-        let conn = ClientConnection::new(cfg.clone(), name).map_err(|_| TransportFailed)?;
-        let mut tls = StreamOwned::new(conn, tcp);
-        let mut wrapped = CancellableStream {
-            inner: &mut tls,
-            cancel,
-            deadline,
-        };
-        exchange(&mut wrapped, url, limits.max_header_bytes, range, total)
-    };
-    if cancel.load(Ordering::Acquire) {
-        Err(Cancelled)
-    } else {
-        res
-    }
+    Err(TransportFailed)
 }
 
 struct CancellableStream<'a, S> {
@@ -282,14 +402,14 @@ fn exchange(
     max_header: usize,
     range: ByteRange,
     total: u64,
-) -> Result<RangeResponse, BlockError> {
+) -> Result<(RangeResponse, bool), BlockError> {
     let host = url.host();
     let host = if host.contains(':') {
         format!("[{host}]")
     } else {
         host.to_owned()
     };
-    write!(stream, "GET {} HTTP/1.1\r\nHost: {host}:{}\r\nRange: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+    write!(stream, "GET {} HTTP/1.1\r\nHost: {host}:{}\r\nRange: {}\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n\r\n",
         url.path_and_query(),url.port(),range.to_header_value())
         .and_then(|_| stream.flush()).map_err(|_| TransportFailed)?;
     read_response(stream, max_header, range, total)
@@ -300,7 +420,7 @@ fn read_response(
     max_header: usize,
     range: ByteRange,
     total: u64,
-) -> Result<RangeResponse, BlockError> {
+) -> Result<(RangeResponse, bool), BlockError> {
     // No anticipar bytes de aplicación del cuerpo al buscar el fin de cabeceras.
     let mut head = Vec::new();
     let mut byte = [0];
@@ -319,6 +439,8 @@ fn read_response(
     }
     let mut length = None;
     let mut content_range = None;
+    let mut explicit_keep_alive = false;
+    let mut explicit_close = false;
     for line in lines {
         let (name, value) = line.split_once(':').ok_or(InvalidContentRange)?;
         if name.is_empty()
@@ -342,6 +464,16 @@ fn read_response(
                 }
                 content_range = Some(value.to_owned());
             }
+            "connection" => {
+                for tok in value.split(',') {
+                    let tok = tok.trim_matches([' ', '\t']).to_ascii_lowercase();
+                    if tok == "close" {
+                        explicit_close = true;
+                    } else if tok == "keep-alive" {
+                        explicit_keep_alive = true;
+                    }
+                }
+            }
             "transfer-encoding" | "content-encoding" => return Err(InvalidContentRange),
             "content-type" if value.to_ascii_lowercase().starts_with("multipart/") => {
                 return Err(InvalidContentRange);
@@ -355,14 +487,18 @@ fn read_response(
     }
     let mut body = vec![0; range.len() as usize];
     stream.read_exact(&mut body).map_err(|_| SizeMismatch)?;
-    if stream.read(&mut byte).map_err(|_| TransportFailed)? != 0 {
+    let keep_alive = explicit_keep_alive && !explicit_close;
+    if !keep_alive && stream.read(&mut byte).map_err(|_| TransportFailed)? != 0 {
         return Err(SizeMismatch);
     }
-    Ok(RangeResponse {
-        status: 206,
-        content_range,
-        body,
-    })
+    Ok((
+        RangeResponse {
+            status: 206,
+            content_range,
+            body,
+        },
+        keep_alive,
+    ))
 }
 
 #[test]

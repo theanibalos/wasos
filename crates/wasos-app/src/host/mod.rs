@@ -36,6 +36,8 @@ pub use display::DisplayStats;
 pub use fs::FsStats;
 pub use gpu::{GpuBudgetStats, GpuStats};
 pub use https::HttpsStats;
+#[allow(unused_imports)]
+pub(crate) use https::{DownloadCancel, DownloadTask};
 pub use input::InputStats;
 pub use media::{
     AudioFramePoll, AudioQueueStats, AudioStreamInfo, DecodedAudioFrame, DecodedVideoFrame,

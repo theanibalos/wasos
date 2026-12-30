@@ -93,6 +93,7 @@ fn desktop_step_marks_error_and_clears_confirm() {
         heavy_profile: false,
         compute_gpu_enabled: false,
         suspended: false,
+        ram_used_bytes: 0,
     };
     let mut pending_confirm = Some(PendingHostConfirm::ExternalNav(
         "https://externo.wasos.local/".to_owned(),
@@ -183,6 +184,7 @@ fn desktop_pending_frame_progress() {
         heavy_profile: false,
         compute_gpu_enabled: false,
         suspended: false,
+        ram_used_bytes: 0,
     };
 
     let tab_b_id = host.open_tab(origin.clone()).unwrap();
@@ -219,6 +221,7 @@ fn desktop_pending_frame_progress() {
         heavy_profile: false,
         compute_gpu_enabled: false,
         suspended: false,
+        ram_used_bytes: 0,
     };
 
     let mut queue = TabFrameQueue::default();
@@ -313,6 +316,7 @@ fn desktop_late_frame_attack() {
         heavy_profile: false,
         compute_gpu_enabled: false,
         suspended: false,
+        ram_used_bytes: 0,
     };
 
     // Inyectar frame tardío de la instancia previa con navegación forjada y píxeles.
@@ -328,6 +332,7 @@ fn desktop_late_frame_attack() {
             gpu_submitted: false,
             pointer_capture: None,
             on_demand: false,
+            memory_bytes: 0,
         }))
         .unwrap();
 
@@ -365,6 +370,7 @@ fn desktop_tab_gpu_circuit_breaker_halts_and_resets() {
         heavy_profile: false,
         compute_gpu_enabled: false,
         suspended: false,
+        ram_used_bytes: 0,
     };
 
     // 1.er fallo: conserva aviso transitorio pero no detiene la pestaña todavía.
@@ -461,6 +467,7 @@ fn desktop_memory_budget_denial_blocks_resume_and_heavy_profile() {
             heavy_profile: false,
             compute_gpu_enabled: false,
             suspended: !load_now,
+            ram_used_bytes: 0,
         }
     };
 
@@ -662,6 +669,7 @@ fn desktop_nav_back_blocked_in_loopback_only_destroys_stale_instance_without_wro
         heavy_profile: false,
         compute_gpu_enabled: false,
         suspended: false,
+        ram_used_bytes: 0,
     };
 
     // El usuario acepta un puerto local -> la pestaña pasa a LoopbackOnly (solo 127.0.0.1).
@@ -1109,4 +1117,34 @@ fn desktop_aot_cache_purge_disable_and_wasi_lite_toggle() {
     drop(s2);
     drop(s1);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg(unix)]
+fn desktop_blocks_cache_private_and_purge() {
+    use super::aot_cache::configure_blocks_cache;
+    use std::os::unix::fs::PermissionsExt;
+    let host = boot().unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "wasos-blocks-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    configure_blocks_cache(&host, &dir, false, false).unwrap();
+    assert!(host.blocks_disk_cache_stats().unwrap().is_some());
+    assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o077, 0);
+    host.disable_blocks_disk_cache().unwrap();
+    let origin = dir.join("a".repeat(64));
+    std::fs::create_dir(&origin).unwrap();
+    let block = origin.join(format!("{}.bao", "b".repeat(64)));
+    std::fs::write(&block, b"stale").unwrap();
+    configure_blocks_cache(&host, &dir, true, true).unwrap();
+    assert!(!block.exists());
+    assert_eq!(host.blocks_disk_cache_stats(), Ok(None));
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(configure_blocks_cache(&host, &dir, false, false).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
 }

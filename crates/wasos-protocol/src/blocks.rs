@@ -376,7 +376,7 @@ impl BlockLimits {
 impl Default for BlockLimits {
     fn default() -> Self {
         Self {
-            max_block_bytes: 256 * 1024,
+            max_block_bytes: 1024 * 1024,
             max_bytes_per_session: 64 * 1024 * 1024,
             max_total_bytes: 256 * 1024 * 1024,
         }
@@ -390,7 +390,15 @@ pub struct RangeResponse {
     pub body: Vec<u8>,
 }
 
+/// Un MiB de datos más espacio para las pruebas Bao de cada bloque de 64 KiB.
+pub const MAX_BAO_RANGE_BYTES: usize = 1152 * 1024;
+
 pub trait RangeTransport {
+    /// Tope por petición, antes de emitir tráfico. Una cuota rechazada no se reintenta.
+    fn max_range_bytes(&self) -> usize {
+        MAX_BAO_RANGE_BYTES
+    }
+
     fn fetch_range(&self, url: &NetUrl, range: ByteRange) -> Result<RangeResponse, BlockError>;
 
     fn fetch_range_cancellable(

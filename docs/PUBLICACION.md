@@ -63,7 +63,7 @@ La primera orden imprime los IDs registrados y termina antes de SDL, del almacen
 - Límite agregado de superficies: `64 MiB` (`67_108_864` B).
 - Cómputo GPU (`GP08`): `8` dispatches/frame · `256` workgroups/dim · `4_096` totales por defecto (perfil pesado: `64` / `1_024` / `65_536`).
 - Caché AOT verificada (`AOT01` / `AOT02`): envoltorio `WASAO02\0` autenticado con BLAKE3 keyed-MAC (clave de 256 bits en `$XDG_STATE_HOME/wasos/aot.key`, modo `0600` fuera de `~/.cache`), artefacto máx. `128 MiB`, caché total `512 MiB` (`64` entradas máx.), entrega *zero-copy* por `memfd` sellado (`ABI_AOT_FD = 5`) en Linux `x86_64`; `MAX_ABI_AOT_IPC_BYTES = 164 MiB` solo para `OP_SPAWN`/`OP_REP_SPAWN_OK`/`OP_REP_PRECOMPILE_OK`.
-- IPC v1: control `64 KiB`, datos grandes `66 MiB` (`MAX_ABI_IPC_BYTES`), `0 B` RGBA en canal de control usando `memfd` (`M32`); IPC GPU `65 MiB` (`GP06`).
+- IPC v2: control `64 KiB`, datos grandes `66 MiB` (`MAX_ABI_IPC_BYTES`), `0 B` RGBA en canal de control usando `memfd` (`M32`); IPC GPU `65 MiB` (`GP06`).
 - Auxiliar multimedia 4K: `RLIMIT_AS = 1024 MiB`, `RLIMIT_CPU = 14400 s` (`MED08`).
 - Evidencias de referencia: [M32](evidence/M32.md) y [M33](evidence/M33.md).
 
@@ -77,7 +77,7 @@ La primera orden imprime los IDs registrados y termina antes de SDL, del almacen
 | Ruta expuesta | Control | Evidencia |
 |---|---|---|
 | HTTPS / TLS / WS | `rustls` + `aws-lc-rs`, X.509/SNI, SSRF y fijación de IP | [TLS01](evidence/TLS01.md) |
-| ABI IPC v1 (`20`) | Enmarcado 20 B, deadline absoluto `O_NONBLOCK` + `poll` | [IPC01](evidence/IPC01.md) |
+| ABI IPC v2 (`20`) | Enmarcado 20 B, deadline absoluto `O_NONBLOCK` + `poll` | [IPC01](evidence/IPC01.md) |
 | Puentes `BR01`–`BR09` | Paridad en proceso hijo, cuotas y limpieza ante caída | [M31](evidence/M31.md) |
 | Framebuffer `memfd` | Doble slot sellado, `0 B` RGBA en control | [M32](evidence/M32.md) |
 | Auxiliar `wasos-media-helper` (`21`) | Ruta absoluta o hermano inmediato de `current_exe()` | [M31](evidence/M31.md) / [M34](evidence/M34.md) |

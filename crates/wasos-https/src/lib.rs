@@ -69,7 +69,17 @@ impl HttpsClient {
     }
 
     pub fn download(&self, addr: SocketAddr, url: &NetUrl) -> Result<DownloadResult, HttpsError> {
-        let (status, content_type, _location, body) = self.exchange(addr, NetMethod::Get, url)?;
+        self.download_with_socket(addr, url, |_| Ok(()))
+    }
+
+    fn download_with_socket(
+        &self,
+        addr: SocketAddr,
+        url: &NetUrl,
+        connected: impl FnOnce(&TcpStream) -> Result<(), HttpsError>,
+    ) -> Result<DownloadResult, HttpsError> {
+        let (status, content_type, _location, body) =
+            self.exchange(addr, NetMethod::Get, url, connected)?;
         if status != 200 {
             return Err(HttpsError::HttpStatus(status));
         }
@@ -85,7 +95,8 @@ impl HttpsClient {
         addr: SocketAddr,
         req: &NetRequest,
     ) -> Result<NetResponse, HttpsError> {
-        let (status, _ct, location, body) = self.exchange(addr, req.method, &req.url)?;
+        let (status, _ct, location, body) =
+            self.exchange(addr, req.method, &req.url, |_| Ok(()))?;
         Ok(NetResponse {
             status,
             location,
@@ -98,12 +109,14 @@ impl HttpsClient {
         addr: SocketAddr,
         method: NetMethod,
         url: &NetUrl,
+        connected: impl FnOnce(&TcpStream) -> Result<(), HttpsError>,
     ) -> Result<(u16, Option<String>, Option<String>, Vec<u8>), HttpsError> {
         let server_name = ServerName::try_from(url.host().to_owned())
             .map_err(|_| HttpsError::InvalidCertificate)?;
         let timeout = Duration::from_millis(self.limits.timeout_ms);
         let tcp =
             TcpStream::connect_timeout(&addr, timeout).map_err(|_| HttpsError::TransportFailed)?;
+        connected(&tcp)?;
         tcp.set_read_timeout(Some(timeout))
             .map_err(|_| HttpsError::TransportFailed)?;
         tcp.set_write_timeout(Some(timeout))
@@ -213,6 +226,7 @@ fn download_loopback_http(
     addr: SocketAddr,
     url: &NetUrl,
     limits: HttpsLimits,
+    connected: impl FnOnce(&TcpStream) -> Result<(), HttpsError>,
 ) -> Result<DownloadResult, HttpsError> {
     if !url.is_plain_loopback() || !addr.ip().is_loopback() {
         return Err(HttpsError::TransportFailed);
@@ -220,6 +234,7 @@ fn download_loopback_http(
     let timeout = Duration::from_millis(limits.timeout_ms);
     let mut tcp =
         TcpStream::connect_timeout(&addr, timeout).map_err(|_| HttpsError::TransportFailed)?;
+    connected(&tcp)?;
     tcp.set_read_timeout(Some(timeout))
         .map_err(|_| HttpsError::TransportFailed)?;
     tcp.set_write_timeout(Some(timeout))
@@ -436,21 +451,41 @@ impl HttpsService {
         addr: SocketAddr,
         url: &NetUrl,
     ) -> Result<DownloadResult, HttpsError> {
-        let outcome = if url.is_plain_loopback() {
-            download_loopback_http(addr, url, self.limits)
+        let outcome = self.download_with_socket(addr, url, |_| Ok(()));
+        self.record_download(session, outcome.is_ok());
+        outcome
+    }
+
+    /// Solo configuración de transporte. La contabilidad permanece en el host.
+    pub fn download_client(&self) -> Self {
+        Self {
+            limits: self.limits,
+            trusted_cas: self.trusted_cas.clone(),
+            ..Self::new()
+        }
+    }
+
+    pub fn download_with_socket(
+        &self,
+        addr: SocketAddr,
+        url: &NetUrl,
+        connected: impl FnOnce(&TcpStream) -> Result<(), HttpsError>,
+    ) -> Result<DownloadResult, HttpsError> {
+        if url.is_plain_loopback() {
+            download_loopback_http(addr, url, self.limits, connected)
         } else {
             let refs: Vec<&[u8]> = self.trusted_cas.iter().map(Vec::as_slice).collect();
-            HttpsClient::new(&refs, self.limits).and_then(|client| client.download(addr, url))
-        };
-        match &outcome {
-            Ok(_) => {
-                *self.ok_by_session.entry(session.0).or_insert(0) += 1;
-            }
-            Err(_) => {
-                *self.rejected_by_session.entry(session.0).or_insert(0) += 1;
-            }
+            HttpsClient::new(&refs, self.limits)?.download_with_socket(addr, url, connected)
         }
-        outcome
+    }
+
+    pub fn record_download(&mut self, session: SessionId, ok: bool) {
+        let counts = if ok {
+            &mut self.ok_by_session
+        } else {
+            &mut self.rejected_by_session
+        };
+        *counts.entry(session.0).or_insert(0) += 1;
     }
 
     pub fn range_transport(
@@ -459,13 +494,26 @@ impl HttpsService {
         url: NetUrl,
         total: u64,
     ) -> Result<OwnedRangeTransport, BlockError> {
+        self.range_transport_with_limit(addr, url, total, self.limits.max_download_bytes)
+    }
+
+    pub fn range_transport_with_limit(
+        &self,
+        addr: SocketAddr,
+        url: NetUrl,
+        total: u64,
+        max_download_bytes: usize,
+    ) -> Result<OwnedRangeTransport, BlockError> {
+        let limits = HttpsLimits {
+            max_download_bytes,
+            ..self.limits
+        };
         if url.is_plain_loopback() {
-            return OwnedRangeTransport::new(None, self.limits, addr, url, total);
+            return OwnedRangeTransport::new(None, limits, addr, url, total);
         }
         let refs: Vec<&[u8]> = self.trusted_cas.iter().map(Vec::as_slice).collect();
-        let client =
-            HttpsClient::new(&refs, self.limits).map_err(|_| BlockError::TransportFailed)?;
-        OwnedRangeTransport::new(Some(client.config), self.limits, addr, url, total)
+        let client = HttpsClient::new(&refs, limits).map_err(|_| BlockError::TransportFailed)?;
+        OwnedRangeTransport::new(Some(client.config), limits, addr, url, total)
     }
 
     pub fn fetch_transport(&self) -> OwnedFetchTransport {

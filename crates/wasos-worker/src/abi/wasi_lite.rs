@@ -51,7 +51,7 @@ pub(super) fn is_allowed_wasi_lite_import(
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn fill_csprng(buf: &mut [u8]) -> Result<(), u16> {
+pub(super) fn fill_csprng(buf: &mut [u8]) -> Result<(), u16> {
     let mut offset = 0usize;
     while offset < buf.len() {
         let rem = buf.len() - offset;
@@ -74,11 +74,11 @@ fn fill_csprng(buf: &mut [u8]) -> Result<(), u16> {
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-fn fill_csprng(_buf: &mut [u8]) -> Result<(), u16> {
+pub(super) fn fill_csprng(_buf: &mut [u8]) -> Result<(), u16> {
     Err(wasos_protocol::WASI_ERRNO_NOSYS)
 }
 
-fn check_ptr_range(caller: &mut Caller<'_, AbiHostState>, ptr: i32, len: usize) -> bool {
+pub(super) fn check_ptr_range(caller: &mut Caller<'_, AbiHostState>, ptr: i32, len: usize) -> bool {
     let Some(mem_len) = guest_memory_len(caller) else {
         return false;
     };

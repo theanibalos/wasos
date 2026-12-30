@@ -161,7 +161,11 @@ impl SdlWindow {
                         if k.down && k.scancode == crate::SCANCODE_ESCAPE {
                             out.push(DisplayEvent::CloseSecurityPopover);
                         }
-                    } else if self.loading_spec.is_some() {
+                    } else if self.loading_spec.is_some()
+                        || (self.chrome_ui.loading_progress.is_some()
+                            && k.down
+                            && k.scancode == crate::SCANCODE_ESCAPE)
+                    {
                         if k.down && k.scancode == crate::SCANCODE_ESCAPE {
                             out.push(DisplayEvent::HostDeny);
                         }
@@ -528,6 +532,9 @@ impl SdlWindow {
                                 SecurityPopoverHit::PurgeAot => {
                                     out.push(DisplayEvent::CloseSecurityPopover);
                                     out.push(DisplayEvent::PurgeAotCache);
+                                }
+                                SecurityPopoverHit::PurgeOriginCache => {
+                                    out.push(DisplayEvent::PurgeOriginCache);
                                 }
                                 SecurityPopoverHit::OpenGpuMenu => {
                                     out.push(DisplayEvent::OpenGpuMenu)

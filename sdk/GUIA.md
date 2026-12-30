@@ -210,6 +210,15 @@ Importa los módulos que uses con `use wasos_sdk::{net, resources, local};`. Gua
 - **Recursos de la aplicación**. Para datos publicados con un manifiesto `.wasman`, usa `let mut info = [0u8; 16];` y `resources::info(0, &mut info)`. Si devuelve 1, decodifica identificador y tamaño como dos `u64` little-endian. Pide solo el rango necesario, consulta y cancela las lecturas obsoletas. [Ejemplo progresivo](../examples/progressive/main.rs).
 - **Servidor local**. `local::listen("127.0.0.1", puerto)` requiere consentimiento. Acepta conexiones, lee y envía por partes. Cierra cada conexión y luego el listener. [Ejemplo HTTP](../examples/README.md#un-servidor-en-una-pestaña).
 
+### Carga progresiva de un juego
+
+Organiza el paquete para poder dibujar el menú con el módulo y un índice pequeño. Guarda juntos los datos que necesita la primera escena. Para un archivo con directorio al final, lee primero la cabecera y el directorio, valida cada posición y longitud contra el tamaño del recurso y solicita solo los rangos de la escena. El host verifica los bloques Bao de 64 KiB antes de entregarlos.
+
+- Empieza por el rango que permite jugar. Agrupa datos contiguos hasta 1 MiB por lectura. El límite es un máximo, pedir un MiB para una cabecera pequeña retrasa el primer dibujo.
+- Por defecto hay cuatro lecturas simultáneas por sesión. Conserva un hueco para la interacción si anticipas la escena siguiente. El presupuesto de bytes entregados es de 64 MiB por sesión y 256 MiB globales. También cuenta una lectura desde la caché.
+- Consulta cada solicitud con `read_poll` en los cuadros siguientes. Con `0`, sigue dibujando. Con un valor positivo, procesa solo los bytes recibidos. Con `-4`, revisa las cuotas antes de volver a pedir datos. Al cambiar de escena, cancela solicitudes obsoletas con `read_cancel`.
+- Mide por separado el tiempo hasta el menú y hasta la primera acción jugable, con caché fría y caliente. No dependas de que los datos persistan entre sesiones.
+
 ## Audio y vídeo
 
 Los ejemplos usan los módulos de `wasos_sdk`. Importa `use wasos_sdk::{audio, media};` según necesites.

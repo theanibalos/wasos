@@ -6,6 +6,7 @@ impl Host {
         self.install_https_backend(
             Box::new(HttpsAdapter {
                 inner: wasos_https::HttpsService::default(),
+                range_bytes: wasos_protocol::MAX_BAO_RANGE_BYTES,
             }),
             wasos_https::HttpsService::default(),
         )
@@ -17,12 +18,19 @@ impl Host {
     ) -> Result<(), wasos_protocol::HttpsError> {
         let svc = wasos_https::HttpsService::with_limits(limits)?;
         let provider = wasos_https::HttpsService::with_limits(limits)?;
-        self.install_https_backend(Box::new(HttpsAdapter { inner: svc }), provider)
-            .map_err(|_| wasos_protocol::HttpsError::Unavailable)
+        self.install_https_backend(
+            Box::new(HttpsAdapter {
+                inner: svc,
+                range_bytes: limits.max_download_bytes,
+            }),
+            provider,
+        )
+        .map_err(|_| wasos_protocol::HttpsError::Unavailable)
     }
 }
 
 struct HttpsAdapter {
+    range_bytes: usize,
     inner: wasos_https::HttpsService,
 }
 
@@ -44,6 +52,15 @@ impl crate::HttpsBackend for HttpsAdapter {
         self.inner.download(session, addr, url)
     }
 
+    fn download_task(&self) -> crate::host::DownloadTask {
+        let client = self.inner.download_client();
+        Box::new(move |addr, url, cancel| {
+            client.download_with_socket(addr, url, |tcp| cancel.connected(tcp))
+        })
+    }
+    fn record_download(&mut self, session: wasos_protocol::SessionId, ok: bool) {
+        self.inner.record_download(session, ok);
+    }
     fn range_transport(
         &self,
         addr: std::net::SocketAddr,
@@ -53,7 +70,9 @@ impl crate::HttpsBackend for HttpsAdapter {
         std::sync::Arc<dyn wasos_protocol::RangeTransport + Send + Sync>,
         wasos_protocol::BlockError,
     > {
-        let transport = self.inner.range_transport(addr, url, total)?;
+        let transport =
+            self.inner
+                .range_transport_with_limit(addr, url, total, self.range_bytes)?;
         Ok(std::sync::Arc::new(transport))
     }
 

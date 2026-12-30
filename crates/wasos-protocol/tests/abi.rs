@@ -139,6 +139,7 @@ fn abi_types() {
         gpu_submitted: false,
         pointer_capture: None,
         on_demand: false,
+        memory_bytes: 0,
     };
     assert_eq!(report.events_consumed, 1);
 
@@ -423,6 +424,7 @@ fn nav_request_types() {
         gpu_submitted: false,
         pointer_capture: None,
         on_demand: false,
+        memory_bytes: 0,
     };
     assert!(report.nav_request.is_some());
 

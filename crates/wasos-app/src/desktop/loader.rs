@@ -120,6 +120,7 @@ pub(super) fn load_local_into_tab(
         tab.instance,
     ) {
         Ok(loaded) => {
+            tab.ram_used_bytes = 0;
             tab.instance = Some(loaded.instance);
             tab.origin = loaded.origin;
             tab.label = "Local".to_owned();
@@ -229,6 +230,33 @@ pub(super) fn load_url_into_tab(
             return;
         }
     };
+    finish_url_load(
+        host,
+        content_size,
+        tab,
+        url_hashes,
+        raw_url,
+        record_nav,
+        known_hash,
+        &parsed,
+        addr,
+        None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finish_url_load(
+    host: &Host,
+    content_size: (u32, u32),
+    tab: &mut DesktopTab,
+    url_hashes: &mut BTreeMap<String, ContentHash>,
+    raw_url: &str,
+    record_nav: bool,
+    known_hash: Option<ContentHash>,
+    parsed: &NetUrl,
+    addr: SocketAddr,
+    downloaded: Option<Result<wasos_protocol::DownloadResult, wasos_protocol::HttpsError>>,
+) {
     let (init_w, init_h) = clamp_content_size(content_size.0, content_size.1);
     if !record_nav {
         // En Back/Forward/Reload la generación ya es la actual: liberar la instancia y
@@ -245,27 +273,17 @@ pub(super) fn load_url_into_tab(
         tab.has_gpu_scene = false;
         tab.gpu_scene_dirty = false;
     }
-    let res = if record_nav {
-        host.navigate_and_load_wasm(
-            tab.session,
-            addr,
-            raw_url,
-            init_w,
-            init_h,
-            known_hash,
-            tab.instance,
-        )
-    } else {
-        host.load_wasm_without_nav(
-            tab.session,
-            addr,
-            raw_url,
-            init_w,
-            init_h,
-            known_hash,
-            tab.instance,
-        )
-    };
+    let res = host.load_wasm_inner(
+        tab.session,
+        addr,
+        raw_url,
+        init_w,
+        init_h,
+        known_hash,
+        tab.instance,
+        record_nav,
+        downloaded,
+    );
     match res {
         Ok(loaded) => {
             let kind = if parsed.is_plain_loopback() {
@@ -277,6 +295,7 @@ pub(super) fn load_url_into_tab(
                 LoadSource::Downloaded => "DL",
                 LoadSource::CacheHit => "HIT",
             };
+            tab.ram_used_bytes = 0;
             tab.instance = Some(loaded.instance);
             tab.origin = loaded.origin;
             if tab.label == "Nueva" {
@@ -456,6 +475,7 @@ pub(super) fn open_desktop_tab(
         heavy_profile: false,
         compute_gpu_enabled: false,
         suspended: false,
+        ram_used_bytes: 0,
     })
 }
 

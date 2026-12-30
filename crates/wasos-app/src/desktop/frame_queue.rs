@@ -91,13 +91,8 @@ impl TabFrameQueue {
 
 pub(super) enum TabFrameOutcome {
     Idle,
-    Stepped {
-        inst: wasos_protocol::AbiInstanceId,
-        report: AbiFrameReport,
-    },
-    TabFailed {
-        cleared_confirm: bool,
-    },
+    Stepped { report: AbiFrameReport },
+    TabFailed { cleared_confirm: bool },
     GlobalUnavailable(AbiError),
 }
 
@@ -108,10 +103,10 @@ pub(super) fn step_active_tab_frame(
     now: u64,
     pending_confirm: &mut Option<PendingHostConfirm>,
 ) -> TabFrameOutcome {
-    let Some(inst) = tab.instance else {
+    if tab.instance.is_none() {
         tab.pending_resize = None;
         return TabFrameOutcome::Idle;
-    };
+    }
     let extra: Vec<AbiEvent> = tab
         .pending_resize
         .take()
@@ -126,7 +121,7 @@ pub(super) fn step_active_tab_frame(
         .unwrap_or_default();
     match host.step_tab_frame_isolated(tab.session, &mut tab.instance, tab.surface, dt, now, &extra)
     {
-        Ok(Some(report)) => TabFrameOutcome::Stepped { inst, report },
+        Ok(Some(report)) => TabFrameOutcome::Stepped { report },
         Ok(None) => TabFrameOutcome::Idle,
         Err(AbiError::Unavailable) => TabFrameOutcome::GlobalUnavailable(AbiError::Unavailable),
         Err(err) => {

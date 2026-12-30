@@ -123,6 +123,7 @@ impl Host {
             known_hash,
             prev_instance,
             true,
+            None,
         )
     }
 
@@ -146,11 +147,41 @@ impl Host {
             known_hash,
             prev_instance,
             false,
+            None,
         )
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn navigation_download(
+        &self,
+        session: SessionId,
+        url: &NetUrl,
+        known: Option<ContentHash>,
+    ) -> Result<Option<super::DownloadTask>, LoadError> {
+        if !self.sessions.borrow().contains_key(&session.0) {
+            return Err(LoadError::Unavailable);
+        }
+        match self.session_egress_mode(session) {
+            wasos_protocol::EgressMode::Airgap => return Err(LoadError::ForbiddenDestination),
+            wasos_protocol::EgressMode::LoopbackOnly
+                if !super::net::is_strict_loopback_net_url(url) || !url.is_plain_loopback() =>
+            {
+                return Err(LoadError::ForbiddenDestination);
+            }
+            _ => {}
+        }
+        let origin = Self::origin_for_url(url)?;
+        AppRoute::parse(url.path_and_query()).map_err(LoadError::Nav)?;
+        let https = self.https.borrow();
+        let (_, backend) = https.as_ref().ok_or(LoadError::Unavailable)?;
+        if known.is_some_and(|hash| self.cache_get(&origin, hash).is_ok()) {
+            return Ok(None);
+        }
+        Ok(Some(backend.download_task()))
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn load_wasm_inner(
+    pub(crate) fn load_wasm_inner(
         &self,
         session: SessionId,
         addr: SocketAddr,
@@ -160,6 +191,7 @@ impl Host {
         known_hash: Option<ContentHash>,
         prev_instance: Option<AbiInstanceId>,
         record_nav: bool,
+        downloaded: Option<Result<wasos_protocol::DownloadResult, HttpsError>>,
     ) -> Result<LoadedWasmApp, LoadError> {
         if self.https.borrow().is_none()
             || self.nav.borrow().is_none()
@@ -201,12 +233,22 @@ impl Host {
             }
         }
 
-        let (bytes, hash, source) = match known_hash {
-            Some(expected_hash) => match self.cache_get(&origin, expected_hash) {
-                Ok(cached) => (cached, expected_hash, LoadSource::CacheHit),
-                Err(_) => self.download_and_cache(session, addr, &url, &origin)?,
-            },
-            None => self.download_and_cache(session, addr, &url, &origin)?,
+        let (bytes, hash, source) = if let Some(result) = downloaded {
+            self.https
+                .borrow_mut()
+                .as_mut()
+                .ok_or(LoadError::Unavailable)?
+                .1
+                .record_download(session, result.is_ok());
+            self.cache_download(session, &origin, result.map_err(LoadError::Https)?)?
+        } else {
+            match known_hash {
+                Some(expected_hash) => match self.cache_get(&origin, expected_hash) {
+                    Ok(cached) => (cached, expected_hash, LoadSource::CacheHit),
+                    Err(_) => self.download_and_cache(session, addr, &url, &origin)?,
+                },
+                None => self.download_and_cache(session, addr, &url, &origin)?,
+            }
         };
 
         let bytes_len = bytes.len();
@@ -504,6 +546,15 @@ impl Host {
         let dl = self
             .https_download(session, addr, url)
             .map_err(LoadError::Https)?;
+        self.cache_download(session, origin, dl)
+    }
+
+    fn cache_download(
+        &self,
+        session: SessionId,
+        origin: &VerifiedOrigin,
+        dl: wasos_protocol::DownloadResult,
+    ) -> Result<(Vec<u8>, ContentHash, LoadSource), LoadError> {
         let hash = sha256(&dl.body);
         match self.cache_put_verified_evicting(session, origin, hash, dl.body.clone()) {
             Ok(_) | Err(wasos_protocol::CacheError::QuotaExceeded) => {}

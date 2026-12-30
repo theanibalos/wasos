@@ -149,7 +149,7 @@ El listado empieza con el número de entradas `u32`. Cada una incluye tipo `u8` 
 | `resources::read_poll(req_id: i64, out: &mut [u8]) -> i32` | `resource_read_poll` | 0 pendiente, positivo indica bytes leídos. Reserva espacio para el rango completo. |
 | `resources::read_cancel(req_id: i64) -> i32` | `resource_read_cancel` | Cancela una lectura obsoleta. |
 
-**Importante**. La ABI de `resource_info` recibe un puntero sin longitud. En esta versión el SDK pasa el puntero sin comprobar la capacidad del slice. Usa `[0u8; 16]` aunque solo consultes el identificador.
+**Importante**. La ABI de `resource_info` recibe un puntero sin longitud. El SDK devuelve `-2` si el destino tiene menos de 16 bytes. Usa `[0u8; 16]` aunque solo consultes el identificador.
 
 ## Audio
 

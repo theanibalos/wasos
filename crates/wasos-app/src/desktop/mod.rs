@@ -3,13 +3,14 @@ mod frame_queue;
 mod gpu_menu;
 mod loader;
 mod modals;
+mod navigation;
 mod tab_budget;
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 use aot_cache::enable_default_aot_cache_at;
-use aot_cache::{default_aot_cache_dir, enable_default_aot_cache};
+use aot_cache::{default_aot_cache_dir, enable_default_aot_cache, enable_default_blocks_cache};
 use frame_queue::{
     FrameClock, FrameStats, TabFrameOutcome, can_wait_for_input, defer_background, frame_delay_ms,
     record_tab_gpu_fault, step_active_tab_frame,
@@ -256,8 +257,10 @@ fn run_window_once(
     let mut address_editor = wasos_display::AddressEditor::new();
     let mut pending_confirm: Option<PendingHostConfirm> = None;
     let mut loading_job: Option<ActiveLoadingJob> = None;
+    let mut navigation = navigation::Navigation::new();
     let mut active_pick: Option<ActiveNativePick> = None;
     enable_default_aot_cache(&host);
+    enable_default_blocks_cache(&host);
     let mut last_opened_pick_id: Option<wasos_protocol::FilePickRequestId> = None;
     let mut active_ime_composing = false;
     let mut aot_flash_until_ms: Option<u64> = None;
@@ -367,6 +370,34 @@ fn run_window_once(
         let frame_start = std::time::Instant::now();
         wait_for_input = false;
         for ev in events {
+            if navigation.active() {
+                match &ev {
+                    DisplayEvent::NavReload | DisplayEvent::HostDeny => {
+                        navigation.cancel();
+                        continue;
+                    }
+                    DisplayEvent::SwitchTab(_)
+                    | DisplayEvent::SwitchTabNext
+                    | DisplayEvent::SwitchTabPrev
+                    | DisplayEvent::NewTab
+                    | DisplayEvent::DuplicateTab
+                    | DisplayEvent::CloseActiveTab
+                    | DisplayEvent::NavBack
+                    | DisplayEvent::NavForward
+                    | DisplayEvent::FocusAddressBar
+                    | DisplayEvent::ToggleAirgap
+                    | DisplayEvent::SetEgressMode(_)
+                    | DisplayEvent::ToggleWasiLite
+                    | DisplayEvent::ToggleComputeGpu
+                    | DisplayEvent::ToggleHostDialog
+                    | DisplayEvent::PurgeAotCache
+                    | DisplayEvent::ErrorCardRetry
+                    | DisplayEvent::ErrorCardAllowNetwork
+                    | DisplayEvent::ToastAction => navigation.cancel(),
+                    DisplayEvent::CloseTab(idx) if *idx == active_idx => navigation.cancel(),
+                    _ => {}
+                }
+            }
             match ev {
                 DisplayEvent::Quit => {
                     if let Some(job) = loading_job.take() {
@@ -803,6 +834,27 @@ fn run_window_once(
                         let _ = host.enter_host_dialog();
                     }
                 }
+                DisplayEvent::PurgeOriginCache => {
+                    let origin = tabs[active_idx].origin.clone();
+                    match host.clear_blocks_disk_cache_origin(&origin) {
+                        Ok(removed) => {
+                            tabs[active_idx].alert = Some(format!(
+                                "CACHÉ PURGADA ({}): {removed} bloques eliminados",
+                                origin.as_str()
+                            ));
+                        }
+                        Err(err) => {
+                            tabs[active_idx].alert = Some(format!("ERROR PURGANDO CACHÉ: {err:?}"));
+                        }
+                    }
+                    if security_popover_open {
+                        window.set_security_popover(Some(build_security_popover_spec(
+                            &host,
+                            &tabs[active_idx],
+                            &bg_scheduler,
+                        )));
+                    }
+                }
                 DisplayEvent::SwitchTabNext => {
                     if tabs.len() > 1 {
                         active_ime_composing = false;
@@ -1026,15 +1078,7 @@ fn run_window_once(
                             let prev_origin = tabs[active_idx].origin.clone();
                             if is_web_url(&submitted) {
                                 let known = url_hashes.get(&submitted).copied();
-                                load_url_into_tab(
-                                    &host,
-                                    csize,
-                                    &mut tabs[active_idx],
-                                    &mut url_hashes,
-                                    &submitted,
-                                    true,
-                                    known,
-                                );
+                                navigation.start(&host, &mut tabs[active_idx], submitted, known);
                             } else {
                                 load_local_into_tab(
                                     &host,
@@ -1157,20 +1201,7 @@ fn run_window_once(
                         match confirm {
                             PendingHostConfirm::ExternalNav(target_url) => {
                                 let known = url_hashes.get(&target_url).copied();
-                                let csize = window.content_size();
-                                let prev_origin = tabs[active_idx].origin.clone();
-                                load_url_into_tab(
-                                    &host,
-                                    csize,
-                                    &mut tabs[active_idx],
-                                    &mut url_hashes,
-                                    &target_url,
-                                    true,
-                                    known,
-                                );
-                                if tabs[active_idx].origin != prev_origin {
-                                    bg_scheduler.set_pinned(tabs[active_idx].tab, false);
-                                }
+                                navigation.start(&host, &mut tabs[active_idx], target_url, known);
                             }
                             PendingHostConfirm::LocalPort(port) => {
                                 match host.allow_local_port(tabs[active_idx].session, port) {
@@ -1586,6 +1617,19 @@ fn run_window_once(
             }
         }
 
+        let previous_origin = tabs[active_idx].origin.clone();
+        if navigation.poll(
+            &host,
+            &mut tabs[active_idx],
+            window.content_size(),
+            &mut url_hashes,
+        ) {
+            if tabs[active_idx].origin != previous_origin {
+                bg_scheduler.set_pinned(tabs[active_idx].tab, false);
+            }
+            continue;
+        }
+
         if let Some(job) = loading_job.as_ref() {
             let elapsed_ms = job.started_at.elapsed().as_millis() as u64;
             let mib = job.size_bytes as f64 / (1024.0 * 1024.0);
@@ -1610,7 +1654,7 @@ fn run_window_once(
         let active_tab_id = tabs[active_idx].tab;
         if tabs[active_idx].gpu_halted {
             tabs[active_idx].pending_resize = None;
-        } else if bg_scheduler.should_step(active_tab_id, true, now) {
+        } else if !navigation.active() && bg_scheduler.should_step(active_tab_id, true, now) {
             let input_start = measure.then(std::time::Instant::now);
             host.set_gamepad_states(window.gamepad_states());
             if window.take_clipboard_update() {
@@ -1631,8 +1675,9 @@ fn run_window_once(
             guest_us = before.map_or(0, |t| t.elapsed().as_micros() as u64);
             match outcome {
                 TabFrameOutcome::Idle => {}
-                TabFrameOutcome::Stepped { inst, report } => {
+                TabFrameOutcome::Stepped { report } => {
                     active_stepped = true;
+                    tabs[active_idx].ram_used_bytes = report.memory_bytes;
                     if let Some(dirty_text) = host.take_clipboard_dirty() {
                         let _ = window.set_clipboard_text(&dirty_text);
                     }
@@ -1659,24 +1704,8 @@ fn run_window_once(
                         ) {
                             Ok(NavDecision::LoadSameOrigin { target_url, .. }) => {
                                 let known = url_hashes.get(&target_url).copied();
-                                let csize = window.content_size();
-                                let prev_origin = tabs[active_idx].origin.clone();
-                                load_url_into_tab(
-                                    &host,
-                                    csize,
-                                    &mut tabs[active_idx],
-                                    &mut url_hashes,
-                                    &target_url,
-                                    true,
-                                    known,
-                                );
-                                if tabs[active_idx].origin != prev_origin {
-                                    bg_scheduler.set_pinned(tabs[active_idx].tab, false);
-                                }
-                                // No mezclar un frame anterior con la identidad del nuevo destino.
-                                if tabs[active_idx].instance != Some(inst) {
-                                    continue;
-                                }
+                                window.set_mouse_captured(false);
+                                navigation.start(&host, &mut tabs[active_idx], target_url, known);
                             }
                             Ok(NavDecision::RequireHostConfirmation { target_url, .. }) => {
                                 let confirm = PendingHostConfirm::ExternalNav(target_url);
@@ -1886,11 +1915,13 @@ fn run_window_once(
             pressed: None,
             can_go_back: host.nav_can_go_back(active.session),
             can_go_forward: host.nav_can_go_forward(active.session),
-            loading_progress: loading_job.as_ref().map(|j| {
-                let cycle = ((j.started_at.elapsed().as_millis() % 1800) as f32) / 1800.0;
-                0.15 + 0.70 * (0.5 - 0.5 * (cycle * 2.0 * std::f32::consts::PI).cos())
+            loading_progress: navigation.progress().or_else(|| {
+                loading_job.as_ref().map(|j| {
+                    let cycle = ((j.started_at.elapsed().as_millis() % 1800) as f32) / 1800.0;
+                    0.15 + 0.70 * (0.5 - 0.5 * (cycle * 2.0 * std::f32::consts::PI).cos())
+                })
             }),
-            aot_flash,
+            aot_flash: if navigation.active() { 0.0 } else { aot_flash },
             ui_scale: window.ui_scale(),
             tab_meta,
             popover_open: security_popover_open,
@@ -1949,7 +1980,10 @@ fn run_window_once(
         }
         let media_gpu = host.media_has_active_gpu_playback(active.session);
         let gpu_dirty = active.gpu_scene_dirty;
-        let animating = window.is_animating(now_ms) || aot_flash > 0.01 || loading_job.is_some();
+        let animating = window.is_animating(now_ms)
+            || aot_flash > 0.01
+            || loading_job.is_some()
+            || navigation.active();
         let gpu_frame_key = (
             active.session,
             active.instance,
@@ -1963,7 +1997,7 @@ fn run_window_once(
             (
                 bar.egress_mode,
                 bar.background_pinned,
-                pending_confirm.is_some() || loading_job.is_some(),
+                pending_confirm.is_some() || loading_job.is_some() || navigation.active(),
                 active_chrome_ui.can_go_back,
                 active_chrome_ui.can_go_forward,
             ),
@@ -1996,7 +2030,8 @@ fn run_window_once(
             || gpu_dirty
             || chrome_changed
             || media_advanced
-            || loading_job.is_some();
+            || loading_job.is_some()
+            || navigation.active();
         let chrome = (gpu_local && need_gpu_render).then(|| {
             wasos_display::render_chrome_rgba_with_ui(
                 w,

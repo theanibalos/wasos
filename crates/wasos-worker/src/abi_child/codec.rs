@@ -528,6 +528,7 @@ pub(super) fn encode_frame_report_with_shm(
         Some(false) => 1,
         Some(true) => 2,
     });
+    out.extend_from_slice(&report.memory_bytes.to_le_bytes());
     if out.len() > MAX_ABI_IPC_BYTES {
         return Err(invalid_data("reporte de frame excede límite IPC"));
     }
@@ -663,6 +664,10 @@ pub(super) fn decode_frame_report_with_shm(
         2 => Some(true),
         _ => return Err(invalid_data("bandera pointer_capture inválida")),
     };
+    let memory_bytes = c.read_u64()?;
+    if memory_bytes > limits.max_memory_bytes as u64 {
+        return Err(invalid_data("memoria lineal fuera de cuota"));
+    }
     c.finish()?;
     Ok(AbiFrameReport {
         presented,
@@ -672,5 +677,6 @@ pub(super) fn decode_frame_report_with_shm(
         gpu_submitted,
         pointer_capture,
         on_demand,
+        memory_bytes,
     })
 }

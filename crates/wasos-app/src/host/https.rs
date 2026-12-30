@@ -13,6 +13,40 @@ pub struct HttpsStats {
     pub total_rejected: usize,
 }
 
+pub(crate) type DownloadTask = Box<
+    dyn FnOnce(SocketAddr, &NetUrl, &DownloadCancel) -> Result<DownloadResult, HttpsError> + Send,
+>;
+
+#[derive(Default)]
+pub(crate) struct DownloadCancel {
+    cancelled: std::sync::atomic::AtomicBool,
+    socket: std::sync::OnceLock<std::net::TcpStream>,
+}
+
+#[allow(dead_code)]
+impl DownloadCancel {
+    pub(crate) fn check(&self) -> Result<(), HttpsError> {
+        if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            Err(HttpsError::Unavailable)
+        } else {
+            Ok(())
+        }
+    }
+    pub(crate) fn connected(&self, tcp: &std::net::TcpStream) -> Result<(), HttpsError> {
+        self.socket
+            .set(tcp.try_clone().map_err(|_| HttpsError::TransportFailed)?)
+            .map_err(|_| HttpsError::Unavailable)?;
+        self.check()
+    }
+    pub(crate) fn cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+        if let Some(socket) = self.socket.get() {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
 #[allow(dead_code)]
 pub(crate) trait HttpsBackend {
     fn add_trusted_ca_der(&mut self, der: Vec<u8>) -> Result<(), HttpsError>;
@@ -23,6 +57,8 @@ pub(crate) trait HttpsBackend {
         addr: SocketAddr,
         url: &NetUrl,
     ) -> Result<DownloadResult, HttpsError>;
+    fn download_task(&self) -> DownloadTask;
+    fn record_download(&mut self, session: SessionId, ok: bool);
     fn range_transport(
         &self,
         addr: SocketAddr,

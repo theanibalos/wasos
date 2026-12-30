@@ -12,6 +12,7 @@ unsafe extern "C" {
     pub fn input_capture(enable: i32) -> i32;
     pub fn gamepad_state(pad: i32, out_ptr: i32) -> i32;
     pub fn time_now_ms() -> i64;
+    pub fn random_get(buf_ptr: i32, buf_len: i32) -> i32;
     pub fn log(ptr: i32, len: i32) -> i32;
     pub fn nav_request(ptr: i32, len: i32, mode: i32) -> i32;
 

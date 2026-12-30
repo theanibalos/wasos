@@ -292,6 +292,21 @@ pub fn time_now_ms() -> i64 {
     }
 }
 
+/// Rellena `dst` con bytes aleatorios criptográficos del host (máx. 64 KiB por llamada).
+///
+/// Devuelve el número de bytes escritos o un código negativo si la petición es inválida.
+pub fn random_get(dst: &mut [u8]) -> i32 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        unsafe { raw::random_get(dst.as_mut_ptr() as i32, dst.len() as i32) }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = dst;
+        -3
+    }
+}
+
 /// Escribe un mensaje UTF-8 en el log de diagnóstico del host.
 pub fn log(msg: &str) -> i32 {
     let bytes = msg.as_bytes();
@@ -977,6 +992,10 @@ pub mod net {
 /// Recursos verificados empaquetados con `.wasman` (`resource_*`).
 pub mod resources {
     pub fn info(index: i32, out: &mut [u8]) -> i32 {
+        // resource_info escribe dos u64 y su firma no incluye la capacidad.
+        if out.len() < 16 {
+            return -2;
+        }
         #[cfg(target_arch = "wasm32")]
         {
             unsafe { super::raw::resource_info(index, out.as_mut_ptr() as i32) }
@@ -1987,6 +2006,14 @@ mod tests {
         assert_eq!(max_active.load(Ordering::Acquire), 1);
         assert_eq!(active.load(Ordering::Acquire), 0);
         assert!(cell.with_mut(|v| *v) > 0);
+    }
+
+    #[test]
+    fn sdk_resource_info_capacity() {
+        let mut bytes = [0x55; 16];
+        assert_eq!(super::resources::info(0, &mut bytes[..15]), -2);
+        assert_eq!(bytes, [0x55; 16]);
+        assert_eq!(super::resources::info(0, &mut bytes), -1);
     }
 
     #[test]

@@ -3,7 +3,8 @@
 use super::{AbiHostState, guest_read_vec, guest_write_slice};
 use wasmtime::{Caller, Linker};
 use wasos_protocol::{
-    ABI_EVENT_BYTES, ABI_MAX_NAV_BYTES, ABI_MODULE, AbiError, AbiEventKind, AbiNavRequest, NavMode,
+    ABI_EVENT_BYTES, ABI_MAX_NAV_BYTES, ABI_MAX_RANDOM_BYTES, ABI_MODULE, AbiError, AbiEventKind,
+    AbiNavRequest, NavMode,
 };
 
 pub(super) fn register_core_hostcalls(linker: &mut Linker<AbiHostState>) -> Result<(), AbiError> {
@@ -99,6 +100,38 @@ pub(super) fn register_core_hostcalls(linker: &mut Linker<AbiHostState>) -> Resu
             "time_now_ms",
             |caller: Caller<'_, AbiHostState>| -> i64 {
                 caller.data().now_ms.min(i64::MAX as u64) as i64
+            },
+        )
+        .map_err(|_| AbiError::ExecutionFailed)?;
+
+    linker
+        .func_wrap(
+            ABI_MODULE,
+            "random_get",
+            |mut caller: Caller<'_, AbiHostState>, buf_ptr: i32, buf_len: i32| -> i32 {
+                let Ok(len) = usize::try_from(buf_len) else {
+                    return -2;
+                };
+                if len > ABI_MAX_RANDOM_BYTES {
+                    return -1;
+                }
+                if !super::wasi_lite::check_ptr_range(&mut caller, buf_ptr, len) {
+                    return -2;
+                }
+                if len == 0 {
+                    return 0;
+                }
+                let mut tmp = vec![0u8; len];
+                if super::wasi_lite::fill_csprng(&mut tmp).is_err() {
+                    tmp.fill(0);
+                    return -3;
+                }
+                let ok = guest_write_slice(&mut caller, buf_ptr, &tmp);
+                tmp.fill(0);
+                if !ok {
+                    return -2;
+                }
+                len as i32
             },
         )
         .map_err(|_| AbiError::ExecutionFailed)?;

@@ -115,7 +115,7 @@ fn wait_poll(
 
 #[test]
 fn async_multiblock_and_stop() {
-    let data: Vec<u8> = (0..150_000u32)
+    let data: Vec<u8> = (0..1_048_577u32)
         .map(|i| (i.wrapping_mul(13)) as u8)
         .collect();
     let url = NetUrl::parse_https("https://cdn.example/big.bao").unwrap();
@@ -142,16 +142,49 @@ fn async_multiblock_and_stop() {
         )
         .unwrap();
 
-    // Cruza la frontera de 64 KiB y el segundo bloque de 64 KiB (3 bloques totales).
+    let oversize = ByteRange::new(0, 1024 * 1024).unwrap();
+    assert_eq!(
+        reader.start_verified_read(s1, &origin, g1, res, oversize),
+        Err(BlockError::QuotaExceeded)
+    );
+    assert_eq!(mock.calls.load(Ordering::Acquire), 0);
+    assert_eq!(reader.reserved_bytes(), 0);
+
+    // Cruza la frontera de 64 KiB y el segundo bloque de 64 KiB (3 bloques contiguos coalescidos en 1 petición Range).
     let range = ByteRange::new(65_500, 131_100).unwrap();
     let req = reader
         .start_verified_read(s1, &origin, g1, res, range)
         .unwrap();
     let got = wait_poll(&mut reader, s1, &origin, g1, req).unwrap();
     assert_eq!(got, &data[65_500..=131_100]);
-    assert_eq!(mock.calls.load(Ordering::Acquire), 3);
+    assert_eq!(mock.calls.load(Ordering::Acquire), 1);
     assert_eq!(reader.session_bytes(s1), range.len() as usize);
     assert_eq!(reader.inflight_reads(), 0);
+    assert_eq!(reader.reserved_bytes(), 0);
+
+    let full = ByteRange::new(0, 1_048_575).unwrap();
+    let large = reader
+        .start_verified_read(s1, &origin, g1, res, full)
+        .unwrap();
+    assert_eq!(
+        wait_poll(&mut reader, s1, &origin, g1, large).unwrap(),
+        &data[..1_048_576]
+    );
+    assert_eq!(
+        mock.calls.load(Ordering::Acquire),
+        2,
+        "una sola petición para los 16 bloques con sus pruebas"
+    );
+    let charged = reader.session_bytes(s1);
+    mock.corrupt.store(true, Ordering::Release);
+    let broken = reader
+        .start_verified_read(s1, &origin, g1, res, full)
+        .unwrap();
+    assert!(matches!(
+        wait_poll(&mut reader, s1, &origin, g1, broken),
+        Err(BlockError::HashMismatch)
+    ));
+    assert_eq!(reader.session_bytes(s1), charged);
     assert_eq!(reader.reserved_bytes(), 0);
 
     // Segundo poll falla con NotFound.

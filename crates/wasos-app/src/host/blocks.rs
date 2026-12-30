@@ -325,6 +325,19 @@ impl Host {
         backend.cancel_verified_prefetch(session, request)
     }
 
+    /// Guarda hasta 448 bloques y sus pruebas por origen sin ampliar la cuota
+    /// global de 32 MiB y 512 entradas. El directorio privado lo prepara la UI.
+    pub fn enable_desktop_blocks_disk_cache(&self, root: &Path) -> Result<(), BlockError> {
+        self.enable_blocks_disk_cache(
+            root,
+            BlockDiskCacheLimits {
+                max_bytes_per_origin: 30 * 1024 * 1024,
+                max_entries_per_origin: 448,
+                ..BlockDiskCacheLimits::default()
+            },
+        )
+    }
+
     pub fn enable_blocks_disk_cache(
         &self,
         root: &Path,

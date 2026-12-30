@@ -276,6 +276,19 @@ pub(super) fn build_security_popover_spec(
         .unwrap_or(false);
     let aot_cache_enabled = !std::env::var_os("WASOS_NO_AOT_CACHE").is_some_and(|v| v == "1")
         && default_aot_cache_dir().is_some();
+    let block_cache_enabled = !std::env::var_os("WASOS_NO_BLOCK_CACHE").is_some_and(|v| v == "1")
+        && host.blocks_disk_cache_stats().ok().flatten().is_some();
+    let tab_ram_bytes = host
+        .session_abi_limits(tab.session)
+        .map(|l| l.max_memory_bytes as u64)
+        .unwrap_or(wasos_protocol::ABI_DEFAULT_MEMORY_BYTES as u64);
+    let tab_vram_bytes = host.gpu_session_vram_bytes(tab.session).unwrap_or(0) as u64;
+    let origin_cache_bytes = if block_cache_enabled {
+        host.blocks_disk_cache_origin_bytes(&tab.origin)
+            .unwrap_or(0)
+    } else {
+        0
+    };
     wasos_display::SecurityPopoverSpec {
         origin_display: tab.origin.as_str().to_owned(),
         connection_label,
@@ -287,6 +300,11 @@ pub(super) fn build_security_popover_spec(
         wasi_lite_enabled,
         compute_gpu_enabled: tab.compute_gpu_enabled,
         aot_cache_enabled,
+        block_cache_enabled,
+        tab_ram_used_bytes: tab.ram_used_bytes,
+        tab_ram_bytes,
+        tab_vram_bytes,
+        origin_cache_bytes,
         gpu_available: host.is_gpu_process(),
         gpu_rows: None,
     }

@@ -676,6 +676,19 @@ mod tests {
         assert_eq!(step_rep.header.op, OP_REP_FRAME_OK);
         assert_eq!(step_rep.header.correlation_id, 2);
         let report = decode_frame_report(&step_rep.payload, &limits, 0, false).unwrap();
+        let mut payload = step_rep.payload;
+        let end = payload.len() - 8;
+        assert!(decode_frame_report(&payload[..end], &limits, 0, false).is_err());
+        let max = limits.max_memory_bytes as u64;
+        payload[end..].copy_from_slice(&max.to_le_bytes());
+        assert_eq!(
+            decode_frame_report(&payload, &limits, 0, false)
+                .unwrap()
+                .memory_bytes,
+            max
+        );
+        payload[end..].copy_from_slice(&(max + 1).to_le_bytes());
+        assert!(decode_frame_report(&payload, &limits, 0, false).is_err());
         assert_eq!(report.events_consumed, 0);
 
         let destroy_rep = read_frame(&mut cursor).unwrap().unwrap();

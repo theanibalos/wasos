@@ -783,6 +783,11 @@ mod tests {
             wasi_lite_enabled: false,
             compute_gpu_enabled: false,
             aot_cache_enabled: false,
+            block_cache_enabled: false,
+            tab_ram_used_bytes: 0,
+            tab_ram_bytes: 64 * 1024 * 1024,
+            tab_vram_bytes: 0,
+            origin_cache_bytes: 0,
             gpu_available: true,
             gpu_rows: None,
         };

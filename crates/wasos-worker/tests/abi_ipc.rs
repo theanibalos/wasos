@@ -111,7 +111,7 @@ fn abi_rpc_roundtrip() {
     .unwrap();
     let destroy_bytes = destroy.encode().unwrap();
     let expected_destroy: [u8; 20] = [
-        0x01, 0x00, // version = 1
+        0x02, 0x00, // version = 2
         0x01, // class = Control
         0x01, // kind = HostCommand
         0x03, 0x00, // op = OP_DESTROY (3)
@@ -133,7 +133,7 @@ fn abi_rpc_roundtrip() {
     .unwrap();
     let call_bytes = call.encode().unwrap();
     let expected_call: [u8; 24] = [
-        0x01, 0x00, // version = 1
+        0x02, 0x00, // version = 2
         0x01, // class = Control
         0x03, // kind = BridgeCall
         0x01, 0x01, // op = 0x0101
@@ -156,7 +156,7 @@ fn abi_rpc_roundtrip() {
     .unwrap();
     let reply_bytes = reply.encode().unwrap();
     let expected_reply: [u8; 22] = [
-        0x01, 0x00, // version = 1
+        0x02, 0x00, // version = 2
         0x01, // class = Control
         0x04, // kind = BridgeReply
         0x01, 0x01, // op = 0x0101
@@ -201,7 +201,7 @@ fn abi_rpc_roundtrip() {
 #[test]
 fn abi_rpc_malformed_attack() {
     // Versiones no soportadas.
-    for bad_ver in [0u16, 2u16] {
+    for bad_ver in [0u16, 1u16, 3u16] {
         let raw = make_raw_header(bad_ver, 1, 1, 1, 0, 1, 0);
         assert_eq!(
             AbiRpcHeader::decode(&raw),
@@ -368,14 +368,14 @@ def read_frame():
     return (cls, kind, op, corr, payload)
 
 def write_frame(op, corr, payload=b''):
-    hdr = struct.pack('<HBBHHQI', 1, 1, 2, op, 0, corr, len(payload))
+    hdr = struct.pack('<HBBHHQI', 2, 1, 2, op, 0, corr, len(payload))
     out.write(hdr)
     if payload:
         out.write(payload)
     out.flush()
 
 mode = 0
-empty_report = b'\x00' * 12
+empty_report = b'\x00' * 20
 while True:
     frame = read_frame()
     if frame is None:
@@ -387,7 +387,7 @@ while True:
     elif op == 2:  # OP_STEP
         if mode == 2:
             # Envía solo 8 bytes de cabecera (fragmento) y se cuelga.
-            out.write(b'\x01\x00\x01\x02\x02\x00\x00\x00')
+            out.write(b'\x02\x00\x01\x02\x02\x00\x00\x00')
             out.flush()
             time.sleep(30)
         else:
@@ -605,7 +605,7 @@ def read_frame():
     return (cls, kind, op, corr, payload)
 
 def write_frame(kind, op, corr, payload=b''):
-    hdr = struct.pack('<HBBHHQI', 1, 1, kind, op, 0, corr, len(payload))
+    hdr = struct.pack('<HBBHHQI', 2, 1, kind, op, 0, corr, len(payload))
     out.write(hdr)
     if payload:
         out.write(payload)
@@ -619,7 +619,7 @@ def bridge_call(op, corr, payload=b''):
     return rep
 
 mode = 0
-empty_report = b'\x00' * 12
+empty_report = b'\x00' * 20
 while True:
     frame = read_frame()
     if frame is None:

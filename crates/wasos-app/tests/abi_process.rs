@@ -844,7 +844,7 @@ fn abi_child_forged_gesture_attack() {
             },
         };
 
-        // Parte A: hijo hostil Python hablando RPC v1 intentando inventar gesto,
+        // Parte A: hijo hostil Python hablando RPC v2 intentando inventar gesto,
         // reutilizar turno o actuar tras perder foco.
         struct ProbeDispatcher<'a> {
             activation: &'a RefCell<AbiTurnActivation>,
@@ -883,14 +883,14 @@ def read_frame():
     payload = read_exact(plen) if plen else b''
     return (kind, op, corr, payload)
 def write_frame(kind, op, corr, payload=b''):
-    sys.stdout.buffer.write(HDR.pack(1, 1, kind, op, 0, corr, len(payload)))
+    sys.stdout.buffer.write(HDR.pack(2, 1, kind, op, 0, corr, len(payload)))
     if payload:
         sys.stdout.buffer.write(payload)
     sys.stdout.buffer.flush()
 def forged_nav_report():
     nav = b'/forged'
-    # events_consumed=0, gpu_submitted=0, presented=None(0), logs=0, nav=SameOrigin(1), Push(0), len, nav, pointer_capture=None(0)
-    return struct.pack('<IBBI', 0, 0, 0, 0) + b'\x01\x00' + struct.pack('<I', len(nav)) + nav + b'\x00'
+    # events_consumed=0, gpu_submitted=0, presented=None(0), logs=0, nav=SameOrigin(1), Push(0), len, nav, pointer_capture=None(0), memory_bytes=0
+    return struct.pack('<IBBI', 0, 0, 0, 0) + b'\x01\x00' + struct.pack('<I', len(nav)) + nav + b'\x00' + struct.pack('<Q', 0)
 
 bcorr = 100
 while True:

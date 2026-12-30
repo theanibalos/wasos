@@ -35,6 +35,13 @@ pub(crate) struct InFlightRead {
     pub(crate) _demand_ticket: DemandTicket,
 }
 
+fn append_range_slice(out: &mut Vec<u8>, range: ByteRange, block_start: u64, block_bytes: &[u8]) {
+    let block_end = block_start + (block_bytes.len() as u64) - 1;
+    let copy_start = range.start.max(block_start) - block_start;
+    let copy_end = range.end.min(block_end) - block_start;
+    out.extend_from_slice(&block_bytes[copy_start as usize..=copy_end as usize]);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fetch_and_verify_range(
     owner: SessionId,
@@ -55,8 +62,12 @@ fn fetch_and_verify_range(
     let first_block = range.start / BLOCK;
     let last_block = range.end / BLOCK;
     let mut out = Vec::with_capacity(total_len);
+    let wire_limit = transport
+        .max_range_bytes()
+        .min(wasos_protocol::MAX_BAO_RANGE_BYTES) as u64;
+    let mut block_idx = first_block;
 
-    for block_idx in first_block..=last_block {
+    while block_idx <= last_block {
         if cancel.load(Ordering::Acquire) {
             return Err(BlockError::Cancelled);
         }
@@ -71,10 +82,8 @@ fn fetch_and_verify_range(
             block_idx,
         );
         if let Some(prefetched) = prefetch.get_verified_block(&pf_key) {
-            let block_end = block_start + (prefetched.len() as u64) - 1;
-            let copy_start = range.start.max(block_start) - block_start;
-            let copy_end = range.end.min(block_end) - block_start;
-            out.extend_from_slice(&prefetched[copy_start as usize..=copy_end as usize]);
+            append_range_slice(&mut out, range, block_start, &prefetched);
+            block_idx += 1;
             continue;
         }
         let cached = if let Some(cache) = disk_cache {
@@ -86,23 +95,89 @@ fn fetch_and_verify_range(
         } else {
             None
         };
-        let block_bytes = if let Some(bytes) = cached {
-            bytes
-        } else {
-            let proof_range = index.proof_range(block_start)?;
-            let resp = transport.fetch_range_cancellable(url, proof_range, cancel)?;
+        if let Some(bytes) = cached {
+            append_range_slice(&mut out, range, block_start, &bytes);
+            block_idx += 1;
+            continue;
+        }
+
+        // Agrupa bloques contiguos sin caché en una sola petición HTTP Range.
+        let run_start = block_idx;
+        let first_wire = index.proof_range(block_start)?;
+        if first_wire.len() > wire_limit {
+            return Err(BlockError::QuotaExceeded);
+        }
+        let mut run_end = run_start;
+        let mut wire_end = first_wire.end;
+        let mut block_wire_lens =
+            vec![usize::try_from(first_wire.len()).map_err(|_| BlockError::QuotaExceeded)?];
+
+        while run_end < last_block {
+            let next_idx = run_end + 1;
+            let next_start = next_idx * BLOCK;
+            let next_pf_key = PrefetchKey::new(
+                owner,
+                origin,
+                generation,
+                resource,
+                index.root(),
+                index.size(),
+                next_idx,
+            );
+            if prefetch.get_verified_block(&next_pf_key).is_some() {
+                break;
+            }
+            if let Some(cache) = disk_cache {
+                match cache.get_verified_block(origin, index, next_idx) {
+                    Ok(Some(_)) => break,
+                    Ok(None) | Err(BlockError::HashMismatch) => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            let next_wire = index.proof_range(next_start)?;
+            if next_wire.start != wire_end.saturating_add(1) {
+                break;
+            }
+            let next_total_wire = next_wire
+                .end
+                .saturating_sub(first_wire.start)
+                .saturating_add(1);
+            if next_total_wire > wire_limit {
+                break;
+            }
+            block_wire_lens
+                .push(usize::try_from(next_wire.len()).map_err(|_| BlockError::QuotaExceeded)?);
+            wire_end = next_wire.end;
+            run_end = next_idx;
+        }
+
+        let coalesced = ByteRange::new(first_wire.start, wire_end)?;
+        let resp = transport.fetch_range_cancellable(url, coalesced, cancel)?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(BlockError::Cancelled);
+        }
+        if resp.status != 206 {
+            return Err(BlockError::InvalidContentRange);
+        }
+        let parsed = ContentRange::parse(&resp.content_range)?;
+        if !parsed.matches(coalesced) || parsed.total != pack_size {
+            return Err(BlockError::InvalidContentRange);
+        }
+        let expected_wire =
+            usize::try_from(coalesced.len()).map_err(|_| BlockError::QuotaExceeded)?;
+        if resp.body.len() != expected_wire {
+            return Err(BlockError::SizeMismatch);
+        }
+        let mut offset = 0usize;
+        for (step, &wire_len) in block_wire_lens.iter().enumerate() {
             if cancel.load(Ordering::Acquire) {
                 return Err(BlockError::Cancelled);
             }
-            if resp.status != 206 {
-                return Err(BlockError::InvalidContentRange);
-            }
-            let parsed = ContentRange::parse(&resp.content_range)?;
-            if !parsed.matches(proof_range) || parsed.total != pack_size {
-                return Err(BlockError::InvalidContentRange);
-            }
+            let cur_idx = run_start + step as u64;
+            let wire_slice = &resp.body[offset..offset + wire_len];
+            offset += wire_len;
             let (verified, raw_proof) =
-                index.decode_and_verify_wire_block(block_idx, &resp.body, compression_limits)?;
+                index.decode_and_verify_wire_block(cur_idx, wire_slice, compression_limits)?;
             if cancel.load(Ordering::Acquire) {
                 return Err(BlockError::Cancelled);
             }
@@ -111,16 +186,13 @@ fn fetch_and_verify_range(
                     origin,
                     index.root(),
                     index.size(),
-                    block_idx,
+                    cur_idx,
                     &raw_proof,
                 );
             }
-            verified
-        };
-        let block_end = block_start + (block_bytes.len() as u64) - 1;
-        let copy_start = range.start.max(block_start) - block_start;
-        let copy_end = range.end.min(block_end) - block_start;
-        out.extend_from_slice(&block_bytes[copy_start as usize..=copy_end as usize]);
+            append_range_slice(&mut out, range, cur_idx * BLOCK, &verified);
+        }
+        block_idx = run_end + 1;
     }
 
     if out.len() != total_len {

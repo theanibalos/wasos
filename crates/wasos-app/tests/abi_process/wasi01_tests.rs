@@ -487,3 +487,30 @@ fn abi_wasi_lite_ambient_escape_attack() {
         assert!(live_children().is_empty());
     });
 }
+
+#[test]
+fn random_get_process_without_wasi() {
+    supervised("wasi01_tests::random_get_process_without_wasi", || {
+        let limits = AbiLimits::default();
+        assert!(!limits.wasi_lite_enabled());
+        let mut mgr = ProcessAbiManager::with_limits(
+            env!("CARGO_BIN_EXE_wasos-app"),
+            ["--abi-child"],
+            limits,
+        )
+        .unwrap();
+        let wasm=wat::parse_str(r#"(module
+        (import "wasos_v0" "random_get" (func $rand (param i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (func (export "wasos_init") (param i32 i32))
+        (func (export "wasos_frame") (param i32)
+            (if (i32.ne (call $rand (i32.const 0) (i32.const 65536)) (i32.const 65536)) (then unreachable))
+            (if (i32.ne (call $rand (i32.const 0) (i32.const 65537)) (i32.const -1)) (then unreachable))
+            (if (i32.ne (call $rand (i32.const 65535) (i32.const 2)) (i32.const -2)) (then unreachable))))"#).unwrap();
+        let session = SessionId(803);
+        let id = mgr.spawn(session, &wasm, 4, 4).unwrap();
+        let report = mgr.step_frame(session, id, 16, 0, vec![]).unwrap();
+        assert_eq!(report.memory_bytes, 65536);
+        mgr.destroy(session, id).unwrap();
+    });
+}

@@ -21,7 +21,7 @@ fn block_types() {
     assert!(cr.matches(r));
 
     let def = BlockLimits::default();
-    assert_eq!(def.max_block_bytes, 256 * 1024);
+    assert_eq!(def.max_block_bytes, 1024 * 1024);
     assert_eq!(def.max_bytes_per_session, 64 * 1024 * 1024);
     assert_eq!(def.max_total_bytes, 256 * 1024 * 1024);
 

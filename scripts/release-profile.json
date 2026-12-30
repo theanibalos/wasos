@@ -183,14 +183,14 @@
       "control": "rustls + aws-lc-rs, verificación X.509/SNI, guardia SSRF y fijación de IP"
     },
     {
-      "route": "ABI IPC v1 (wasos-worker, proveedor 20)",
+      "route": "ABI IPC v2 (wasos-worker, proveedor 20)",
       "evidence": "docs/evidence/IPC01.md",
       "control": "Enmarcado de 20 bytes, deadline absoluto O_NONBLOCK + poll, correlación única"
     },
     {
       "route": "Puentes wasos_v0 BR01-BR09 en hijo aislado",
       "evidence": "docs/evidence/M31.md",
-      "control": "Paridad IPC v1, limpieza ante trap/cierre/SIGKILL, cuotas por sesión y globales"
+      "control": "Paridad IPC v2, limpieza ante trap/cierre/SIGKILL, cuotas por sesión y globales"
     },
     {
       "route": "Framebuffer compartido memfd (FB01-FB03)",

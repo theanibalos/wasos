@@ -214,6 +214,9 @@ pub fn render_chrome_rgba_with_theme(
         match hit {
             ChromeHit::Back => c.draw_icon_arrow_left(cx, cy, 4.3, fg),
             ChromeHit::Forward => c.draw_icon_arrow_right(cx, cy, 4.3, fg),
+            ChromeHit::Reload if ui.loading_progress.is_some() => {
+                c.draw_icon_close(cx, cy, 4.0, fg)
+            }
             ChromeHit::Reload => c.draw_icon_reload(cx, cy, 4.5, fg),
             _ => {}
         }
@@ -779,10 +782,17 @@ pub fn render_chrome_rgba_with_theme(
     if ui.aot_flash > 0.01 {
         let a = (ui.aot_flash.clamp(0.0, 1.0) * 230.0).round() as u8;
         c.fill_rect(0, (h as i32) - 2, w as i32, 2, with_alpha(p.ok_soft, a));
-    } else if let Some(prog) = ui.loading_progress {
-        let clamped = prog.clamp(0.05, 1.0);
-        let pw = (w as f32 * clamped).round().max(16.0) as i32;
-        c.fill_rect(0, (h as i32) - 2, pw, 2, p.accent);
+    } else if let Some(progress) = ui.loading_progress {
+        // Segmento indeterminado, sin simular un porcentaje de descarga.
+        let phase = progress.clamp(0.0, 1.0);
+        let width = (w as f32 * 0.24).round().max(16.0) as i32;
+        let x = ((w as i32 + width) as f32 * phase) as i32 - width;
+        let left = x.max(0);
+        let right = (x + width).min(w as i32);
+        c.fill_rect(0, h as i32 - 2, w as i32, 2, p.control_hover);
+        if right > left {
+            c.fill_rect(left, h as i32 - 2, right - left, 2, p.accent);
+        }
     } else if bar.egress_mode == EgressMode::Airgap {
         c.fill_rect(0, (h as i32) - 2, w as i32, 2, p.danger_bg);
     }

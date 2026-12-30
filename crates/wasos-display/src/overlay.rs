@@ -406,6 +406,11 @@ pub struct SecurityPopoverSpec {
     pub wasi_lite_enabled: bool,
     pub compute_gpu_enabled: bool,
     pub aot_cache_enabled: bool,
+    pub block_cache_enabled: bool,
+    pub tab_ram_used_bytes: u64,
+    pub tab_ram_bytes: u64,
+    pub tab_vram_bytes: u64,
+    pub origin_cache_bytes: u64,
     pub gpu_available: bool,
     pub gpu_rows: Option<Vec<String>>,
 }
@@ -419,6 +424,7 @@ pub enum SecurityPopoverHit {
     ToggleWasiLite,
     ToggleComputeGpu,
     PurgeAot,
+    PurgeOriginCache,
     OpenGpuMenu,
     GpuRow(usize),
     Outside,
@@ -435,11 +441,12 @@ pub struct SecurityPopoverLayout {
     pub wasi_lite_btn: RectF,
     pub compute_gpu_btn: RectF,
     pub purge_aot_btn: RectF,
+    pub purge_origin_cache_btn: RectF,
     pub gpu_btn: RectF,
 }
 
 pub const SECURITY_POPOVER_W: f32 = 324.0;
-pub const SECURITY_POPOVER_H: f32 = 378.0;
+pub const SECURITY_POPOVER_H: f32 = 434.0;
 
 pub fn security_popover_layout(
     win_w: u32,
@@ -505,10 +512,19 @@ pub fn security_popover_layout(
         w: inner_w,
         h: 34.0,
     };
+    let footer_y = (ph - 44.0).max(384.0);
+    let footer_gap = 8.0_f32;
+    let footer_w = (inner_w - footer_gap) * 0.5;
     let purge_aot_btn = RectF {
         x: pad,
-        y: (ph - 44.0).max(328.0),
-        w: inner_w,
+        y: footer_y,
+        w: footer_w,
+        h: 30.0,
+    };
+    let purge_origin_cache_btn = RectF {
+        x: pad + footer_w + footer_gap,
+        y: footer_y,
+        w: footer_w,
         h: 30.0,
     };
 
@@ -527,6 +543,7 @@ pub fn security_popover_layout(
         wasi_lite_btn,
         compute_gpu_btn,
         purge_aot_btn,
+        purge_origin_cache_btn,
         gpu_btn: RectF {
             x: close_btn.x - 89.0,
             y: 10.0,
@@ -570,6 +587,8 @@ pub fn hit_test_security_popover(
         SecurityPopoverHit::ToggleComputeGpu
     } else if layout.purge_aot_btn.contains(lx, ly) {
         SecurityPopoverHit::PurgeAot
+    } else if layout.purge_origin_cache_btn.contains(lx, ly) {
+        SecurityPopoverHit::PurgeOriginCache
     } else {
         SecurityPopoverHit::Card
     }
@@ -985,47 +1004,126 @@ pub fn render_security_popover_rgba(
         hover == Some(SecurityPopoverHit::ToggleComputeGpu),
     );
 
-    // Botón destructivo discreto: purgar caché AOT (pide confirmación).
-    let purge_bg = if hover == Some(SecurityPopoverHit::PurgeAot) {
-        p.danger_bg
-    } else {
-        with_alpha(p.danger_bg, 46)
+    // Resumen de recursos de la pestaña y caché en disco del origen.
+    let fmt_bytes = |bytes: u64| -> String {
+        if bytes >= 1024 * 1024 {
+            format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+        } else if bytes >= 1024 {
+            format!("{:.0} KiB", bytes as f64 / 1024.0)
+        } else {
+            format!("{bytes} B")
+        }
     };
-    let purge_fg = if hover == Some(SecurityPopoverHit::PurgeAot) {
-        p.danger_fg
-    } else {
-        p.danger_soft
-    };
-    let pb = layout.purge_aot_btn;
-    c.fill_rounded_rect(pb.x, pb.y, pb.w, pb.h, theme.radii.md, purge_bg);
+    c.fill_rounded_rect(pad, 330.0, inner_w, 44.0, theme.radii.md, p.inset_bg);
     c.stroke_rounded_rect(
-        pb.x,
-        pb.y,
-        pb.w,
-        pb.h,
+        pad,
+        330.0,
+        inner_w,
+        44.0,
         theme.radii.md,
         1.0,
-        with_alpha(p.danger_border, 180),
+        p.inset_border,
     );
-    let purge_label = if spec.aot_cache_enabled {
-        "Purgar caché AOT en disco…"
+    let ram_text = if spec.tab_ram_used_bytes > 0 {
+        format!(
+            "Memoria Wasm: {} / {}  ·  VRAM: {}",
+            fmt_bytes(spec.tab_ram_used_bytes),
+            fmt_bytes(spec.tab_ram_bytes),
+            fmt_bytes(spec.tab_vram_bytes)
+        )
     } else {
-        "Caché AOT desactivada"
+        format!(
+            "Cuota Wasm: {}  ·  VRAM: {}",
+            fmt_bytes(spec.tab_ram_bytes),
+            fmt_bytes(spec.tab_vram_bytes)
+        )
     };
-    let pw_text = measure_text_weighted(purge_label, 11.2, FontWeight::SemiBold);
+    let cache_text = if spec.block_cache_enabled {
+        format!("Caché de origen: {}", fmt_bytes(spec.origin_cache_bytes))
+    } else {
+        "Caché de origen: desactivada".to_owned()
+    };
     c.draw_text(
-        pb.x + (pb.w - pw_text) * 0.5,
-        pb.y + (pb.h - 11.2) * 0.5,
-        purge_label,
-        11.2,
+        pad + 10.0,
+        337.0,
+        &clip_text_with_ellipsis(&ram_text, 10.6, inner_w - 20.0),
+        10.6,
         FontWeight::SemiBold,
-        if spec.aot_cache_enabled {
-            purge_fg
+        p.text_primary,
+        pad + 6.0,
+        pad + inner_w - 6.0,
+    );
+    c.draw_text(
+        pad + 10.0,
+        354.0,
+        &clip_text_with_ellipsis(&cache_text, 10.6, inner_w - 20.0),
+        10.6,
+        FontWeight::Regular,
+        if spec.block_cache_enabled && spec.origin_cache_bytes > 0 {
+            p.ok_fg
         } else {
-            p.text_disabled
+            p.text_muted
         },
-        pb.x + 6.0,
-        pb.x + pb.w - 6.0,
+        pad + 6.0,
+        pad + inner_w - 6.0,
+    );
+
+    // Botones discretos al pie: purgar AOT y purgar caché de bloques del origen.
+    let draw_danger_btn =
+        |c: &mut MiniCanvas<'_>, pb: RectF, label: &str, enabled: bool, hovered: bool| {
+            let bg = if hovered && enabled {
+                p.danger_bg
+            } else {
+                with_alpha(p.danger_bg, 46)
+            };
+            let fg = if hovered && enabled {
+                p.danger_fg
+            } else {
+                p.danger_soft
+            };
+            c.fill_rounded_rect(pb.x, pb.y, pb.w, pb.h, theme.radii.md, bg);
+            c.stroke_rounded_rect(
+                pb.x,
+                pb.y,
+                pb.w,
+                pb.h,
+                theme.radii.md,
+                1.0,
+                with_alpha(p.danger_border, 180),
+            );
+            let tw = measure_text_weighted(label, 10.6, FontWeight::SemiBold);
+            c.draw_text(
+                pb.x + (pb.w - tw) * 0.5,
+                pb.y + (pb.h - 10.6) * 0.5,
+                label,
+                10.6,
+                FontWeight::SemiBold,
+                if enabled { fg } else { p.text_disabled },
+                pb.x + 4.0,
+                pb.x + pb.w - 4.0,
+            );
+        };
+    draw_danger_btn(
+        &mut c,
+        layout.purge_aot_btn,
+        if spec.aot_cache_enabled {
+            "Purgar AOT…"
+        } else {
+            "AOT off"
+        },
+        spec.aot_cache_enabled,
+        hover == Some(SecurityPopoverHit::PurgeAot),
+    );
+    draw_danger_btn(
+        &mut c,
+        layout.purge_origin_cache_btn,
+        if spec.block_cache_enabled {
+            "Purgar caché"
+        } else {
+            "Caché off"
+        },
+        spec.block_cache_enabled,
+        hover == Some(SecurityPopoverHit::PurgeOriginCache),
     );
 
     buf

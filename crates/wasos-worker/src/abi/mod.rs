@@ -148,6 +148,7 @@ pub(crate) struct AbiInstance {
     store: Store<AbiHostState>,
     limits: AbiLimits,
     frame_fn: TypedFunc<i32, ()>,
+    memory: Option<Memory>,
     on_demand: bool,
     gpu_caps_target: Option<(Memory, usize, u64)>,
 }
@@ -606,6 +607,7 @@ impl AbiInstance {
         let init_fn = instance
             .get_typed_func::<(i32, i32), ()>(&mut store, "wasos_init")
             .map_err(|_| AbiError::MissingExport)?;
+        let memory = instance.get_memory(&mut store, "memory");
         let frame_fn = instance
             .get_typed_func::<i32, ()>(&mut store, "wasos_frame")
             .map_err(|_| AbiError::MissingExport)?;
@@ -776,6 +778,7 @@ impl AbiInstance {
             store,
             limits,
             frame_fn,
+            memory,
             on_demand,
             gpu_caps_target,
         })
@@ -1026,6 +1029,13 @@ impl AbiInstance {
             call_res?;
         }
 
+        let memory_bytes = if let Some(shared) = self.store.data().shared_memory.as_ref() {
+            shared.data_size() as u64
+        } else {
+            self.memory
+                .map(|m| m.data_size(&self.store) as u64)
+                .unwrap_or(0)
+        };
         let st = self.store.data_mut();
         st.events.clear();
         st.user_activated = false;
@@ -1038,6 +1048,7 @@ impl AbiInstance {
             gpu_submitted: st.gpu_submitted,
             pointer_capture: st.pending_pointer_capture.take(),
             on_demand: self.on_demand,
+            memory_bytes,
         })
     }
 
