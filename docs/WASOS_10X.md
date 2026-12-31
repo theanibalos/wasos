@@ -4,7 +4,7 @@ Objetivo: **no sustituir a Chrome en la web clásica**, sino ser el entorno dond
 
 ## Línea base medida (2026-12-31, Wayland, Linux 7.3.8)
 
-Referencia local con perfiles limpios entre `target/wasos-desktop` (37 MB en disco, 4 binarios) y **Google Chrome for Testing 159.0.8154.6** (414 MB en disco), servidos por `127.0.0.1`:
+Referencia local con perfiles limpios entre `target/wasos-desktop` (37 MB en disco, 4 binarios) y **Google Chrome for Testing 159.0.8154.6** (414 MB en disco), servidos por `127.0.0.1`. Ya incluye `wasos-gpu-child` bajo demanda y la sección 1 de [OPTIMIZACIONES.md](OPTIMIZACIONES.md) (commit `12cb92d`).
 
 | Escenario | WasOS (`procs` / RSS / PSS / **`RssAnon`** / CPU) | Chrome 159 (`procs` / RSS / PSS / **`RssAnon`** / CPU) | Relación WasOS / Chrome |
 |---|---:|---:|---|
@@ -19,9 +19,9 @@ Referencia local con perfiles limpios entre `target/wasos-desktop` (37 MB en dis
 - `†` En `multi_5`, WasOS abrió 5 procesos/ventanas independientes (`wasos-desktop`×5), mientras Chrome abrió 5 pestañas en 1 navegador. Por app individual, `wasos-abi-child` consumió **1.3–8.7 MB `RssAnon`** (`10.3–20.6 MB PSS`), frente a **~25.7 MB `RssAnon`** (`~13.2 MB PSS`, `~108 MB RSS`) por renderer mínimo extra en Chrome.
 - `wasos-gpu-child` **ya arranca bajo demanda**: `index.wasm`, `blog.wasm` y `texto.wasm` corren con solo **2 procesos** y **43 FDs** (frente a 15 procesos y 678–687 FDs en Chrome).
 
-## Metas realistas de la iniciativa 10×
+## Metas realistas
 
-Comparar por **carga equivalente** midiendo **PSS**, **`RssAnon`**, **VRAM**, **CPU**, **latencia p50/p95/p99**, **peso en disco** y **coste marginal por app**. En aplicaciones con ventana física SDL3/Vulkan, no fijar metas irreales por debajo del piso del driver nativo; medir por separado el host base, la app y la GPU.
+Comparar por **carga equivalente** midiendo **PSS**, **`RssAnon`**, **VRAM**, **CPU**, **latencia p50/p95/p99**, **peso en disco** y **coste marginal por app**. En aplicaciones con ventana física SDL3/Vulkan, medir por separado el host base, la app y la GPU.
 
 | Escenario | Meta WasOS (memoria privada / PSS) | Meta frente a Chrome equivalente |
 |---|---:|---:|
@@ -29,57 +29,33 @@ Comparar por **carga equivalente** midiendo **PSS**, **`RssAnon`**, **VRAM**, **
 | App ligera (blog / notas / calculadora) | `≤ 45 MB` `RssAnon` · `≤ 75 MB` PSS | **≤ 10 % `RssAnon`**, ≤ 15 % PSS |
 | UI rica 60 FPS (`egui_demo`) | `≤ 55 MB` `RssAnon` (bajar CPU/GPU) | **≤ 12 % `RssAnon`**, ≥ 2× menos CPU |
 | Juego o escena 3D grande (con *streaming*) | Presupuesto acotado al tamaño real de assets + margen GPU | Menos RAM/CPU y mejor estabilidad de frame que WebGL/WebGPU en Chrome |
-| Diez apps ligeras abiertas | Host compartido + `≤ 10 MB` incremental por app | **≤ 15 %** del árbol de Chrome con 10 pestañas |
+| Diez apps ligeras abiertas (1 solo host) | Host compartido + `≤ 10 MB` incremental por app | **≤ 15 %** del árbol de Chrome con 10 pestañas |
 | Arranque / peso de distribución | `≤ 40 MB` binarios nativos · apps `.wasm` en KB | **≤ 10 %** del peso de Chrome en disco |
 
-## 1. Medir y reducir el consumo base
+## Plan alineado con Atomic Microkernel (`TEN01`–`TEN08`)
 
-- [ ] Resolver la lectura fiable de PSS de `wasos-gpu-child` en pruebas de laboratorio sin relajar su aislamiento.
-- [ ] Medir el host vacío al arrancar, en reposo y tras cerrar la última app. Desglosar interfaz SDL3, `wasos-abi-child`, driver Vulkan y memoria del módulo.
-- [x] Verificar que `wasos-gpu-child` arranca bajo demanda (`index`, `blog` y `texto` corren con 2 procesos, sin hijo GPU).
-- [ ] Probar la liberación o descarga de `wasos-gpu-child` y otros proveedores cuando ya no haya sesiones activas que los usen, sin interrumpir otras sesiones. Medir el costo de reactivación.
-- [ ] Aplicar las mejoras seguras de [OPTIMIZACIONES.md](OPTIMIZACIONES.md) (caché de `chrome_texture`, `chrome_tabs`, `lto = "thin"`, `pread`, audio por bloques) midiendo cada una por separado.
+Reformula el plan antiguo sobre la arquitectura `host/` + `wiring/` (`RH01`–`RH27`), ordenado por impacto real. Las pruebas de resistencia (24–72 h) y los ciclos de fugas de RAM/VRAM/FDs/procesos huérfanos viven en `STAB01` y `STAB02` de [ROADMAP_CHECKLIST.md](../ROADMAP_CHECKLIST.md) y no se duplican aquí.
 
-## 2. Reducir copias y asignaciones por cuadro
+### Bloque A · Multi-pestaña y descarga en reposo (`TEN01`–`TEN03`)
 
-- [ ] Medir las copias de framebuffer en `crates/wasos-app/src/wiring/surface.rs` y la composición en `crates/wasos-app/src/desktop/mod.rs` a 1080p y 4K.
-- [ ] Probar reutilización por sesión y generación en 2D y pool por reproducción en `crates/wasos-media/src/protocol.rs`. Conservar la copia defensiva desde memoria compartida y comprobar que una escritura concurrente del auxiliar no altera el cuadro ya entregado.
-- [ ] Alternar tamaños, cerrar y reabrir. Comprobar ausencia de datos residuales y liberación de exceso de capacidad. Separar bytes copiados por segundo de memoria residente.
+- [ ] **TEN01 · Línea base multi-pestaña real y lectura PSS de GPU**. Medir **1, 5, 10 y 20 pestañas** dentro de un **único `wasos-desktop`** (reemplazando `multi_5` de 5 instancias) frente a Chrome con el mismo número de pestañas. Resolver en laboratorio la lectura fiable de PSS de `wasos-gpu-child` sin relajar su aislamiento. Desglosar SDL3, `wasos-abi-child`, driver Vulkan y memoria del módulo.
+- [ ] **TEN02 · Descarga en reposo de proveedores auxiliares**. Aprovechar `ProviderMeta` y [host/shutdown.rs](../crates/wasos-app/src/host/shutdown.rs) para descargar `wasos-gpu-child`, `wasos-media-helper` y `wasos-audio` cuando **0 sesiones activas** los usen, sin interrumpir otras sesiones. Medir memoria liberada y costo de reactivación.
+- [ ] **TEN03 · Suspensión de pestañas inactivas**. Apoyarse en [host/abi_cleanup.rs](../crates/wasos-app/src/host/abi_cleanup.rs) y [host/diagnostics.rs](../crates/wasos-app/src/host/diagnostics.rs) para liberar recursos reconstruibles en pestañas en segundo plano, preservando únicamente trabajo explícito autorizado (audio o servidor local). Medir consumo en reposo, tiempo de reanudación y recuperación ante caída del auxiliar.
 
-## 3. Juegos grandes, 3D pesado y memoria GPU
+### Bloque B · Cero copias innecesarias y VRAM (`TEN04`–`TEN06`)
 
-WasOS no debe limitarse a juegos o demos pequeñas: debe escalar desde utilidades de 10 KB hasta juegos y herramientas 3D/cómputo grandes sin reventar la RAM ni la VRAM.
+- [ ] **TEN04 · Pool de buffers YUV y subida agrupada**. Implementar el pool acotado por `(sesión, generación)` en [wasos-media/src/protocol.rs](../crates/wasos-media/src/protocol.rs) y agrupar la subida de planos Y/U/V (`OP_WRITE_TEXTURE_SHM`) junto con la liberación en `prefetch.rs`, conservando la copia *snapshot* defensiva desde `memfd` frente a escritura concurrente del auxiliar. Detalles técnicos en [OPTIMIZACIONES.md](OPTIMIZACIONES.md).
+- [ ] **TEN05 · Fase GPU (AMD y NVIDIA)**. Ejecutar [MEMORIA_GPU.md](MEMORIA_GPU.md): comparar las tres políticas de reserva `wgpu` (`MemoryUsage`, `Manual`, `Performance`), validar `readback_buf` perezoso (ya implementado), reutilizar el destino de copia en `wasos-gpu/src/process.rs` y evaluar doble búfer DMA-BUF / `madvise` de `memfd`.
+- [ ] **TEN06 · Streaming de assets grandes y aceleración opcional**. Medir *streaming* por rangos fuera del `.wasm` (texturas, mallas, audio, niveles) subiendo a GPU y liberando RAM lineal del guest, con cancelación al navegar o cerrar y perfiles explícitos de cuota. Evaluar `PERF06` (VA-API / NVDEC) en un servicio aislado separado solo cuando se requiera reproducción pesada concurrente.
 
-- [ ] Ejecutar el [checklist GPU](MEMORIA_GPU.md) con AMD y NVIDIA. Medir las tres políticas de reserva (`MemoryUsage`, `Manual`, `Performance`), `readback_buf` perezoso y reutilización de buffers.
-- [ ] Evaluar perfiles explícitos de cuota aprobados por el usuario: mínimo para 2D/texto, equilibrado para juegos y ampliado para juegos pesados/cómputo (ver `CMP04` en el roadmap). El host conserva la autoridad y las cuotas.
-- [ ] Medir *streaming* de assets por rangos fuera del `.wasm` (texturas, mallas, audio, niveles) subiendo a GPU y liberando RAM lineal del guest, con cancelación al cambiar de escena o cerrar.
-- [ ] Evaluar la aceleración de vídeo por hardware (`PERF06`, VA-API / NVDEC) en un servicio aislado separado cuando se requiera reproducción pesada concurrente.
+### Bloque C · Benchmark automatizado y fricción IA/comunidad (`TEN07`–`TEN08`)
 
-## 4. Menor fricción para crear apps con IA y probar apps de la comunidad
-
-El objetivo de adopción es que **una persona o un agente de IA** pase de una idea a una app compartible en un solo paso, y que **cualquier usuario** pueda probar apps de desconocidos con tranquilidad.
-
-- [ ] Medir pasos manuales, tokens/complejidad y tiempo para crear, compilar y publicar una app nueva con IA usando [wasos-sdk](../sdk/wasos-sdk) (hoy 88 KB / 2.688 LOC) frente a una app web moderna (Vite + TypeScript + WebGL/WebGPU) o Electron/Tauri.
-- [ ] Validar el flujo de **un solo archivo `.wasm` autocontenido** (local o HTTPS, sin bundler, sin `node_modules`, sin manifiesto obligatorio para el caso mínimo) y diagnósticos claros cuando falte un import o exceda un límite.
-- [ ] Verificar la experiencia de **ejecución segura para apps de la comunidad**: arranque sin permisos ambientales, permisos explícitos por operación y recurso, revocación al cerrar y progreso de otras sesiones si una app falla o es hostil.
-- [ ] Verificar el **modo cerrado / local / servidor propio** (`LOCAL` / `ESTANCO` y `wasos-app --serve`): comprobar que una app o herramienta de servidor local **no puede filtrar datos hacia fuera** aunque lo intente.
-
-## 5. Suspender, escalar a múltiples apps y recuperar
-
-- [ ] Medir **1, 5, 10, 20 y 30 apps** dentro de un mismo navegador multi-pestaña (no solo instancias separadas) y registrar el coste incremental por app frente a Chrome con el mismo número de pestañas.
-- [ ] Definir qué trabajo necesita continuar en segundo plano (p. ej. audio o servidor local autorizado). Medir actividad, consumo y tiempo de reanudación.
-- [ ] Probar suspensión con liberación de recursos reconstruibles, continuidad de la sesión activa y recuperación tras caída del auxiliar.
-- [ ] Repetir ciclos de apertura, cierre y caída comprobando ausencia de crecimiento sostenido, descriptores sin liberar y procesos huérfanos.
-
-## 6. Repetir la comparación con Chrome por versión
-
-- [ ] Automatizar cargas equivalentes: vacío, artículo, editor/notas, UI a 60 FPS, escena/juego 3D a 60 FPS, vídeo y múltiples apps abiertas. Fijar resolución, GPU, controlador, versiones y perfiles limpios.
-- [ ] Alternar al menos cinco pares base/candidata por escenario, con 10 s de calentamiento y 60 s de medición por ejecución (arranque en frío aparte).
-- [ ] Publicar por escenario `RssAnon`, PSS, RSS, VRAM, CPU, arranque, FPS presentados, p50/p95/p99, FDs y recuperación al cerrar. Marcar explícitamente cualquier métrica inaccesible.
-- [ ] Descartar mejoras obtenidas omitiendo trabajo o degradando imagen, latencia o aislamiento.
+- [ ] **TEN07 · Benchmark automatizado WasOS vs Chrome**. Automatizar cargas equivalentes (vacío, blog, editor, UI 60 FPS, 3D 60 FPS, vídeo y multi-pestaña) con 5 pares alternados base/candidata, 10 s de calentamiento y 60 s de medición por ejecución (arranque en frío aparte). Publicar `RssAnon`, PSS, RSS, VRAM, CPU, arranque, FPS, p50/p95/p99 y FDs, marcando explícitamente métricas inaccesibles.
+- [ ] **TEN08 · Fricción IA/comunidad y modo cerrado**. Medir pasos manuales, tokens y tiempo para crear, compilar y publicar una app nueva con IA usando [wasos-sdk](../sdk/wasos-sdk) (**83 funciones estándar `wasos_v0`** en un único `.wasm` autocontenido) frente a Vite/TypeScript o Electron/Tauri. Validar permisos explícitos por operación y el modo cerrado `LOCAL`/`ESTANCO` (`wasos-app --serve`).
 
 ## Requisitos para cada cambio
 
 - [ ] Activar una propiedad por ID según la [plantilla del roadmap](../ROADMAP_CHECKLIST.md#plantilla-para-activar-una-pieza). Si cambia la ABI o el IPC, planificar migración y rechazo seguro de versiones incompatibles.
 - [ ] Conservar el aislamiento WASM y de auxiliares, la separación entre sesiones, los permisos, las cuotas y la validación de shaders y comandos. Probar una sesión hostil junto a otra sana, revocación, cancelación, retirada del proveedor y casos válidos.
+- [ ] Descartar mejoras obtenidas omitiendo trabajo o degradando imagen, latencia o aislamiento.
 - [ ] Seguir el [manual de verificación](DESARROLLO.md), registrar evidencia por ID y bloquear la integración ante fallos de seguridad o regresiones reproducibles.

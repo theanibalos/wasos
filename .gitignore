@@ -1,4 +1,6 @@
 /target/
 /sdk/target/
+/sdk/wgpu-wasos/target/
 /dist/
 /infra/builder/
+**/__pycache__/

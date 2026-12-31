@@ -1,6 +1,6 @@
 # Checklist de memoria GPU en WasOS
 
-Fase 3 de [WasOS 10×](WASOS_10X.md), en espera. El objetivo es reducir la RAM y la VRAM de Chubasco manteniendo la imagen, la fluidez y el aislamiento. Los resultados del prototipo aislado sirven para elegir qué probar. El ahorro real se mide en WasOS.
+Fase GPU (`TEN05`) de [WasOS 10×](WASOS_10X.md), en espera. El objetivo es reducir la RAM y la VRAM de Chubasco manteniendo la imagen, la fluidez y el aislamiento. Los resultados del prototipo aislado sirven para elegir qué probar. El ahorro real se mide en WasOS.
 
 ## 1. Establecer una referencia reproducible
 
@@ -17,7 +17,7 @@ Cada cambio requiere una comparación independiente con la referencia y con el p
 - [ ] Comparar `MemoryUsage`, `Manual` (bloques de dispositivo de 32 a 128 MiB) y `Performance` en `crates/wasos-gpu/src/lib.rs`. Medir también el primer cuadro y el p99 al ampliar reservas durante la ejecución. Probar anticipar asignaciones durante la carga. Exigir menor reserva estable con las mismas cuotas y sin pérdida de fluidez. Evaluar por separado el perfil pesado antes de elegir la política.
   - Probar con `gpu_memory_policy_scene` y `gpu_memory_policy_quota_attack`.
 
-- [ ] Crear el buffer de lectura al necesitar la copia a CPU. Cero reservas de lectura en una sesión que solo usa DMA-BUF. Si falla la importación, presentar el cuadro una sola vez incluso sin cambiar de tamaño.
+- [x] Crear el buffer de lectura al necesitar la copia a CPU *(implementado en `crates/wasos-gpu/src/lib.rs` como `Option<wgpu::Buffer>`; falta validación física AMD/NVIDIA junto con el resto de `TEN05`)*. Cero reservas de lectura en una sesión que solo usa DMA-BUF. Si falla la importación, presentar el cuadro una sola vez incluso sin cambiar de tamaño.
   - Probar con `gpu_lazy_readback_dmabuf` y `gpu_readback_fallback_resize_attack`.
 
 - [ ] Reutilizar el destino de copia en `wasos-gpu/src/process.rs` si se confirma el costo. Menos asignaciones por cuadro. Conservar lectura volátil defensiva, límites y propiedad exclusiva por sesión y generación.
