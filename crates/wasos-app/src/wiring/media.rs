@@ -44,6 +44,7 @@ impl MediaBackend for MediaAdapter {
         file: &std::fs::File,
         file_len: u64,
     ) -> Result<(Option<VideoFramePoll>, Vec<AudioFramePoll>), MediaError> {
+        #[cfg(not(unix))]
         use std::io::{Read, Seek, SeekFrom};
         let batch = self.inner.poll_frames(
             session,
@@ -52,6 +53,7 @@ impl MediaBackend for MediaAdapter {
             video_bytes,
             audio_bytes,
             || {
+                #[cfg_attr(unix, allow(unused_mut))]
                 let mut source = file.try_clone().map_err(|_| MediaError::Unavailable)?;
                 Ok(move |offset: u64, len: usize| {
                     if offset
@@ -60,13 +62,30 @@ impl MediaBackend for MediaAdapter {
                     {
                         return Err(MediaError::InvalidRange);
                     }
-                    source
-                        .seek(SeekFrom::Start(offset))
-                        .map_err(|_| MediaError::Crashed)?;
                     let mut data = vec![0; len];
-                    source
-                        .read_exact(&mut data)
-                        .map_err(|_| MediaError::Crashed)?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::FileExt;
+                        let mut read = 0usize;
+                        while read < len {
+                            let n = source
+                                .read_at(&mut data[read..], offset + read as u64)
+                                .map_err(|_| MediaError::Crashed)?;
+                            if n == 0 {
+                                return Err(MediaError::Crashed);
+                            }
+                            read += n;
+                        }
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        source
+                            .seek(SeekFrom::Start(offset))
+                            .map_err(|_| MediaError::Crashed)?;
+                        source
+                            .read_exact(&mut data)
+                            .map_err(|_| MediaError::Crashed)?;
+                    }
                     Ok(data)
                 })
             },

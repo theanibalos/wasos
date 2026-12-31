@@ -91,32 +91,54 @@ impl AudioMixer {
         Ok(in_frames * bpf)
     }
 
-    fn mix_next_sample(&mut self) -> f32 {
-        let mut sum = 0.0f32;
+    fn mix_block_f32(&mut self, out: &mut [f32]) {
+        out.fill(0.0);
         for q in self.streams.values_mut() {
-            if let Some(s) = q.pop_front() {
-                sum += s;
+            let take = q.len().min(out.len());
+            if take == 0 {
+                continue;
             }
+            let (s1, s2) = q.as_slices();
+            let n1 = s1.len().min(take);
+            for (dst, src) in out[..n1].iter_mut().zip(&s1[..n1]) {
+                *dst += *src;
+            }
+            let n2 = take - n1;
+            if n2 > 0 {
+                for (dst, src) in out[n1..take].iter_mut().zip(&s2[..n2]) {
+                    *dst += *src;
+                }
+            }
+            q.drain(..take);
         }
-        sum.clamp(-1.0, 1.0)
+        for s in out.iter_mut() {
+            *s = s.clamp(-1.0, 1.0);
+        }
     }
 
     fn mix_into_f32(&mut self, data: &mut [f32]) {
-        for sample in data.iter_mut() {
-            *sample = self.mix_next_sample();
-        }
+        self.mix_block_f32(data);
     }
 
     fn mix_into_i16(&mut self, data: &mut [i16]) {
-        for sample in data.iter_mut() {
-            *sample = (self.mix_next_sample() * i16::MAX as f32) as i16;
+        let mut block = [0.0f32; 256];
+        for chunk in data.chunks_mut(block.len()) {
+            let buf = &mut block[..chunk.len()];
+            self.mix_block_f32(buf);
+            for (dst, &v) in chunk.iter_mut().zip(buf.iter()) {
+                *dst = (v * i16::MAX as f32) as i16;
+            }
         }
     }
 
     fn mix_into_u16(&mut self, data: &mut [u16]) {
-        for sample in data.iter_mut() {
-            let v = self.mix_next_sample();
-            *sample = ((v * 0.5 + 0.5) * u16::MAX as f32) as u16;
+        let mut block = [0.0f32; 256];
+        for chunk in data.chunks_mut(block.len()) {
+            let buf = &mut block[..chunk.len()];
+            self.mix_block_f32(buf);
+            for (dst, &v) in chunk.iter_mut().zip(buf.iter()) {
+                *dst = ((v * 0.5 + 0.5) * u16::MAX as f32) as u16;
+            }
         }
     }
 

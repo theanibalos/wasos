@@ -243,6 +243,7 @@ pub struct AudioService {
     total_frames_played: u64,
     muted_sessions: BTreeSet<u64>,
     global_muted: bool,
+    drain_buf: Vec<u8>,
     sink: Box<dyn AudioOutputSink>,
 }
 
@@ -276,6 +277,7 @@ impl AudioService {
             total_frames_played: 0,
             muted_sessions: BTreeSet::new(),
             global_muted: false,
+            drain_buf: Vec::new(),
             sink: Box::new(NullAudioSink),
         }
     }
@@ -323,6 +325,7 @@ impl AudioService {
             total_frames_played: 0,
             muted_sessions: BTreeSet::new(),
             global_muted: false,
+            drain_buf: Vec::new(),
             sink,
         })
     }
@@ -453,10 +456,11 @@ impl AudioService {
             rec.ring.consume(byte_count);
             byte_count
         } else {
-            let mut chunk = Vec::new();
-            rec.ring.peek_into(byte_count, &mut chunk);
-            let accepted = self.sink.render_pcm(owner, stream, format, &chunk)?;
-            if accepted > chunk.len() || !accepted.is_multiple_of(bpf) {
+            rec.ring.peek_into(byte_count, &mut self.drain_buf);
+            let accepted = self
+                .sink
+                .render_pcm(owner, stream, format, &self.drain_buf)?;
+            if accepted > self.drain_buf.len() || !accepted.is_multiple_of(bpf) {
                 return Err(AudioError::OutputFailed);
             }
             rec.ring.consume(accepted);

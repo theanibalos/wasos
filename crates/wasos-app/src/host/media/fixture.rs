@@ -6,6 +6,7 @@ use super::{
 };
 use crate::host::Host;
 use std::cell::RefCell;
+#[cfg(not(unix))]
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -44,11 +45,29 @@ fn read_fixture_range(
     if end > file_len {
         return Err(MediaError::InvalidRange);
     }
-    let mut f = file.borrow_mut();
-    f.seek(SeekFrom::Start(offset))
-        .map_err(|_| MediaError::Crashed)?;
     let mut buf = vec![0u8; len];
-    f.read_exact(&mut buf).map_err(|_| MediaError::Crashed)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        let f = file.borrow();
+        let mut read = 0usize;
+        while read < len {
+            let n = f
+                .read_at(&mut buf[read..], offset + read as u64)
+                .map_err(|_| MediaError::Crashed)?;
+            if n == 0 {
+                return Err(MediaError::Crashed);
+            }
+            read += n;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let mut f = file.borrow_mut();
+        f.seek(SeekFrom::Start(offset))
+            .map_err(|_| MediaError::Crashed)?;
+        f.read_exact(&mut buf).map_err(|_| MediaError::Crashed)?;
+    }
     Ok(buf)
 }
 

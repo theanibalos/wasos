@@ -137,62 +137,86 @@ impl SdlWindow {
     pub(super) unsafe fn render_modal_overlay(&mut self, win_w_u32: u32, win_h_u32: u32) -> bool {
         let w = win_w_u32.max(1);
         let content_h = win_h_u32.saturating_sub(self.cfg.chrome_height).max(1);
-        let rgba = if let Some(ref spec) = self.modal_spec {
+        let next_key = if let Some(ref spec) = self.modal_spec {
             let now = self.ticks_ms();
             let ui = self.current_modal_ui_state(now);
-            render_confirm_modal_rgba_focused(w, content_h, spec, &ui, self.focused_modal)
+            super::ModalRenderKey::Confirm {
+                size: (w, content_h),
+                spec: spec.clone(),
+                ui,
+                focused: self.focused_modal,
+            }
         } else if let Some(ref spec) = self.loading_spec {
-            render_loading_modal_rgba(
-                w,
-                content_h,
-                spec,
-                self.hover_modal == Some(ModalHit::Deny),
-                self.pressed_modal == Some(ModalHit::Deny),
-            )
+            super::ModalRenderKey::Loading {
+                size: (w, content_h),
+                spec: spec.clone(),
+                hover_deny: self.hover_modal == Some(ModalHit::Deny),
+                pressed_deny: self.pressed_modal == Some(ModalHit::Deny),
+            }
         } else {
             return unsafe { self.render_popover_and_toast(win_w_u32, win_h_u32) };
         };
-        if (w, content_h) != self.modal_tex_size || self.modal_texture.is_null() {
-            // SAFETY: `self.renderer` es válido y se recrea la textura del overlay modal con alfa.
-            let next_tex = unsafe {
-                SDL_CreateTexture(
-                    self.renderer,
-                    SDL_PIXELFORMAT_RGBA32,
-                    SDL_TEXTUREACCESS_STREAMING,
-                    w as c_int,
-                    content_h as c_int,
+        let need_upload = (w, content_h) != self.modal_tex_size
+            || self.modal_texture.is_null()
+            || self.modal_key.as_ref() != Some(&next_key);
+        if need_upload {
+            let rgba = match &next_key {
+                super::ModalRenderKey::Confirm {
+                    spec, ui, focused, ..
+                } => render_confirm_modal_rgba_focused(w, content_h, spec, ui, *focused),
+                super::ModalRenderKey::Loading {
+                    spec,
+                    hover_deny,
+                    pressed_deny,
+                    ..
+                } => render_loading_modal_rgba(w, content_h, spec, *hover_deny, *pressed_deny),
+            };
+            if (w, content_h) != self.modal_tex_size || self.modal_texture.is_null() {
+                // SAFETY: `self.renderer` es válido y se recrea la textura del overlay modal con alfa.
+                let next_tex = unsafe {
+                    SDL_CreateTexture(
+                        self.renderer,
+                        SDL_PIXELFORMAT_RGBA32,
+                        SDL_TEXTUREACCESS_STREAMING,
+                        w as c_int,
+                        content_h as c_int,
+                    )
+                };
+                if next_tex.is_null() {
+                    return false;
+                }
+                unsafe {
+                    let _ = SDL_SetTextureBlendMode(next_tex, SDL_BLENDMODE_BLEND);
+                    if !self.modal_texture.is_null() {
+                        SDL_DestroyTexture(self.modal_texture);
+                    }
+                }
+                self.modal_texture = next_tex;
+                self.modal_tex_size = (w, content_h);
+            }
+            let pitch = (w * 4) as c_int;
+            // SAFETY: `self.modal_texture` coincide con `(w, content_h)` y `rgba.len() == w * content_h * 4`.
+            let updated = unsafe {
+                SDL_UpdateTexture(
+                    self.modal_texture,
+                    ptr::null(),
+                    rgba.as_ptr().cast::<c_void>(),
+                    pitch,
                 )
             };
-            if next_tex.is_null() {
+            if !updated {
                 return false;
             }
-            unsafe {
-                let _ = SDL_SetTextureBlendMode(next_tex, SDL_BLENDMODE_BLEND);
-                if !self.modal_texture.is_null() {
-                    SDL_DestroyTexture(self.modal_texture);
-                }
-            }
-            self.modal_texture = next_tex;
-            self.modal_tex_size = (w, content_h);
+            self.modal_key = Some(next_key);
         }
-        let pitch = (w * 4) as c_int;
         let dst = SdlFRect {
             x: 0.0,
             y: self.cfg.chrome_height as f32,
             w: w as f32,
             h: content_h as f32,
         };
-        // SAFETY: `self.modal_texture` coincide con `(w, content_h)` y `rgba.len() == w * content_h * 4`.
-        unsafe {
-            let mut ok = SDL_UpdateTexture(
-                self.modal_texture,
-                ptr::null(),
-                rgba.as_ptr().cast::<c_void>(),
-                pitch,
-            );
-            ok &= SDL_RenderTexture(self.renderer, self.modal_texture, ptr::null(), &dst);
-            ok
-        }
+        // SAFETY: `self.modal_texture` es válido tras `need_upload`.
+        unsafe { SDL_RenderTexture(self.renderer, self.modal_texture, ptr::null(), &dst) }
     }
 
     unsafe fn render_popover_and_toast(&mut self, win_w_u32: u32, win_h_u32: u32) -> bool {

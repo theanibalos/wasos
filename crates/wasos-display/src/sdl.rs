@@ -39,6 +39,22 @@ use wasos_protocol::{ChromeBarState, ChromeTabBarItem, DisplayEvent};
 use wasos_protocol::{DisplayConfig, DisplayError, NativeWindowHandle};
 
 /// Ventana nativa SDL3 GPU con cromo confiable del host y textura streaming RGBA.
+#[derive(Clone, PartialEq)]
+enum ModalRenderKey {
+    Confirm {
+        size: (u32, u32),
+        spec: ConfirmModalSpec,
+        ui: ModalUiState,
+        focused: Option<ModalHit>,
+    },
+    Loading {
+        size: (u32, u32),
+        spec: LoadingModalSpec,
+        hover_deny: bool,
+        pressed_deny: bool,
+    },
+}
+
 pub struct SdlWindow {
     clipboard_update: bool,
     present_us: Option<u64>,
@@ -54,6 +70,7 @@ pub struct SdlWindow {
     chrome_key: Option<ChromeRenderKey>,
     modal_texture: *mut SdlTextureRaw,
     modal_tex_size: (u32, u32),
+    modal_key: Option<ModalRenderKey>,
     toast_texture: *mut SdlTextureRaw,
     toast_tex_size: (u32, u32),
     toast_key: Option<(ToastSpec, Option<ToastHit>)>,
@@ -261,6 +278,7 @@ impl SdlWindow {
             chrome_key: None,
             modal_texture: ptr::null_mut(),
             modal_tex_size: (0, 0),
+            modal_key: None,
             toast_texture: ptr::null_mut(),
             toast_tex_size: (0, 0),
             toast_key: None,
@@ -363,6 +381,7 @@ impl SdlWindow {
             chrome_key: None,
             modal_texture: ptr::null_mut(),
             modal_tex_size: (0, 0),
+            modal_key: None,
             toast_texture: ptr::null_mut(),
             toast_tex_size: (0, 0),
             toast_key: None,

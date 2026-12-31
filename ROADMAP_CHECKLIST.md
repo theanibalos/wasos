@@ -20,7 +20,7 @@ Cerrado el 2026-12-29 (`GW01`–`GW08B` y `GW10` verificados en Debian/Xeon y en
 
 ### Ejecución y portabilidad GPU antes de la estable
 
-Conservar el [microkernel](ARCHITECTURE.md) y el proveedor opcional 22. [Fronteras y puerta común](docs/ENTREGAS.md#ejecución-gpu-y-portabilidad). GP09 continúa abierto. La matriz física se vuelve a comprobar sobre la implementación final. CMP04 conserva su alcance independiente.
+Conservar el [microkernel](ARCHITECTURE.md) y el proveedor opcional 22. [Fronteras y puerta común](docs/ENTREGAS.md#ejecución-gpu-y-portabilidad). `GP09` y `GQ14` (Intel física) quedan aplazados hasta disponer de hardware Intel y no bloquean el trabajo actual de optimización, cuotas para juegos grandes ni fricción con IA. `CMP04` conserva su alcance independiente.
 
 **Entregas agrupadas.** Cada ID conserva su cambio y sus dos casos. Las líneas estimadas incluyen código nuevo o modificado a mano, sin documentación ni archivos generados. Cada entrega comparte una [validación](docs/ENTREGAS.md#condiciones-comunes-de-gq01-a-gq14).
 
@@ -37,14 +37,13 @@ Conservar el [microkernel](ARCHITECTURE.md) y el proveedor opcional 22. [Fronter
 
 Entrega 1 (`GQ01`–`GQ02`), Entrega 2 (`GQ03`–`GQ05`), Entrega 3 (`GQ06`–`GQ08`), Entrega 4 (`GQ09`–`GQ11`) y Entrega 5 (`GQ12`–`GQ13`) cerradas ([GQ01](docs/evidence/GQ01.md), [GQ02](docs/evidence/GQ02.md), [GQ03](docs/evidence/GQ03.md), [GQ04](docs/evidence/GQ04.md), [GQ05](docs/evidence/GQ05.md), [GQ06](docs/evidence/GQ06.md), [GQ07](docs/evidence/GQ07.md), [GQ08](docs/evidence/GQ08.md), [GQ09](docs/evidence/GQ09.md), [GQ10](docs/evidence/GQ10.md), [GQ11](docs/evidence/GQ11.md), [GQ12](docs/evidence/GQ12.md), [GQ13](docs/evidence/GQ13.md)).
 
-**Después, que cualquier lenguaje pueda usar el dispositivo sin adivinar límites ni bloquear la interfaz.**
+**Validaciones aplazadas (no bloquean el trabajo actual).**
 
 - [ ] **GP09 · GPU física** (aplazado hasta disponer de Intel, [evidencia parcial](docs/evidence/GP09.md)). Probar Intel y comparar con AMD y NVIDIA. Registrar equipo, controlador, transporte, recuperación ante caída del hijo y progreso de otra sesión. Comparar con AMD y documentar los límites del controlador.
-- [ ] **[GQ14](docs/ENTREGAS.md#gq14) · Validación física.** Comprobar la misma carga y la continuidad de otra sesión en AMD, NVIDIA e Intel, incluida la retirada del proveedor.
+- [ ] **[GQ14](docs/ENTREGAS.md#gq14) · Validación física** (aplazado tras GP09). Comprobar la misma carga y la continuidad de otra sesión en AMD, NVIDIA e Intel, incluida la retirada del proveedor.
 
 ### Estable · Continuación de las validaciones
 
-- [ ] **FZ02 · Fuzzing prolongado**. Definir duración y cobertura objetivo antes de ejecutar campañas aisladas con sanitizadores. Conservar corpus, cobertura y regresiones reproducibles para cada fallo. Resolver los fallos de seguridad antes del cierre.
 - [ ] **STAB01 · Resistencia**. Ejecutar sesiones de 24–72 h con carga normal, cierres y reinicios de auxiliares. Medir progreso de sesiones sanas y registrar bloqueos o caídas.
 - [ ] **STAB02 · Liberación de recursos**. Comparar RAM, VRAM, procesos y descriptores con la línea base tras ciclos de apertura, cierre y caída. Fijar tolerancias antes de medir y descartar crecimiento sostenido o procesos huérfanos.
 - [ ] **REL07 · Firma e integridad**. Verificar el paquete firmado antes de instalar. Rechazar firma ausente, clave ajena o contenido alterado sin modificar la instalación.
@@ -53,6 +52,7 @@ Entrega 1 (`GQ01`–`GQ02`), Entrega 2 (`GQ03`–`GQ05`), Entrega 3 (`GQ06`–`G
 - [ ] **STAB03 · Respuesta a vulnerabilidades**. Documentar canal privado, responsables, clasificación, corrección y aviso. Ensayar el procedimiento con un informe simulado hasta la entrega corregida.
 - [ ] **STAB04 · Auditoría independiente**. Revisar aislamiento del host, permisos, IPC y auxiliares. Registrar alcance, hallazgos, correcciones verificadas y riesgos residuales con responsable.
 - [ ] **REL10 · Validar la estable**. Exigir todas las validaciones anteriores de esta fase, repetir la puerta de REL06 sobre la candidata firmada y registrar la decisión humana para la matriz soportada.
+- [ ] **FZ02 · Fuzzing prolongado** *(aplazado para una etapa posterior)*. Definir duración y cobertura objetivo antes de ejecutar campañas aisladas con sanitizadores. Conservar corpus, cobertura y regresiones reproducibles para cada fallo. Resolver los fallos de seguridad antes del cierre.
 
 ## M49 · Cómputo GPU genérico (WGSL) y carga directa desde FileHandle (IA y cómputo 100% en `.wasm`)
 
@@ -63,6 +63,20 @@ Cerrado el 2026-12-29 (`CMP01`–`CMP03` verificados en Debian/Xeon; [CMP01](doc
 ## Piezas en espera
 
 Estas propuestas no son IDs habilitados. Al activarlas, convertir cada paso en una fila con ficha, casos y retirada. No se resuelven aquí las [preguntas de diseño](OPEN_QUESTIONS.md).
+
+### SDK · Fachada opcional WASI Preview 1
+
+Proponer `sdk/wasos-wasi` para aplicaciones recompiladas. Inventariar cada función de Preview 1 y documentar su equivalente en `wasos_v0`, las diferencias semánticas y los casos sin soporte. Traducir firmas, estructuras, descriptores y errores dentro del módulo. Devolver el error WASI correspondiente cuando falte soporte. Sin duplicar proveedores ni ampliar el microkernel.
+
+Empezar con una lectura desde un archivo autorizado mediante `fs_read`. Comparar bytes y posición con la API nativa. Comprobar que un descriptor revocado o ajeno no entrega datos. El host conserva la autoridad, las cuotas y la revocación incluso si se omite la fachada. Verificar que el módulo adaptado funciona con WASI-lite apagado y que se puede retirar la biblioteca sin afectar al SDK nativo.
+
+### WasOS 10× · Consumo por aplicación
+
+[Checklist general](docs/WASOS_10X.md) para comprobar si WasOS puede usar como máximo el 10 % de la RAM de Chrome con cargas equivalentes y aislamiento intacto. Incluye la [fase GPU](docs/MEMORIA_GPU.md).
+
+### GPU · Memoria y presentación
+
+[Checklist de memoria GPU](docs/MEMORIA_GPU.md) para medir Chubasco, reducir reservas y verificar el aislamiento entre sesiones. Activar cada cambio por separado según la evidencia.
 
 ### GPU · Ampliaciones sujetas a evidencia
 

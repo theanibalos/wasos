@@ -288,7 +288,8 @@ pub(crate) struct OffscreenTargets {
     pub(crate) color_view: wgpu::TextureView,
     pub(crate) _depth_tex: wgpu::Texture,
     pub(crate) depth_view: wgpu::TextureView,
-    pub(crate) readback_buf: wgpu::Buffer,
+    /// Reservado de forma perezosa solo cuando se solicita lectura a CPU (`offscreen`).
+    pub(crate) readback_buf: Option<wgpu::Buffer>,
     pub(crate) padded_row: u32,
     pub(crate) readback_size: u64,
 }
@@ -1004,12 +1005,6 @@ impl GpuService {
             let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
             let padded_row = unpadded_row.div_ceil(align) * align;
             let readback_size = (padded_row as u64) * (height as u64);
-            let readback_buf = state.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("wasos-offscreen-readback"),
-                size: readback_size,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
             state.offscreen = Some(OffscreenTargets {
                 width,
                 height,
@@ -1017,14 +1012,23 @@ impl GpuService {
                 color_view,
                 _depth_tex: depth_tex,
                 depth_view,
-                readback_buf,
+                readback_buf: None,
                 padded_row,
                 readback_size,
             });
         }
 
         let (padded_row, readback_size, color_view, depth_view) = {
-            let target = state.offscreen.as_ref().ok_or(GpuError::RenderFailed)?;
+            let target = state.offscreen.as_mut().ok_or(GpuError::RenderFailed)?;
+            if target.readback_buf.is_none() {
+                let buf = state.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("wasos-offscreen-readback"),
+                    size: target.readback_size,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                target.readback_buf = Some(buf);
+            }
             (
                 target.padded_row,
                 target.readback_size,
@@ -1047,6 +1051,7 @@ impl GpuService {
             cmds,
         );
         let target = state.offscreen.as_ref().ok_or(GpuError::RenderFailed)?;
+        let readback_buf = target.readback_buf.as_ref().ok_or(GpuError::RenderFailed)?;
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &target.color_tex,
@@ -1055,7 +1060,7 @@ impl GpuService {
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
-                buffer: &target.readback_buf,
+                buffer: readback_buf,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded_row),
@@ -1073,11 +1078,9 @@ impl GpuService {
 
         let status = Arc::new(std::sync::Mutex::new(None));
         let status_cb = Arc::clone(&status);
-        target
-            .readback_buf
-            .map_async(wgpu::MapMode::Read, .., move |res| {
-                *status_cb.lock().unwrap() = Some(res.is_ok());
-            });
+        readback_buf.map_async(wgpu::MapMode::Read, .., move |res| {
+            *status_cb.lock().unwrap() = Some(res.is_ok());
+        });
         state
             .device
             .poll(wgpu::PollType::Wait {
@@ -1091,12 +1094,11 @@ impl GpuService {
                 _ => GpuError::RenderFailed,
             })?;
         if !status.lock().unwrap().unwrap_or(false) {
-            target.readback_buf.unmap();
+            readback_buf.unmap();
             return Err(GpuError::RenderFailed);
         }
 
-        let mapped = target
-            .readback_buf
+        let mapped = readback_buf
             .get_mapped_range(0..readback_size)
             .map_err(|_| GpuError::RenderFailed)?;
         let out = &mut dst[..expected];
@@ -1107,7 +1109,7 @@ impl GpuService {
                 .copy_from_slice(&mapped[src_start..src_start + (unpadded_row as usize)]);
         }
         drop(mapped);
-        target.readback_buf.unmap();
+        readback_buf.unmap();
         self.retire_session_inflight(session);
         Ok(())
     }
@@ -1180,12 +1182,6 @@ impl GpuService {
             let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
             let padded_row = unpadded_row.div_ceil(align) * align;
             let readback_size = (padded_row as u64) * (height as u64);
-            let readback_buf = state.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("wasos-offscreen-readback"),
-                size: readback_size,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
             state.offscreen = Some(OffscreenTargets {
                 width,
                 height,
@@ -1193,7 +1189,7 @@ impl GpuService {
                 color_view,
                 _depth_tex: depth_tex,
                 depth_view,
-                readback_buf,
+                readback_buf: None,
                 padded_row,
                 readback_size,
             });

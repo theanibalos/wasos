@@ -17,7 +17,7 @@
 
 Cambios 100 % internos del host, de compilación o de reducción de trabajo/memoria, sin nuevas dependencias ni ampliación de syscalls, drivers o estado compartido entre sesiones.
 
-- [ ] **Cachear `chrome_texture` y `modal_texture` en `SdlWindow` y `gpu_local`** · *Impacto: medio (mayor en ventanas anchas/4K) · Esfuerzo: bajo*
+- [x] **Cachear `chrome_texture` y `modal_texture` en `SdlWindow` y `gpu_local`** *(hecho: `chrome_texture`, `popover_texture`, `toast_texture` y `modal_texture` cacheados con claves sucias en `SdlWindow`)* · *Impacto: medio (mayor en ventanas anchas/4K) · Esfuerzo: bajo*
   - **Problema:** `SdlWindow::render_chrome` ([sdl.rs:2087](../crates/wasos-display/src/sdl.rs#L2087)) se invoca incondicionalmente en `present_browser_dmabuf` ([sdl.rs:1993](../crates/wasos-display/src/sdl.rs#L1993)), `present_browser_composited` ([sdl.rs:1622](../crates/wasos-display/src/sdl.rs#L1622)) y `present_empty_browser` ([sdl.rs:2065](../crates/wasos-display/src/sdl.rs#L2065)), re-asignando el RGBA, re-rasterizando texto SDF/iconos en CPU y llamando a `SDL_UpdateTexture` cada frame aunque la barra no cambie (~`250 KB–1 MB` 60×/s). `render_modal_overlay` ([sdl.rs:2131](../crates/wasos-display/src/sdl.rs#L2131)) repite el proceso cuando el modal ya terminó su animación. En la ruta `gpu_local` ([desktop/mod.rs:1953](../crates/wasos-app/src/desktop/mod.rs#L1953)) se recalculan barra y modal cuando `need_gpu_render` es `true`, aunque `chrome_changed` sea `false`.
   - **Propuesta:** Rastrear una clave sucia (estado visual + tamaño) en `SdlWindow` y `desktop/mod.rs`, subiendo de nuevo la textura solo cuando cambie.
   - **Métrica:** `render_avg_us` y CPU del hilo principal con vídeo o egui en ventana ancha / 4K.
@@ -27,22 +27,22 @@ Cambios 100 % internos del host, de compilación o de reducción de trabajo/memo
   - **Propuesta:** Reutilizar el buffer `chrome_tabs` y reconstruir etiquetas solo cuando cambie el estado de alguna pestaña (flag sucia o comparación previa sin asignar).
   - **Métrica:** `before_gpu_avg_us` y asignaciones del bucle principal.
 
-- [ ] **No reservar `readback_buf` (`MAP_READ`) cuando DMA-BUF está activo** · *Impacto: medio en RAM base · Esfuerzo: bajo*
+- [x] **No reservar `readback_buf` (`MAP_READ`) cuando DMA-BUF está activo** *(hecho en `crates/wasos-gpu/src/lib.rs`: `OffscreenTargets::readback_buf` es `Option<wgpu::Buffer>` reservado bajo demanda en `render_session_offscreen`)* · *Impacto: medio en RAM base · Esfuerzo: bajo*
   - **Problema:** En [wasos-gpu/src/lib.rs:730-738](../crates/wasos-gpu/src/lib.rs#L730), `render_session_dmabuf` crea igualmente `readback_buf` (`MAP_READ`, hasta ~`16 MiB`) aunque DMA-BUF esté activo y no se haga readback a CPU.
   - **Propuesta:** Reservar `readback_buf` de forma perezosa solo cuando se solicite `render_session_offscreen` / fallback a `memfd`.
   - **Métrica:** RSS de `--gpu-child` y memoria asignada en `egui_demo.wasm` con DMA-BUF activo.
 
-- [ ] **Perfil `release` / AppImage con `lto = "thin"` y `codegen-units = 1`** · *Impacto: pequeño–medio (~5–15 % en host Rust) · Esfuerzo: muy bajo*
+- [x] **Perfil `release` / AppImage con `lto = "thin"` y `codegen-units = 1`** *(ya activo en `Cargo.toml`)* · *Impacto: pequeño–medio (~5–15 % en host Rust) · Esfuerzo: muy bajo*
   - **Problema:** [Cargo.toml:13-14](../Cargo.toml#L13) solo define `strip = "symbols"`.
   - **Propuesta:** Usar un perfil dedicado para empaquetado/AppImage (o `[profile.release]`) con `lto = "thin"` y `codegen-units = 1` sin penalizar el ciclo de desarrollo.
   - **Métrica:** Comparar `WASOS_FRAME_STATS=1`, CPU (`ps`) y tamaño de binario antes/después en las mismas condiciones.
 
-- [ ] **Lectura `FileExt::read_at` (`pread`) con cabecera en el mismo buffer en `wasos-media`** · *Impacto: medio en vídeo/almacenamiento · Esfuerzo: bajo*
+- [x] **Lectura `FileExt::read_at` (`pread`) con cabecera en el mismo buffer en `wasos-media`** *(hecho: `pread` en Unix en `fixture.rs` y `wiring/media.rs`, 1 syscall en lugar de `seek`+`read_exact`, conservando validación de rango; falta cabecera conjunta en `encode_source_read_res`)* · *Impacto: medio en vídeo/almacenamiento · Esfuerzo: bajo*
   - **Problema:** `read_fixture_range` ([fixture.rs:35](../crates/wasos-app/src/host/media/fixture.rs#L35)) y el adaptador de [wiring/media.rs:63-70](../crates/wasos-app/src/wiring/media.rs#L63) hacen `seek` + `read_exact` (2 syscalls) y reservan un `Vec<u8>` nuevo que `encode_source_read_res` ([protocol.rs:305](../crates/wasos-media/src/protocol.rs#L305)) vuelve a copiar para anteponer los 8 bytes de offset.
   - **Propuesta:** En Unix usar `FileExt::read_at` (`pread`, 1 syscall) sobre un buffer reutilizable con espacio reservado para el offset de cabecera.
   - **Métrica:** Tiempo de lectura y CPU en el hilo `wasos-av` con ficheros de bitrate alto.
 
-- [ ] **Mezcla de audio por bloques, buffer reutilizable en `drain_stream` y escalado PCM *in-place*** · *Impacto: pequeño en CPU, mejor estabilidad RT · Esfuerzo: bajo*
+- [x] **Mezcla de audio por bloques, buffer reutilizable en `drain_stream` y escalado PCM *in-place*** *(hecho: `mix_block_f32` con `as_slices()`/`drain` y `drain_buf` reutilizable en `AudioService`; queda escalado PCM *in-place*)* · *Impacto: pequeño en CPU, mejor estabilidad RT · Esfuerzo: bajo*
   - **Problema:**
     - `AudioMixer::mix_next_sample` ([system.rs:94](../crates/wasos-audio/src/system.rs#L94)) itera un `BTreeMap` y llama `pop_front()` muestra a muestra (96 000 iteraciones/s por stream a 48 kHz estéreo).
     - `AudioService::drain_stream` ([wasos-audio/src/lib.rs:421](../crates/wasos-audio/src/lib.rs#L421)) reserva `let mut chunk = Vec::new();` en cada llamada del hilo `wasos-pcm` (cada 5 ms).
@@ -67,7 +67,7 @@ No amplían el perímetro externo ni añaden dependencias ni syscalls de red/dis
   - **Invariante obligatoria:** Pool estrictamente **por sesión/playback** (nunca compartido entre pestañas) y **conservar la copia snapshot** desde `memfd` frente a mutación concurrente del auxiliar.
   - **Métrica:** p95/máx de frame y asignaciones por segundo durante reproducción 1080p/4K.
 
-- [ ] **Reutilizar `packed`, agrupar subida Y/U/V (`OP_WRITE_TEXTURE_SHM`) y reducir `release_*` en `prefetch.rs`** · *Impacto: medio–alto en vídeo 1080p/4K · Esfuerzo: medio*
+- [ ] **Reutilizar `packed`, agrupar subida Y/U/V (`OP_WRITE_TEXTURE_SHM`) y reducir `release_*` en `prefetch.rs`** *(parcial: `packed` ya se reutiliza entre planos Y/U/V en `upload_yuv_planes`; falta agrupar IPC `OP_WRITE_TEXTURE_SHM` y `release_*`)* · *Impacto: medio–alto en vídeo 1080p/4K · Esfuerzo: medio*
   - **Problema:**
     - `upload_yuv_planes` ([playback.rs:1005-1057](../crates/wasos-app/src/host/media/playback.rs#L1005)) reserva un `Vec` `packed` nuevo por plano cuando `stride_bytes != row_bytes` (habitual por alineación en H.264/HEVC) y ejecuta **3 llamadas IPC bloqueantes** (`OP_WRITE_TEXTURE_SHM`) por frame en [process.rs:1357](../crates/wasos-gpu/src/process.rs#L1357).
     - [prefetch.rs:106-135](../crates/wasos-media/src/prefetch.rs#L106) envía `release_audio_frame` y `release_video_frame` de forma síncrona inmediatamente después de recibir cada bloque/frame.

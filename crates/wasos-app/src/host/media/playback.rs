@@ -1016,6 +1016,7 @@ impl Host {
         let (_, backend) = gpu.as_mut().ok_or(MediaError::Unavailable)?;
         let bridge = backend.as_bridge_mut();
         let mut total_copied = 0usize;
+        let mut packed = Vec::new();
         for (i, handle) in handles.into_iter().enumerate() {
             let layout = frame.meta.planes[i];
             if layout.stride_bytes == layout.row_bytes {
@@ -1037,7 +1038,8 @@ impl Host {
                     .row_bytes
                     .checked_mul(layout.rows as usize)
                     .ok_or(MediaError::InvalidRange)?;
-                let mut packed = Vec::with_capacity(packed_len);
+                packed.clear();
+                packed.reserve(packed_len.saturating_sub(packed.capacity()));
                 for r in 0..layout.rows as usize {
                     let start = layout
                         .offset_bytes
