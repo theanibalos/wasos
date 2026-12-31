@@ -7,6 +7,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libavcodec-dev \
     libavutil-dev \
     libswresample-dev \
+    libswscale-dev \
+    libjpeg-dev \
+    libwebp-dev \
     libasound2-dev \
     cmake \
     libx11-dev \

@@ -257,42 +257,79 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Ancho en píxeles de la línea más larga de `text` usando la fuente 3×5.
+    pub fn text_width(text: &str, scale: u32) -> u32 {
+        if scale == 0 {
+            return 0;
+        }
+        let mut max_cols = 0u32;
+        let mut cur_cols = 0u32;
+        for byte in text.bytes() {
+            if byte == b'\n' {
+                if cur_cols > max_cols {
+                    max_cols = cur_cols;
+                }
+                cur_cols = 0;
+            } else {
+                cur_cols = cur_cols.saturating_add(1);
+            }
+        }
+        if cur_cols > max_cols {
+            max_cols = cur_cols;
+        }
+        if max_cols == 0 {
+            0
+        } else {
+            max_cols
+                .saturating_mul(4)
+                .saturating_sub(1)
+                .saturating_mul(scale)
+        }
+    }
+
     /// Dibuja texto ASCII con una fuente bitmap compacta 3×5 sin heap ni dependencias.
     ///
-    /// Las minúsculas se renderizan en mayúsculas. Caracteres no soportados se dibujan
-    /// como espacio. Si `scale == 0` no dibuja nada.
+    /// Soporta `\n` para saltos de línea. Las minúsculas se renderizan en mayúsculas.
+    /// Glifos: `A-Z`, `0-9`, espacio, `:`, `-`, `+`, `.`, `!`, `/`, `_`, `%`, `?`.
+    /// Si `scale == 0` no dibuja nada.
     pub fn draw_text(&mut self, x: u32, y: u32, text: &str, scale: u32, color: u32) {
         if scale == 0 {
             return;
         }
-        let step = scale.saturating_mul(4);
+        let step_x = scale.saturating_mul(4);
+        let step_y = scale.saturating_mul(6);
         let mut cursor_x = x;
+        let mut cursor_y = y;
         for byte in text.bytes() {
             let ch = byte.to_ascii_uppercase();
             if ch == b'\n' {
-                break;
+                cursor_x = x;
+                cursor_y = cursor_y.saturating_add(step_y);
+                if cursor_y >= self.height {
+                    break;
+                }
+                continue;
             }
-            let bits = glyph_3x5(ch);
-            if bits != 0 {
-                for row in 0..5u32 {
-                    let row_bits = (bits >> ((4 - row) * 3)) & 0b111;
-                    for col in 0..3u32 {
-                        if (row_bits >> (2 - col)) & 1 == 1 {
-                            self.fill_rect(
-                                cursor_x.saturating_add(col.saturating_mul(scale)),
-                                y.saturating_add(row.saturating_mul(scale)),
-                                scale,
-                                scale,
-                                color,
-                            );
+            if cursor_x < self.width {
+                let bits = glyph_3x5(ch);
+                if bits != 0 {
+                    for row in 0..5u32 {
+                        let row_bits = (bits >> ((4 - row) * 3)) & 0b111;
+                        for col in 0..3u32 {
+                            if (row_bits >> (2 - col)) & 1 == 1 {
+                                self.fill_rect(
+                                    cursor_x.saturating_add(col.saturating_mul(scale)),
+                                    cursor_y.saturating_add(row.saturating_mul(scale)),
+                                    scale,
+                                    scale,
+                                    color,
+                                );
+                            }
                         }
                     }
                 }
             }
-            cursor_x = cursor_x.saturating_add(step);
-            if cursor_x >= self.width {
-                break;
-            }
+            cursor_x = cursor_x.saturating_add(step_x);
         }
     }
 
@@ -1149,6 +1186,58 @@ pub mod media {
             let _ = source_handle;
             -1
         }
+    }
+
+    pub fn open_url(url: &str) -> i64 {
+        let bytes = url.as_bytes();
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe { super::raw::media_open_url(bytes.as_ptr() as i32, bytes.len() as i32) }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = bytes;
+            -1
+        }
+    }
+
+    /// Decodifica una imagen JPEG o WebP a `RGBA8` en `dst_rgba` usando el auxiliar aislado.
+    /// Si devuelve `Ok((0,0,0))`, repetir con la misma entrada el próximo frame.
+    /// Al terminar devuelve `Ok((width, height, bytes_written))` o `Err(abi_code)`.
+    pub fn decode_image(
+        encoded: &[u8],
+        max_width: u32,
+        max_height: u32,
+        dst_rgba: &mut [u8],
+    ) -> Result<(u32, u32, usize), i32> {
+        let mut meta = [0u8; 12];
+        let rc = {
+            #[cfg(target_arch = "wasm32")]
+            {
+                unsafe {
+                    super::raw::media_decode_image(
+                        encoded.as_ptr() as i32,
+                        encoded.len() as i32,
+                        max_width as i32,
+                        max_height as i32,
+                        dst_rgba.as_mut_ptr() as i32,
+                        dst_rgba.len() as i32,
+                        meta.as_mut_ptr() as i32,
+                    )
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = (encoded, max_width, max_height, dst_rgba, &mut meta);
+                -1
+            }
+        };
+        if rc < 0 {
+            return Err(rc);
+        }
+        let w = u32::from_le_bytes([meta[0], meta[1], meta[2], meta[3]]);
+        let h = u32::from_le_bytes([meta[4], meta[5], meta[6], meta[7]]);
+        Ok((w, h, rc as usize))
     }
 
     pub fn info(handle: i64, out: &mut [u8]) -> i32 {

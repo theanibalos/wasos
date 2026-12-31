@@ -161,14 +161,12 @@ impl SdlWindow {
                         if k.down && k.scancode == crate::SCANCODE_ESCAPE {
                             out.push(DisplayEvent::CloseSecurityPopover);
                         }
-                    } else if self.loading_spec.is_some()
-                        || (self.chrome_ui.loading_progress.is_some()
-                            && k.down
-                            && k.scancode == crate::SCANCODE_ESCAPE)
+                    } else if (self.loading_spec.is_some()
+                        || self.chrome_ui.loading_progress.is_some())
+                        && k.down
+                        && k.scancode == crate::SCANCODE_ESCAPE
                     {
-                        if k.down && k.scancode == crate::SCANCODE_ESCAPE {
-                            out.push(DisplayEvent::HostDeny);
-                        }
+                        out.push(DisplayEvent::HostDeny);
                     } else if self.address_editing {
                         if let Some(mapped) = map_address_scancode_full(
                             k.scancode,
@@ -238,17 +236,22 @@ impl SdlWindow {
                         let mhit =
                             hit_test_loading_modal(win_w, win_h, self.cfg.chrome_height, m.x, m.y);
                         self.hover_modal = mhit;
-                        let cursor = if mhit == Some(ModalHit::Deny) || hit_ch.is_some() {
-                            2
-                        } else {
-                            0
-                        };
-                        self.apply_cursor(cursor);
-                        continue;
+                        if mhit.is_some() {
+                            let cursor = if mhit == Some(ModalHit::Deny) || hit_ch.is_some() {
+                                2
+                            } else {
+                                0
+                            };
+                            self.apply_cursor(cursor);
+                            continue;
+                        }
+                    } else {
+                        self.hover_modal = None;
                     }
-                    self.hover_modal = None;
 
-                    if let Some(spec) = &self.popover_spec {
+                    if self.loading_spec.is_none()
+                        && let Some(spec) = &self.popover_spec
+                    {
                         let phit = spec.hit(win_w, win_h, self.cfg.chrome_height, m.x, m.y);
                         self.hover_popover = Some(phit);
                         let cursor = if !matches!(
@@ -442,7 +445,7 @@ impl SdlWindow {
                             }
                             continue;
                         }
-                        if self.loading_spec.is_some() {
+                        if self.loading_spec.is_some() && self.pressed_modal.is_some() {
                             let prev_pressed = self.pressed_modal.take();
                             let up_hit = hit_test_loading_modal(
                                 win_w,
@@ -499,18 +502,18 @@ impl SdlWindow {
                         continue;
                     }
                     if self.loading_spec.is_some() {
-                        if b.down {
-                            self.pressed_modal = hit_test_loading_modal(
-                                win_w,
-                                win_h,
-                                self.cfg.chrome_height,
-                                b.x,
-                                b.y,
-                            );
+                        let mhit =
+                            hit_test_loading_modal(win_w, win_h, self.cfg.chrome_height, b.x, b.y);
+                        if mhit.is_some() {
+                            if b.down {
+                                self.pressed_modal = mhit;
+                            }
+                            continue;
                         }
-                        continue;
                     }
-                    if let Some(spec) = &self.popover_spec {
+                    if self.loading_spec.is_none()
+                        && let Some(spec) = &self.popover_spec
+                    {
                         if b.down {
                             let phit = spec.hit(win_w, win_h, self.cfg.chrome_height, b.x, b.y);
                             match phit {

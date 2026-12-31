@@ -80,7 +80,7 @@ class Workflow(unittest.TestCase):
         # interceptamos la llamada combinada `--test nav --test release` en el doble de cargo.
         scripts_dir = self.root / "scripts"
         for name in ("check-build-profiles.py", "test-dev.py", "test-docs.py", "test-deps-audit.py", "test-fuzz.py",
-                     "check-release-gate.py", "gen-ai-context.py"):
+                     "test-ai-context.py", "check-release-gate.py", "gen-ai-context.py"):
             (scripts_dir / name).write_text("import sys; sys.exit(0)\n")
         test_cached = scripts_dir / "test-cached.sh"
         test_cached.write_text("#!/bin/sh\necho \"test-cached $*\" >> calls\nexit 0\n")
@@ -111,7 +111,7 @@ class Workflow(unittest.TestCase):
     def test_fast_gate_skips_test_cached(self):
         scripts_dir = self.root / "scripts"
         for name in ("check-build-profiles.py", "test-dev.py", "test-docs.py", "test-deps-audit.py", "test-fuzz.py",
-                     "check-release-gate.py", "gen-ai-context.py"):
+                     "test-ai-context.py", "check-release-gate.py", "gen-ai-context.py"):
             (scripts_dir / name).write_text("import sys; sys.exit(0)\n")
         test_cached = scripts_dir / "test-cached.sh"
         test_cached.write_text("#!/bin/sh\necho \"test-cached $*\" >> calls\nexit 0\n")

@@ -1,14 +1,15 @@
+use super::ArcSharedProvider;
 use crate::Host;
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
-use std::time::{Duration, Instant};
-use wasos_protocol::DuplicateProvider;
+use std::sync::{Arc, Mutex, MutexGuard};
+use wasos_protocol::{DuplicateProvider, Provider};
 
 impl Host {
     pub fn install_audio(&self) -> Result<(), DuplicateProvider> {
-        self.install_audio_backend(
-            Box::new(AudioAdapter::new(wasos_audio::AudioService::default())),
-            wasos_audio::AudioService::default(),
-        )
+        let svc = wasos_audio::AudioService::default();
+        let id = svc.id();
+        let adapter = AudioAdapter::new(svc);
+        let provider = ArcSharedProvider::from_arc(id, adapter.inner.clone());
+        self.install_audio_backend(Box::new(adapter), provider)
     }
 
     pub fn install_audio_with_limits(
@@ -16,8 +17,10 @@ impl Host {
         limits: wasos_protocol::AudioLimits,
     ) -> Result<(), wasos_protocol::AudioError> {
         let svc = wasos_audio::AudioService::with_limits(limits)?;
-        let provider = wasos_audio::AudioService::with_limits(limits)?;
-        self.install_audio_backend(Box::new(AudioAdapter::new(svc)), provider)
+        let id = svc.id();
+        let adapter = AudioAdapter::new(svc);
+        let provider = ArcSharedProvider::from_arc(id, adapter.inner.clone());
+        self.install_audio_backend(Box::new(adapter), provider)
             .map_err(|_| wasos_protocol::AudioError::Unavailable)
     }
 
@@ -27,8 +30,10 @@ impl Host {
         sink: Box<dyn wasos_audio::AudioOutputSink>,
     ) -> Result<(), wasos_protocol::AudioError> {
         let svc = wasos_audio::AudioService::with_sink(limits, sink)?;
-        let provider = wasos_audio::AudioService::with_limits(limits)?;
-        self.install_audio_backend(Box::new(AudioAdapter::new(svc)), provider)
+        let id = svc.id();
+        let adapter = AudioAdapter::new(svc);
+        let provider = ArcSharedProvider::from_arc(id, adapter.inner.clone());
+        self.install_audio_backend(Box::new(adapter), provider)
             .map_err(|_| wasos_protocol::AudioError::Unavailable)
     }
 
@@ -36,20 +41,17 @@ impl Host {
         let limits = wasos_protocol::AudioLimits::default();
         let svc = wasos_audio::AudioService::with_system_output(limits)
             .expect("AudioLimits::default debe ser válido");
-        let provider = wasos_audio::AudioService::default();
-        self.install_audio_backend(Box::new(AudioAdapter::new(svc)), provider)
+        let id = svc.id();
+        let adapter = AudioAdapter::new(svc);
+        let provider = ArcSharedProvider::from_arc(id, adapter.inner.clone());
+        self.install_audio_backend(Box::new(adapter), provider)
     }
 }
 
 struct AudioAdapter {
     inner: Arc<Mutex<wasos_audio::AudioService>>,
     realtime: bool,
-    pump: Option<AudioPump>,
-}
-
-struct AudioPump {
-    stop: mpsc::SyncSender<()>,
-    task: std::thread::JoinHandle<()>,
+    pump: wasos_audio::AudioPump,
 }
 
 impl AudioAdapter {
@@ -57,7 +59,7 @@ impl AudioAdapter {
         Self {
             inner: Arc::new(Mutex::new(inner)),
             realtime: false,
-            pump: None,
+            pump: wasos_audio::AudioPump::new(),
         }
     }
 
@@ -66,46 +68,20 @@ impl AudioAdapter {
     }
 
     fn start_pump(&mut self) -> Result<(), wasos_protocol::AudioError> {
-        if self.pump.is_some() || !self.realtime {
+        if !self.realtime {
             return Ok(());
         }
-        let service = self.inner.clone();
-        let (stop, rx) = mpsc::sync_channel(1);
-        let task = std::thread::Builder::new()
-            .name("wasos-pcm".into())
-            .spawn(move || {
-                let mut last = Instant::now();
-                while let Err(mpsc::RecvTimeoutError::Timeout) =
-                    rx.recv_timeout(Duration::from_millis(5))
-                {
-                    let mut audio = service.lock().unwrap_or_else(|e| e.into_inner());
-                    let now = Instant::now();
-                    audio.drain_elapsed(now.duration_since(last));
-                    last = now;
-                }
-            })
-            .map_err(|_| wasos_protocol::AudioError::Unavailable)?;
-        self.pump = Some(AudioPump { stop, task });
-        Ok(())
+        self.pump.start(self.inner.clone())
     }
 
     fn stop_if_idle(&mut self) {
-        if self.service().stats().active_streams == 0 {
-            self.stop_pump();
-        }
-    }
-
-    fn stop_pump(&mut self) {
-        if let Some(pump) = self.pump.take() {
-            let _ = pump.stop.send(());
-            let _ = pump.task.join();
-        }
+        self.pump.stop_if_idle(&self.inner);
     }
 }
 
 impl Drop for AudioAdapter {
     fn drop(&mut self) {
-        self.stop_pump();
+        self.pump.stop();
     }
 }
 
@@ -185,7 +161,7 @@ impl crate::AudioBackend for AudioAdapter {
         &mut self,
         max_frames_per_stream: usize,
     ) -> Result<usize, wasos_protocol::AudioError> {
-        if self.pump.is_some() {
+        if self.pump.is_running() {
             return Ok(0);
         }
         self.service().drain_all(max_frames_per_stream)
@@ -224,7 +200,7 @@ impl crate::AudioBackend for AudioAdapter {
 
     fn clear_all(&mut self) {
         self.service().clear_all();
-        self.stop_pump();
+        self.pump.stop();
     }
 }
 
@@ -232,6 +208,7 @@ impl crate::AudioBackend for AudioAdapter {
 mod tests {
     use super::*;
     use crate::AudioBackend;
+    use std::time::{Duration, Instant};
     use wasos_protocol::{AudioBridge, AudioFormat, AudioSampleFormat, SessionId};
 
     #[test]
@@ -239,7 +216,7 @@ mod tests {
         let mut a = AudioAdapter::new(wasos_audio::AudioService::default());
         a.realtime = true;
         let owner = SessionId(1);
-        assert!(a.pump.is_none());
+        assert!(!a.pump.is_running());
         let fmt = AudioFormat::new(44_100, 2, AudioSampleFormat::PcmI16).unwrap();
         let stream = a.open_stream(owner, fmt, 16384).unwrap();
         a.write_pcm(owner, stream, &[0; 8192]).unwrap();
@@ -251,9 +228,9 @@ mod tests {
         }
         let other = SessionId(2);
         assert!(a.close_stream(other, stream).is_err());
-        assert!(a.pump.is_some());
+        assert!(a.pump.is_running());
         a.close_session(owner);
-        assert!(a.pump.is_none());
+        assert!(!a.pump.is_running());
         assert!(a.clock_ms(owner, stream).is_err());
         assert_eq!(a.stats().buffered_bytes, 0);
     }

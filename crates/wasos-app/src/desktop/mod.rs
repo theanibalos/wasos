@@ -317,6 +317,7 @@ fn run_window_once(
             Option<wasos_display::ErrorCardHit>,
             Option<wasos_display::ToastHit>,
             Option<wasos_display::SecurityPopoverHit>,
+            Option<wasos_display::LoadingModalSpec>,
             bool,
         ),
     )> = None;
@@ -570,7 +571,8 @@ fn run_window_once(
                     }
                 }
                 DisplayEvent::ToggleSecurityPopover => {
-                    if address_editing
+                    if navigation.active()
+                        || address_editing
                         || active_pick.is_some()
                         || pending_confirm.is_some()
                         || loading_job.is_some()
@@ -1258,10 +1260,6 @@ fn run_window_once(
                                         &mut mem_budget,
                                         &bg_scheduler,
                                     );
-                                    if loading_job.is_some() {
-                                        window.set_mouse_captured(false);
-                                        let _ = host.enter_host_dialog();
-                                    }
                                 } else {
                                     let _ = try_confirm_heavy_profile_with_budget(
                                         &host,
@@ -1633,19 +1631,45 @@ fn run_window_once(
             continue;
         }
 
-        if let Some(job) = loading_job.as_ref() {
-            let elapsed_ms = job.started_at.elapsed().as_millis() as u64;
-            let mib = job.size_bytes as f64 / (1024.0 * 1024.0);
-            window.set_loading_modal(Some(wasos_display::LoadingModalSpec {
-                badge: "CARGANDO".to_owned(),
-                title: "Compilando modulo pesado...".to_owned(),
-                subtitle: format!("{} ({mib:.2} MiB)", job.file_name),
-                status: "Cranelift en sandbox aislado (la proxima apertura usara cache AOT)"
-                    .to_owned(),
-                elapsed_ms,
-                progress: None,
-            }));
+        let active_loading_spec = loading_job
+            .as_ref()
+            .map(|job| {
+                let elapsed_ms = job.started_at.elapsed().as_millis() as u64 / 100 * 100;
+                let mib = job.size_bytes as f64 / (1024.0 * 1024.0);
+                wasos_display::LoadingModalSpec {
+                    badge: "CARGANDO".to_owned(),
+                    title: "Compilando modulo pesado...".to_owned(),
+                    subtitle: format!("{} ({mib:.2} MiB)", job.file_name),
+                    status: "Compilando".to_owned(),
+                    elapsed_ms,
+                    progress: None,
+                }
+            })
+            .or_else(|| {
+                navigation.loading_info().map(|(label, elapsed_ms)| {
+                    wasos_display::LoadingModalSpec {
+                        badge: "ABRIENDO".to_owned(),
+                        title: label.clone(),
+                        subtitle: label,
+                        status: "Abriendo".to_owned(),
+                        elapsed_ms,
+                        progress: None,
+                    }
+                })
+            });
+        if active_loading_spec.is_some() && security_popover_open {
+            security_popover_open = false;
+            gpu_menu = None;
+            window.set_security_popover(None);
+            if !host_dialog
+                && active_pick.is_none()
+                && pending_confirm.is_none()
+                && loading_job.is_none()
+            {
+                let _ = host.leave_host_dialog();
+            }
         }
+        window.set_loading_modal(active_loading_spec.clone());
 
         let mut input_us = 0;
         let mut guest_us = 0;
@@ -1988,6 +2012,7 @@ fn run_window_once(
         }
         let media_gpu = host.media_has_active_gpu_playback(active.session);
         let gpu_dirty = active.gpu_scene_dirty;
+        let preserve_gpu_scene = active.has_gpu_scene && !active.gpu_halted;
         let animating = window.is_animating(now_ms)
             || aot_flash > 0.01
             || loading_job.is_some()
@@ -2023,6 +2048,7 @@ fn run_window_once(
                 hover_err,
                 hover_toast,
                 hover_popover,
+                active_loading_spec.clone(),
                 animating,
             ),
         );
@@ -2033,13 +2059,8 @@ fn run_window_once(
             0
         };
         let media_advanced = media_gpu && last_media_frames != Some((active.session, media_frames));
-        let need_gpu_render = submitted
-            || presented_2d
-            || gpu_dirty
-            || chrome_changed
-            || media_advanced
-            || loading_job.is_some()
-            || navigation.active();
+        let need_gpu_render =
+            submitted || presented_2d || gpu_dirty || chrome_changed || media_advanced;
         let chrome = (gpu_local && need_gpu_render).then(|| {
             wasos_display::render_chrome_rgba_with_ui(
                 w,
@@ -2049,7 +2070,7 @@ fn run_window_once(
                 &active_chrome_ui,
             )
         });
-        let modal_rgba = if gpu_local {
+        let modal_rgba = if gpu_local && need_gpu_render {
             if let Some(spec) = modal_spec.as_ref() {
                 Some(wasos_display::render_confirm_modal_rgba_focused(
                     w,
@@ -2058,22 +2079,11 @@ fn run_window_once(
                     &modal_ui,
                     window.focused_modal(),
                 ))
-            } else if let Some(job) = loading_job.as_ref() {
-                let elapsed_ms = job.started_at.elapsed().as_millis() as u64;
-                let mib = job.size_bytes as f64 / (1024.0 * 1024.0);
-                let spec = wasos_display::LoadingModalSpec {
-                    badge: "CARGANDO".to_owned(),
-                    title: "Compilando modulo pesado...".to_owned(),
-                    subtitle: format!("{} ({mib:.2} MiB)", job.file_name),
-                    status: "Cranelift en sandbox aislado (la proxima apertura usara cache AOT)"
-                        .to_owned(),
-                    elapsed_ms,
-                    progress: None,
-                };
+            } else if let Some(ref spec) = active_loading_spec {
                 Some(wasos_display::render_loading_modal_rgba(
                     w,
                     h - chrome_h,
-                    &spec,
+                    spec,
                     modal_ui.hover == Some(wasos_display::ModalHit::Deny),
                     modal_ui.pressed == Some(wasos_display::ModalHit::Deny),
                 ))
@@ -2131,7 +2141,7 @@ fn run_window_once(
         let mut gpu_frame_failed = false;
         if gpu_process
             && !active.gpu_halted
-            && (submitted || media_gpu || gpu_dirty)
+            && (submitted || media_gpu || gpu_dirty || preserve_gpu_scene)
             && need_gpu_render
         {
             let (win_w, win_h) = window.window_size();
@@ -2279,7 +2289,7 @@ fn run_window_once(
             tabs[active_idx].gpu_scene_dirty = false;
             last_gpu_frame = Some(gpu_frame_key);
         } else if let Some(ref pixels) = chrome
-            && (submitted || media_gpu || gpu_dirty)
+            && (submitted || media_gpu || gpu_dirty || preserve_gpu_scene)
             && need_gpu_render
         {
             let scene_dst = if media_gpu && !submitted {

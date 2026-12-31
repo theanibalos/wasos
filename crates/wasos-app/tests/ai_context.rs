@@ -34,8 +34,11 @@ fn copy_tree(src: &Path, dst: &Path) {
 }
 
 fn workspace_copy() -> CopyDir {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let root = repo_root();
-    let dst = std::env::temp_dir().join(format!("wasos-ai-context-{}", std::process::id()));
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dst = std::env::temp_dir().join(format!("wasos-ai-context-{}-{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&dst);
     fs::create_dir(&dst).unwrap();
     let copy = CopyDir(dst);
@@ -337,5 +340,53 @@ fn ai_context_detects_drift_and_coupling() {
         restored.status.success(),
         "tras restaurar los 5 archivos debe volver a pasar --check:\n{}",
         String::from_utf8_lossy(&restored.stderr)
+    );
+}
+
+#[test]
+fn profile_media_present() {
+    let host = wasos_app::boot().expect("boot()");
+    let ids = host.provider_ids();
+    if cfg!(feature = "media") {
+        assert!(
+            ids.contains(&21),
+            "con feature `media`, boot() debe incluir el proveedor 21; ids={ids:?}"
+        );
+        let content =
+            fs::read_to_string(repo_root().join("AI_CONTEXT.md")).expect("leer AI_CONTEXT.md");
+        assert!(
+            content.contains("| `21` | `wasos-media` | `MediaService` |"),
+            "AI_CONTEXT.md debe listar | `21` | `wasos-media` | `MediaService` |"
+        );
+    } else {
+        assert!(
+            !ids.contains(&21),
+            "sin feature `media`, boot() no debe incluir el proveedor 21; ids={ids:?}"
+        );
+    }
+}
+
+#[test]
+fn profile_unexpected_provider() {
+    let copy = workspace_copy();
+    let root = &copy.0;
+    let wiring_mod = root.join("crates/wasos-app/src/wiring/mod.rs");
+    let orig = fs::read_to_string(&wiring_mod).expect("leer wiring/mod.rs");
+    let expected = "if ids != [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20, 21, 22]";
+    let tampered = "if ids != [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20, 22, 99]";
+    assert!(
+        orig.contains(expected),
+        "no se encontró la lista esperada de proveedores en wiring/mod.rs"
+    );
+    fs::write(&wiring_mod, orig.replace(expected, tampered)).expect("escribir wiring/mod.rs");
+    let out = run_check(root);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "gen-ai-context.py --check debe fallar con proveedor inesperado (99) u omisión (21)"
+    );
+    assert!(
+        stderr.contains("RH21") && stderr.contains("99"),
+        "stderr inesperado para profile_unexpected_provider: {stderr}"
     );
 }

@@ -137,6 +137,12 @@ impl SdlWindow {
     pub(super) unsafe fn render_modal_overlay(&mut self, win_w_u32: u32, win_h_u32: u32) -> bool {
         let w = win_w_u32.max(1);
         let content_h = win_h_u32.saturating_sub(self.cfg.chrome_height).max(1);
+        // El aviso se ancla abajo a la derecha. Solo rasterizar la tarjeta y sus márgenes.
+        let (w, content_h) = if self.modal_spec.is_none() && self.loading_spec.is_some() {
+            (w.min(340 + 2 * 14), content_h.min(64 + 2 * 14))
+        } else {
+            (w, content_h)
+        };
         let next_key = if let Some(ref spec) = self.modal_spec {
             let now = self.ticks_ms();
             let ui = self.current_modal_ui_state(now);
@@ -210,8 +216,8 @@ impl SdlWindow {
             self.modal_key = Some(next_key);
         }
         let dst = SdlFRect {
-            x: 0.0,
-            y: self.cfg.chrome_height as f32,
+            x: win_w_u32.saturating_sub(w) as f32,
+            y: win_h_u32.saturating_sub(content_h) as f32,
             w: w as f32,
             h: content_h as f32,
         };

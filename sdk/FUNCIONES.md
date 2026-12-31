@@ -2,7 +2,7 @@
 
 [Primer programa y ejemplos](GUIA.md) · [Firmas de la ABI para otros lenguajes](../docs/GUIA_APPS.md#2-imports-permitidos-wasos_v0)
 
-Busca por nombre de Rust o del host. Por ejemplo, importa `use wasos_sdk::fs;` para llamar a `fs::pick_open(fs::FileRights::Read)`. El SDK convierte referencias y longitudes a la ABI. Las tablas cubren las **69 funciones estándar**. Los dos [imports de hilos](#hilos) pertenecen al perfil opcional.
+Busca por nombre de Rust o del host. Por ejemplo, importa `use wasos_sdk::fs;` para llamar a `fs::pick_open(fs::FileRights::Read)`. El SDK convierte referencias y longitudes a la ABI. Las tablas cubren las **83 funciones estándar** declaradas en `wasos-sdk/src/raw.rs`. Los dos [imports de hilos](#hilos) pertenecen al perfil opcional (total **85**).
 
 [Canvas](#canvas) · [Entrada](#entrada) · [GPU](#gpu) · [Archivos](#archivos) · [Portapapeles](#portapapeles) · [Almacenamiento](#almacenamiento) · [Red](#red) · [Recursos](#recursos) · [Audio](#audio) · [Medios](#medios) · [TCP local](#tcp-local)
 
@@ -28,6 +28,7 @@ Crea `Canvas::new(&mut pixeles, ancho, alto)` con espacio para ancho × alto val
 | --- | --- | --- |
 | `surface_present(pixels: &[u32], width: u32, height: u32) -> i32` | `surface_present` | Número de frame positivo al aceptar la imagen RGBA. Tamaño inválido −1, memoria inválida −2. |
 | `time_now_ms() -> i64` | `time_now_ms` | Tiempo monotónico en milisegundos del turno. Para animación usa también el delta de frame. |
+| `random_get(dst: &mut [u8]) -> i32` | `random_get` | Rellena `dst` con bytes aleatorios criptográficos del host (máx. 64 KiB). Devuelve bytes escritos o negativo si es inválida. |
 | `log(msg: &str) -> i32` | `log` | Bytes UTF-8 registrados. Evita caracteres de control y datos privados. |
 | `nav_request(url: &str, mode: i32) -> i32` | `nav_request` | 0 añade al historial, 1 reemplaza. Devuelve 1 al registrar, −4 sin activación, −5 si ya hay una pendiente. |
 
@@ -136,7 +137,7 @@ El listado empieza con el número de entradas `u32`. Cada una incluye tipo `u8` 
 | `net::ws_recv(id: i64, out: &mut [u8]) -> i32` | `ws_recv` | 0 pendiente, positivo indica bytes incluido el primer byte de tipo. −12 cerrado. |
 | `net::ws_close(id: i64) -> i32` | `ws_close` | Cierra el canal. |
 
-**HTTP**. Comprueba que hay al menos 16 bytes. Los bytes 0–3 son `WFN1`, 4–5 estado HTTP `u16`, 6–7 longitud N del tipo de contenido `u16`, 8–15 longitud M del cuerpo `u64`. Siguen N bytes de tipo y M de cuerpo. Comprueba que 16 + N + M coincide con el retorno sin desbordamientos. Un 404 puede llegar como respuesta válida.
+**HTTP**. Comprueba que hay al menos 16 bytes. Los bytes 0–3 son `WFN1`, 4–5 estado HTTP `u16`, 6–7 longitud N del tipo de contenido `u16`, 8–15 longitud M del cuerpo `u64`. Siguen N bytes de tipo y M de cuerpo. Comprueba que 16 + N + M coincide con el retorno sin desbordamientos. Un 404 puede llegar como respuesta válida. El cuerpo admite **256 KiB** por defecto.
 
 **WebSocket**. En una lectura positiva `datos[0]` es el tipo y `&datos[1..n]` es el mensaje. El host puede rechazar el destino (−5) o carecer del servicio (−6).
 
@@ -165,6 +166,8 @@ El listado empieza con el número de entradas `u32`. Cada una incluye tipo `u8` 
 | Rust | Import del host | Resultado y uso |
 | --- | --- | --- |
 | `media::open(source_handle: i64) -> i64` | `media_open` | ID positivo para una fuente autorizada por el host. |
+| `media::open_url(url: &str) -> i64` | `media_open_url` | Apertura asíncrona por rangos del mismo origen verificado. Solo HTTPS o HTTP en loopback. ESTANCO deniega ambos. Consulta el estado con `info`. Caché de hasta 8 MiB. HLS desactivado. |
+| `media::decode_image(encoded: &[u8], max_width: u32, max_height: u32, dst_rgba: &mut [u8]) -> Result<(u32, u32, usize), i32>` | `media_decode_image` | JPEG/WebP a RGBA8. Entrada ≤ 2 MiB, cada lado ≤ 4096 y salida ≤ 4 MiB menos 12 bytes. Si devuelve `Ok((0,0,0))`, repetir con los mismos datos en el siguiente frame. Una imagen pendiente por sesión. |
 | `media::info(handle: i64, out: &mut [u8]) -> i32` | `media_info` | 0 y 48 bytes de información. |
 | `media::set_paused(handle: i64, paused: bool) -> i32` | `media_set_paused` | true pausa, false reanuda. 0 al completar. |
 | `media::set_volume(handle: i64, vol_permille: i32) -> i32` | `media_set_volume` | El host espera **porcentaje 0–100**, aunque el parámetro del SDK se llama vol_permille. 0 al completar. |

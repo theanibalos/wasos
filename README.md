@@ -36,6 +36,7 @@ En este repositorio conviven **dos mundos separados**:
 ## 1. El Navegador WasOS (Host / Runtime)
 
 - **Rutas:** `crates/` (runtime, ABI, sandbox, red, display, GPU, media), `scripts/` (auditoría, fuzzing, puerta de publicación) e `infra/` (laboratorio Nginx y VM de compilación).
+- **Medios e imágenes (aislados en `wasos-media-helper` con `seccomp-bpf`):** `MP4/MOV`, `WebM/Matroska`, `MP3`, `H.264`, `HEVC`, `VP9`, `AV1`, `AAC` y `Opus` (con conversión `libswscale` para 10-bit/4:2:2/4:4:4 → `YUV420P`), streaming por rangos del mismo origen con `media_open_url` y decodificación asíncrona de JPEG/WebP a RGBA8 con `media_decode_image`. HLS está desactivado.
 - **Documentación:** [Manual de desarrollo](docs/DESARROLLO.md) · [Publicación del navegador](docs/PUBLICACION.md) · [Decisión humana](docs/DECISION_PUBLICACION.md) · [Arquitectura](ARCHITECTURE.md) · [Seguridad](SECURITY.md)
 
 - **Distribución (Linux `x86_64`):** `./scripts/package-appimage.sh` genera un AppImage portable (`dist/WasOS-<ver>-x86_64.AppImage`) y `./scripts/package-release.sh` genera el tarball (`dist/wasos-<ver>-linux-x86_64.tar.gz`) con `SHA256SUMS.txt` (automatizados en `.github/workflows/release.yml`).
@@ -50,6 +51,28 @@ El [SDK de Rust](sdk/README.md) permite crear aplicaciones sin compilar el naveg
 **¿Ya tienes una aplicación?** La [guía de compatibilidad](sdk/COMPATIBILITY.md) explica qué lógica puedes conservar, cómo adaptar archivos, red e interfaz y qué límites tienen WASI y los hilos. Para otros lenguajes, comprueba que el módulo generado cumple el contrato `wasos_v0`.
 
 [Crear una app](sdk/GUIA.md) · [Funciones del SDK](sdk/FUNCIONES.md) · [Guía de publicación](docs/GUIA_APPS.md) · [Instrucciones para agentes](sdk/AGENTS.md) · [Ejemplos](examples/README.md)
+
+### Crear y probar una aplicación
+
+Si ya tienes Rust y el target `wasm32-unknown-unknown` (`rustup target add wasm32-unknown-unknown`), puedes crear una app desde **cualquier carpeta vacía** sin copiar el repositorio:
+
+```sh
+# 1. Crear proyecto 2D (añade --gpu para plantilla con compute WGSL + storage + fallback CPU)
+python3 scripts/wasos-init.py mi-app
+
+# 2. Compilar a un único .wasm (~2–7 KiB, sin node_modules ni instalador)
+cargo build --manifest-path mi-app/Cargo.toml --target wasm32-unknown-unknown --release
+
+# 3. Validar sin abrir ventana (headless)
+./target/wasos-desktop --check mi-app/target/wasm32-unknown-unknown/release/mi_app.wasm --frames 5
+
+# 4. Abrir en WasOS (o arrastra el .wasm a la ventana)
+./target/wasos-desktop --desktop mi-app/target/wasm32-unknown-unknown/release/mi_app.wasm
+```
+
+El proyecto generado incluye `Cargo.toml` optimizado (`opt-level = "z"`, `lto = true`), `src/lib.rs` (con `Event::Resize`, `Canvas::draw_text` / `Canvas::text_width`, `storage` y framebuffer en `.bss`) y un `AGENTS.md` listo para trabajar con IA.
+
+> **Para compartir tu app:** solo envía el archivo `.wasm` (o súbelo a cualquier servidor HTTPS). Quien tenga WasOS lo abre o lo arrastra sin instalar nada. Revisa el modo de red de la pestaña antes de abrirla.
 
 ### Getting Started con IA (copiar y pegar)
 

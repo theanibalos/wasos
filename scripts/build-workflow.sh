@@ -17,6 +17,7 @@ check_workspace() {
     python3 scripts/test-docs.py -v
     python3 scripts/test-deps-audit.py -v
     python3 scripts/test-fuzz.py -v
+    python3 scripts/test-ai-context.py -v
     python3 scripts/check-release-gate.py --quiet
     python3 scripts/gen-ai-context.py --check
 }

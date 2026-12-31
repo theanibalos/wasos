@@ -133,6 +133,16 @@ unsafe extern "C" {
 
     // Media
     pub fn media_open(source_handle: i64) -> i64;
+    pub fn media_open_url(url_ptr: i32, url_len: i32) -> i64;
+    pub fn media_decode_image(
+        src_ptr: i32,
+        src_len: i32,
+        max_w: i32,
+        max_h: i32,
+        dst_ptr: i32,
+        dst_cap: i32,
+        meta_ptr: i32,
+    ) -> i32;
     pub fn media_info(handle: i64, out_ptr: i32, out_cap: i32) -> i32;
     pub fn media_set_paused(handle: i64, paused: i32) -> i32;
     pub fn media_set_volume(handle: i64, vol_permille: i32) -> i32;

@@ -42,6 +42,60 @@ impl<R: Read, W: Write> MediaAbiBridge for ChildMediaBridge<'_, R, W> {
         }
     }
 
+    fn open_url(&mut self, _session: SessionId, url: &str) -> Result<u64, MediaError> {
+        match self
+            .0
+            .rpc_call(OP_BRIDGE_MEDIA_OPEN_URL, url.as_bytes().to_vec())
+            .map_err(|_| MediaError::Crashed)?
+        {
+            AbiBridgeOutcome::Ok(data) if data.len() == 9 && data[0] == 1 => Ok(
+                u64::from_le_bytes(data[1..9].try_into().map_err(|_| MediaError::Crashed)?),
+            ),
+            AbiBridgeOutcome::Ok(data) if data.len() == 2 && data[0] == 2 => {
+                Err(decode_media_error(data[1]).unwrap_or(MediaError::Crashed))
+            }
+            AbiBridgeOutcome::Unavailable => Err(MediaError::Unavailable),
+            AbiBridgeOutcome::Denied => Err(MediaError::WrongOwner),
+            _ => Err(MediaError::Crashed),
+        }
+    }
+
+    fn decode_image(
+        &mut self,
+        _session: SessionId,
+        encoded: &[u8],
+        max_width: u32,
+        max_height: u32,
+    ) -> Result<(u32, u32, Vec<u8>), MediaError> {
+        let mut payload = Vec::with_capacity(8 + encoded.len());
+        payload.extend_from_slice(&max_width.to_le_bytes());
+        payload.extend_from_slice(&max_height.to_le_bytes());
+        payload.extend_from_slice(encoded);
+        match self
+            .0
+            .rpc_call(OP_BRIDGE_MEDIA_DECODE_IMAGE, payload)
+            .map_err(|_| MediaError::Crashed)?
+        {
+            AbiBridgeOutcome::Ok(data) if data.len() >= 13 && data[0] == 1 => {
+                let w = u32::from_le_bytes(data[1..5].try_into().map_err(|_| MediaError::Crashed)?);
+                let h = u32::from_le_bytes(data[5..9].try_into().map_err(|_| MediaError::Crashed)?);
+                let len =
+                    u32::from_le_bytes(data[9..13].try_into().map_err(|_| MediaError::Crashed)?)
+                        as usize;
+                if data.len() != 13 + len {
+                    return Err(MediaError::InvalidPacket);
+                }
+                Ok((w, h, data[13..].to_vec()))
+            }
+            AbiBridgeOutcome::Ok(data) if data.len() == 2 && data[0] == 2 => {
+                Err(decode_media_error(data[1]).unwrap_or(MediaError::Crashed))
+            }
+            AbiBridgeOutcome::Unavailable => Err(MediaError::Unavailable),
+            AbiBridgeOutcome::Denied => Err(MediaError::WrongOwner),
+            _ => Err(MediaError::Crashed),
+        }
+    }
+
     fn info(&self, _session: SessionId, handle: u64) -> Result<MediaAbiInfo, MediaError> {
         match self
             .0

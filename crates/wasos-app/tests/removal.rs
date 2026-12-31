@@ -1547,3 +1547,355 @@ fn remove_media() {
         assert!(output.contains(&format!("test {case} ... ok")), "{output}");
     }
 }
+
+#[cfg(all(
+    feature = "media",
+    feature = "https",
+    feature = "fs",
+    feature = "abi",
+    feature = "worker-local",
+    feature = "nav",
+    feature = "shell",
+    feature = "gpu",
+    feature = "audio"
+))]
+mod media_https_independence {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::thread;
+    use std::time::{Duration, Instant};
+    use wasos_protocol::{AppRoute, MediaError, VerifiedOrigin};
+
+    fn build_media_helper() -> PathBuf {
+        let output = Command::new("bash")
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .arg("scripts/build-media-helper.sh")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        PathBuf::from(stdout.trim().strip_prefix("build-media-helper: ").unwrap())
+    }
+
+    fn make_mp4_bytes() -> Vec<u8> {
+        let output = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x64:rate=30",
+                "-t",
+                "2",
+                "-c:v",
+                "libx264",
+                "-threads:v",
+                "1",
+                "-g",
+                "5",
+                "-movflags",
+                "frag_keyframe+empty_moov",
+                "-f",
+                "mp4",
+                "pipe:1",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        output.stdout
+    }
+
+    fn minimal_guest() -> Vec<u8> {
+        wat::parse_str(
+            r#"(module
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)))"#,
+        )
+        .unwrap()
+    }
+
+    fn url_opener_guest(url: &str) -> Vec<u8> {
+        wat::parse_str(format!(
+            r#"(module
+                (import "wasos_v0" "media_open_url" (func $open (param i32 i32) (result i64)))
+                (memory (export "memory") 1)
+                (data (i32.const 0) "{url}")
+                (global $h (mut i64) (i64.const 0))
+                (func (export "wasos_init") (param i32 i32)
+                  (global.set $h (call $open (i32.const 0) (i32.const {})))
+                  (if (i64.le_s (global.get $h) (i64.const 0)) (then unreachable)))
+                (func (export "wasos_frame") (param i32)))"#,
+            url.len()
+        ))
+        .unwrap()
+    }
+
+    fn read_http_req(sock: &mut TcpStream) -> Option<String> {
+        let mut req = Vec::with_capacity(256);
+        while !req.ends_with(b"\r\n\r\n") && req.len() < 8192 {
+            let mut b = [0];
+            sock.read_exact(&mut b).ok()?;
+            req.push(b[0]);
+        }
+        String::from_utf8(req).ok()
+    }
+
+    fn parse_range(req: &str, total: usize) -> (usize, usize) {
+        let last = total.saturating_sub(1);
+        for line in req.lines() {
+            let lower = line.to_ascii_lowercase();
+            if let Some(spec) = lower.strip_prefix("range: bytes=") {
+                let mut parts = spec.trim().splitn(2, '-');
+                let start = parts
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0)
+                    .min(last);
+                let end = parts
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(last)
+                    .min(last);
+                return (start, end.max(start));
+            }
+        }
+        (0, last)
+    }
+
+    struct LoopbackRangeServer {
+        port: u16,
+        stop: Arc<AtomicBool>,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+
+    impl LoopbackRangeServer {
+        fn start(data: Arc<Vec<u8>>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            listener.set_nonblocking(true).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_bg = Arc::clone(&stop);
+            let handle = thread::spawn(move || {
+                let mut workers = Vec::new();
+                while !stop_bg.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut sock, _)) => {
+                            let data = Arc::clone(&data);
+                            workers.push(thread::spawn(move || {
+                                let _ = sock.set_read_timeout(Some(Duration::from_secs(3)));
+                                let _ = sock.set_write_timeout(Some(Duration::from_secs(3)));
+                                let Some(req) = read_http_req(&mut sock) else {
+                                    return;
+                                };
+                                let (start, end) = parse_range(&req, data.len());
+                                let len = end - start + 1;
+                                let _ = write!(
+                                    sock,
+                                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+                                    data.len()
+                                );
+                                let _ = sock.write_all(&data[start..=end]);
+                            }));
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                for w in workers {
+                    let _ = w.join();
+                }
+            });
+            Self {
+                port,
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        fn stop_and_join(mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(h) = self.handle.take() {
+                h.join().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn local_video_without_https() {
+        let host = wasos_app::boot().unwrap();
+        let helper = build_media_helper();
+        let mp4_bytes = make_mp4_bytes();
+        let mp4_path =
+            std::env::temp_dir().join(format!("wasos-rh08-local-{}.mp4", std::process::id()));
+        fs::write(&mp4_path, &mp4_bytes).unwrap();
+
+        assert!(host.remove_https());
+        assert!(!host.provider_ids().contains(&11));
+        assert!(host.https_stats().is_err());
+
+        let origin = VerifiedOrigin::local("rh08-local.wasm").unwrap();
+        let tab = host.open_tab(origin.clone()).unwrap();
+        let sid = host.tab_session(tab).unwrap();
+        let app = host
+            .load_local_wasm(sid, origin, &minimal_guest(), 64, 64, None)
+            .unwrap();
+        let nav_gen = host.nav_current(sid).unwrap().unwrap().generation;
+        let (pb_id, _tok) = host
+            .media_open_mp4_fixture(sid, nav_gen, &mp4_path, &helper)
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut tick = 0u64;
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "{:?}",
+                host.media_playback_info(sid, pb_id)
+            );
+            host.step_abi_app(sid, app.instance, 16, tick, Vec::new())
+                .unwrap();
+            tick += 16;
+            if host
+                .media_playback_info(sid, pb_id)
+                .unwrap()
+                .frames_presented
+                >= 2
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        // Verificar también que la navegación sigue funcionando sin Media.
+        assert!(host.remove_media());
+        assert!(!host.provider_ids().contains(&21));
+        assert_eq!(host.media_stats(), Err(MediaError::Unavailable));
+        assert!(
+            host.host_navigate(
+                sid,
+                VerifiedOrigin::https("nav-without-media.example", None).unwrap(),
+                AppRoute::parse("/docs").unwrap(),
+            )
+            .is_ok()
+        );
+        let _ = fs::remove_file(&mp4_path);
+    }
+
+    #[test]
+    fn remote_video_after_https_removal() {
+        let host = wasos_app::boot().unwrap();
+        let helper = build_media_helper();
+        host.configure_media_helper(&helper, Duration::from_secs(5), 2 * 1024 * 1024)
+            .unwrap();
+        let mp4_bytes = make_mp4_bytes();
+        let mp4_path =
+            std::env::temp_dir().join(format!("wasos-rh08-remote-{}.mp4", std::process::id()));
+        fs::write(&mp4_path, &mp4_bytes).unwrap();
+        let server = LoopbackRangeServer::start(Arc::new(mp4_bytes));
+
+        // Sesión A: archivo local autorizado.
+        let origin_a = VerifiedOrigin::local("rh08-a.wasm").unwrap();
+        let tab_a = host.open_tab(origin_a.clone()).unwrap();
+        let sid_a = host.tab_session(tab_a).unwrap();
+        let app_a = host
+            .load_local_wasm(sid_a, origin_a, &minimal_guest(), 64, 64, None)
+            .unwrap();
+        let nav_a = host.nav_current(sid_a).unwrap().unwrap().generation;
+        let (pb_a, _) = host
+            .media_open_mp4_fixture(sid_a, nav_a, &mp4_path, &helper)
+            .unwrap();
+
+        // Sesión B: fuente remota por URL loopback.
+        let session_b = host.open_session().unwrap();
+        let sid_b = session_b.id();
+        host.host_navigate(
+            sid_b,
+            VerifiedOrigin::http_loopback("127.0.0.1", Some(server.port)).unwrap(),
+            AppRoute::parse("/").unwrap(),
+        )
+        .unwrap();
+        let url = format!("http://127.0.0.1:{}/clip.mp4", server.port);
+        let app_b = host
+            .spawn_abi_app(sid_b, &url_opener_guest(&url), 64, 64)
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut tick = 0u64;
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "a={:?} total={:?}",
+                host.media_playback_info(sid_a, pb_a),
+                host.media_playback_stats()
+            );
+            host.step_abi_app(sid_a, app_a.instance, 16, tick, Vec::new())
+                .unwrap();
+            host.step_abi_app(sid_b, app_b, 16, tick, Vec::new())
+                .unwrap();
+            tick += 16;
+            let a_frames = host
+                .media_playback_info(sid_a, pb_a)
+                .unwrap()
+                .frames_presented;
+            let total_frames = host.media_playback_stats().frames_presented;
+            if a_frames >= 1 && total_frames > a_frames {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(host.remove_https());
+        assert_eq!(host.media_playback_stats().active_playbacks, 1);
+
+        // El archivo local de la sesión A sigue avanzando tras retirar HTTPS.
+        let a_before = host
+            .media_playback_info(sid_a, pb_a)
+            .unwrap()
+            .frames_presented;
+        let cont_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(
+                Instant::now() < cont_deadline,
+                "a_frames={} before={}",
+                host.media_playback_info(sid_a, pb_a)
+                    .unwrap()
+                    .frames_presented,
+                a_before
+            );
+            host.step_abi_app(sid_a, app_a.instance, 16, tick, Vec::new())
+                .unwrap();
+            tick += 16;
+            if host
+                .media_playback_info(sid_a, pb_a)
+                .unwrap()
+                .frames_presented
+                >= a_before + 2
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        // Abrir una nueva fuente remota tras retirar HTTPS debe fallar.
+        let nav_b = host.nav_current(sid_b).unwrap().unwrap().generation;
+        let reopen = host.open_authorized_url_media_reader(sid_b, nav_b, &url);
+        assert!(reopen.is_err());
+
+        server.stop_and_join();
+        let _ = fs::remove_file(&mp4_path);
+    }
+}

@@ -87,6 +87,36 @@
       "debian_13_version": "7:7.1.6-0+deb13u1"
     },
     {
+      "name": "libjpeg",
+      "pkg_config": "libjpeg",
+      "component": "wasos-media-helper",
+      "link_mode": "dynamic-helper-only",
+      "license_note": "Revisar los avisos del paquete libjpeg-turbo del sistema",
+      "purpose": "Decodificación JPEG en auxiliar aislado",
+      "debian_source": "libjpeg-turbo",
+      "debian_13_version": "1:2.1.5-4"
+    },
+    {
+      "name": "libwebp",
+      "pkg_config": "libwebp",
+      "component": "wasos-media-helper",
+      "link_mode": "dynamic-helper-only",
+      "license_note": "Revisar los avisos del paquete libwebp del sistema",
+      "purpose": "Decodificación WebP en auxiliar aislado",
+      "debian_source": "libwebp",
+      "debian_13_version": "1.5.0-0.1"
+    },
+    {
+      "name": "libswscale",
+      "pkg_config": "libswscale",
+      "component": "wasos-media-helper",
+      "link_mode": "dynamic-helper-only",
+      "license_note": "Revisar los avisos del paquete ffmpeg del sistema",
+      "purpose": "Conversión a YUV420P en auxiliar aislado",
+      "debian_source": "ffmpeg",
+      "debian_13_version": "7:7.1.6-0+deb13u1"
+    },
+    {
       "name": "libc",
       "pkg_config": null,
       "component": "wasos-worker, wasos-media, wasos-fs",

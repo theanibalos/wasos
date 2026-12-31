@@ -113,6 +113,9 @@ class DepsAuditTests(unittest.TestCase):
                 "libavcodec",
                 "libavutil",
                 "libswresample",
+                "libswscale",
+                "libjpeg",
+                "libwebp",
                 "libc",
             ):
                 self.assertIn(expected, native_names)

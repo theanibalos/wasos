@@ -1,39 +1,46 @@
+use super::SharedProvider;
 use crate::Host;
+use std::cell::RefCell;
+use std::rc::Rc;
 use wasos_protocol::DuplicateProvider;
 
 impl Host {
     pub fn install_net(&self) -> Result<(), DuplicateProvider> {
-        self.install_net_backend(
-            Box::new(NetAdapter {
-                inner: wasos_net::NetService::default(),
-            }),
-            wasos_net::NetService::default(),
-        )
+        let (inner, provider) = SharedProvider::new(wasos_net::NetService::default());
+        self.install_net_backend(Box::new(NetAdapter { inner }), provider)
     }
 
     pub fn install_net_with_limits(
         &self,
         limits: wasos_protocol::NetLimits,
     ) -> Result<(), wasos_protocol::NetError> {
-        let svc = wasos_net::NetService::with_limits(limits)?;
-        let provider = wasos_net::NetService::with_limits(limits)?;
-        self.install_net_backend(Box::new(NetAdapter { inner: svc }), provider)
+        let (inner, provider) = SharedProvider::new(wasos_net::NetService::with_limits(limits)?);
+        self.install_net_backend(Box::new(NetAdapter { inner }), provider)
             .map_err(|_| wasos_protocol::NetError::Unavailable)
     }
 }
 
 struct NetAdapter {
-    inner: wasos_net::NetService,
+    inner: Rc<RefCell<wasos_net::NetService>>,
 }
 
 impl crate::NetBackend for NetAdapter {
+    fn authorized_origin_resolver(&self) -> crate::host::AuthorizedOriginResolver {
+        let resolver = self.inner.borrow().fetch_dns_resolver();
+        Box::new(move |origin, mode, url| {
+            wasos_net::resolve_authorized_origin_addr(resolver.as_ref(), origin, mode, url)
+        })
+    }
+
     fn allow_destination(
         &mut self,
         session: wasos_protocol::SessionId,
         host: &str,
         port: u16,
     ) -> Result<(), wasos_protocol::NetError> {
-        self.inner.allow_destination(session, host, port)
+        self.inner
+            .borrow_mut()
+            .allow_destination(session, host, port)
     }
 
     fn revoke_destination(
@@ -42,7 +49,9 @@ impl crate::NetBackend for NetAdapter {
         host: &str,
         port: u16,
     ) -> bool {
-        self.inner.revoke_destination(session, host, port)
+        self.inner
+            .borrow_mut()
+            .revoke_destination(session, host, port)
     }
 
     fn fetch(
@@ -52,32 +61,32 @@ impl crate::NetBackend for NetAdapter {
         resolver: &dyn wasos_protocol::DnsResolver,
         transport: &dyn wasos_protocol::NetTransport,
     ) -> Result<wasos_protocol::NetResponse, wasos_protocol::NetError> {
-        self.inner.fetch(session, req, resolver, transport)
+        self.inner.borrow().fetch(session, req, resolver, transport)
     }
 
     fn set_fetch_limits(
         &mut self,
         limits: wasos_protocol::FetchLimits,
     ) -> Result<(), wasos_protocol::FetchError> {
-        self.inner.set_fetch_limits(limits)
+        self.inner.borrow_mut().set_fetch_limits(limits)
     }
 
     fn set_fetch_dns_resolver(
         &mut self,
         resolver: std::sync::Arc<dyn wasos_protocol::FetchDnsResolver>,
     ) {
-        self.inner.set_fetch_dns_resolver(resolver);
+        self.inner.borrow_mut().set_fetch_dns_resolver(resolver);
     }
 
     fn set_fetch_transport(
         &mut self,
         transport: std::sync::Arc<dyn wasos_protocol::FetchTransport>,
     ) {
-        self.inner.set_fetch_transport(transport);
+        self.inner.borrow_mut().set_fetch_transport(transport);
     }
 
     fn fetch_stats(&self) -> wasos_protocol::FetchStats {
-        self.inner.fetch_stats()
+        self.inner.borrow().fetch_stats()
     }
 
     fn start_fetch(
@@ -89,6 +98,7 @@ impl crate::NetBackend for NetAdapter {
         default_transport: Option<std::sync::Arc<dyn wasos_protocol::FetchTransport>>,
     ) -> Result<wasos_protocol::FetchRequestId, wasos_protocol::FetchError> {
         self.inner
+            .borrow_mut()
             .start_fetch(session, origin, generation, req, default_transport)
     }
 
@@ -101,6 +111,7 @@ impl crate::NetBackend for NetAdapter {
         max_len: usize,
     ) -> Result<wasos_protocol::FetchPoll, wasos_protocol::FetchError> {
         self.inner
+            .borrow_mut()
             .poll_fetch(caller, origin, generation, id, max_len)
     }
 
@@ -109,7 +120,7 @@ impl crate::NetBackend for NetAdapter {
         caller: wasos_protocol::SessionId,
         id: wasos_protocol::FetchRequestId,
     ) -> Result<bool, wasos_protocol::FetchError> {
-        self.inner.cancel_fetch(caller, id)
+        self.inner.borrow_mut().cancel_fetch(caller, id)
     }
 
     fn invalidate_fetch_generation(
@@ -118,33 +129,34 @@ impl crate::NetBackend for NetAdapter {
         new_generation: wasos_protocol::NavGeneration,
     ) {
         self.inner
+            .borrow_mut()
             .invalidate_fetch_generation(session, new_generation);
     }
 
     fn clear_inflight_fetches(&mut self) {
-        self.inner.clear_inflight_fetches();
+        self.inner.borrow_mut().clear_inflight_fetches();
     }
 
     fn set_ws_limits(
         &mut self,
         limits: wasos_protocol::WsLimits,
     ) -> Result<(), wasos_protocol::WsError> {
-        self.inner.set_ws_limits(limits)
+        self.inner.borrow_mut().set_ws_limits(limits)
     }
 
     fn set_ws_dns_resolver(
         &mut self,
         resolver: std::sync::Arc<dyn wasos_protocol::FetchDnsResolver>,
     ) {
-        self.inner.set_ws_dns_resolver(resolver);
+        self.inner.borrow_mut().set_ws_dns_resolver(resolver);
     }
 
     fn set_ws_transport(&mut self, transport: std::sync::Arc<dyn wasos_protocol::WsTransport>) {
-        self.inner.set_ws_transport(transport);
+        self.inner.borrow_mut().set_ws_transport(transport);
     }
 
     fn ws_stats(&self) -> wasos_protocol::WsStats {
-        self.inner.ws_stats()
+        self.inner.borrow().ws_stats()
     }
 
     fn open_ws(
@@ -156,6 +168,7 @@ impl crate::NetBackend for NetAdapter {
         default_transport: Option<std::sync::Arc<dyn wasos_protocol::WsTransport>>,
     ) -> Result<wasos_protocol::WsChannelId, wasos_protocol::WsError> {
         self.inner
+            .borrow_mut()
             .open_ws(session, origin, generation, url, default_transport)
     }
 
@@ -167,7 +180,9 @@ impl crate::NetBackend for NetAdapter {
         id: wasos_protocol::WsChannelId,
         msg: wasos_protocol::WsMessage,
     ) -> Result<(), wasos_protocol::WsError> {
-        self.inner.send_ws(caller, origin, generation, id, msg)
+        self.inner
+            .borrow_mut()
+            .send_ws(caller, origin, generation, id, msg)
     }
 
     fn recv_ws(
@@ -178,7 +193,9 @@ impl crate::NetBackend for NetAdapter {
         id: wasos_protocol::WsChannelId,
         max_len: usize,
     ) -> Result<wasos_protocol::WsPoll, wasos_protocol::WsError> {
-        self.inner.recv_ws(caller, origin, generation, id, max_len)
+        self.inner
+            .borrow_mut()
+            .recv_ws(caller, origin, generation, id, max_len)
     }
 
     fn close_ws(
@@ -186,7 +203,7 @@ impl crate::NetBackend for NetAdapter {
         caller: wasos_protocol::SessionId,
         id: wasos_protocol::WsChannelId,
     ) -> Result<bool, wasos_protocol::WsError> {
-        self.inner.close_ws(caller, id)
+        self.inner.borrow_mut().close_ws(caller, id)
     }
 
     fn invalidate_ws_generation(
@@ -194,34 +211,36 @@ impl crate::NetBackend for NetAdapter {
         session: wasos_protocol::SessionId,
         new_generation: wasos_protocol::NavGeneration,
     ) {
-        self.inner.invalidate_ws_generation(session, new_generation);
+        self.inner
+            .borrow_mut()
+            .invalidate_ws_generation(session, new_generation);
     }
 
     fn clear_active_ws(&mut self) {
-        self.inner.clear_active_ws();
+        self.inner.borrow_mut().clear_active_ws();
     }
 
     fn grant_count(&self, session: wasos_protocol::SessionId) -> usize {
-        self.inner.grant_count(session)
+        self.inner.borrow().grant_count(session)
     }
 
     fn total_grants(&self) -> usize {
-        self.inner.total_grants()
+        self.inner.borrow().total_grants()
     }
 
     fn set_local_server_limits(
         &mut self,
         limits: wasos_protocol::LocalServerLimits,
     ) -> Result<(), wasos_protocol::LocalServerError> {
-        self.inner.set_local_server_limits(limits)
+        self.inner.borrow_mut().set_local_server_limits(limits)
     }
 
     fn local_server_stats(&self) -> wasos_protocol::LocalServerStats {
-        self.inner.local_server_stats()
+        self.inner.borrow().local_server_stats()
     }
 
     fn active_local_ports(&self, session: wasos_protocol::SessionId) -> Vec<u16> {
-        self.inner.active_local_ports(session)
+        self.inner.borrow().active_local_ports(session)
     }
 
     fn allow_local_port(
@@ -229,11 +248,11 @@ impl crate::NetBackend for NetAdapter {
         session: wasos_protocol::SessionId,
         port: u16,
     ) -> Result<(), wasos_protocol::LocalServerError> {
-        self.inner.allow_local_port(session, port)
+        self.inner.borrow_mut().allow_local_port(session, port)
     }
 
     fn revoke_local_port(&mut self, session: wasos_protocol::SessionId, port: u16) -> bool {
-        self.inner.revoke_local_port(session, port)
+        self.inner.borrow_mut().revoke_local_port(session, port)
     }
 
     fn local_listen(
@@ -245,6 +264,7 @@ impl crate::NetBackend for NetAdapter {
         port: u16,
     ) -> Result<wasos_protocol::LocalListenerId, wasos_protocol::LocalServerError> {
         self.inner
+            .borrow_mut()
             .local_listen(session, origin, generation, host, port)
     }
 
@@ -256,6 +276,7 @@ impl crate::NetBackend for NetAdapter {
         listener_id: wasos_protocol::LocalListenerId,
     ) -> Result<wasos_protocol::LocalServerAcceptPoll, wasos_protocol::LocalServerError> {
         self.inner
+            .borrow_mut()
             .local_accept(caller, origin, generation, listener_id)
     }
 
@@ -268,6 +289,7 @@ impl crate::NetBackend for NetAdapter {
         max_len: usize,
     ) -> Result<wasos_protocol::LocalServerRecvPoll, wasos_protocol::LocalServerError> {
         self.inner
+            .borrow_mut()
             .local_recv(caller, origin, generation, conn_id, max_len)
     }
 
@@ -280,6 +302,7 @@ impl crate::NetBackend for NetAdapter {
         data: &[u8],
     ) -> Result<usize, wasos_protocol::LocalServerError> {
         self.inner
+            .borrow_mut()
             .local_send(caller, origin, generation, conn_id, data)
     }
 
@@ -288,7 +311,7 @@ impl crate::NetBackend for NetAdapter {
         caller: wasos_protocol::SessionId,
         conn_id: wasos_protocol::LocalConnId,
     ) -> Result<bool, wasos_protocol::LocalServerError> {
-        self.inner.local_close_conn(caller, conn_id)
+        self.inner.borrow_mut().local_close_conn(caller, conn_id)
     }
 
     fn local_close_listener(
@@ -296,7 +319,9 @@ impl crate::NetBackend for NetAdapter {
         caller: wasos_protocol::SessionId,
         listener_id: wasos_protocol::LocalListenerId,
     ) -> Result<bool, wasos_protocol::LocalServerError> {
-        self.inner.local_close_listener(caller, listener_id)
+        self.inner
+            .borrow_mut()
+            .local_close_listener(caller, listener_id)
     }
 
     fn invalidate_local_server_generation(
@@ -305,18 +330,19 @@ impl crate::NetBackend for NetAdapter {
         new_generation: wasos_protocol::NavGeneration,
     ) {
         self.inner
+            .borrow_mut()
             .invalidate_local_server_generation(session, new_generation);
     }
 
     fn close_internet_session(&mut self, session: wasos_protocol::SessionId) {
-        self.inner.close_internet_session(session);
+        self.inner.borrow_mut().close_internet_session(session);
     }
 
     fn close_session(&mut self, session: wasos_protocol::SessionId) {
-        self.inner.close_session(session);
+        self.inner.borrow_mut().close_session(session);
     }
 
     fn clear_all(&mut self) {
-        self.inner.clear_all();
+        self.inner.borrow_mut().clear_all();
     }
 }

@@ -1,18 +1,22 @@
 mod abi;
+pub(crate) mod abi_cleanup;
 mod audio;
 mod blocks;
 mod browser;
 mod cache;
 mod data;
+mod diagnostics;
 mod display;
 mod fs;
 mod gpu;
+pub(crate) mod gpu_turn;
 mod https;
 mod input;
 mod media;
 mod nav;
 mod net;
 mod shell;
+mod shutdown;
 mod storage;
 mod surface;
 mod worker;
@@ -28,10 +32,11 @@ use wasos_protocol::{
 
 pub use abi::AbiStats;
 pub use audio::AudioStats;
-pub use blocks::{AsyncBlocksStats, BlocksStats};
+pub use blocks::{AsyncBlocksStats, BlocksStats, BoundBlockReader, ManifestResourceReader};
 pub use browser::LoadedLocalApp;
 pub use cache::CacheStats;
 pub use data::DataPlaneStats;
+pub use diagnostics::{ErrorClass, ProviderDiagnostic, ProviderHealth};
 pub use display::DisplayStats;
 pub use fs::FsStats;
 pub use gpu::{GpuBudgetStats, GpuStats};
@@ -41,8 +46,9 @@ pub(crate) use https::{DownloadCancel, DownloadTask};
 pub use input::InputStats;
 pub use media::{
     AudioFramePoll, AudioQueueStats, AudioStreamInfo, DecodedAudioFrame, DecodedVideoFrame,
-    MediaPlaybackSnapshot, MediaPlaybackStats, MediaStats, Mp4ProbeResult, VideoFramePoll,
-    VideoStreamInfo,
+    FileMediaReader, MediaPlaybackSnapshot, MediaPlaybackStats, MediaRangeReader,
+    MediaReaderCancel, MediaStats, MemoryMediaReader, Mp4ProbeResult, OpenedMediaTracks,
+    OpenedStreamMeta, VideoFramePoll, VideoStreamInfo,
 };
 pub use nav::NavStats;
 pub use net::NetStats;
@@ -68,15 +74,15 @@ pub(crate) use fs::FsBackend;
 #[allow(unused_imports)]
 pub(crate) use gpu::GpuBackend;
 #[allow(unused_imports)]
-pub(crate) use https::HttpsBackend;
+pub(crate) use https::{BoundRangeReadFn, HttpsBackend, RangeProbe};
 #[allow(unused_imports)]
 pub(crate) use input::InputBackend;
 #[allow(unused_imports)]
-pub(crate) use media::MediaBackend;
+pub(crate) use media::{MediaBackend, MediaImageJob, MediaStreamHandle};
 #[allow(unused_imports)]
 pub(crate) use nav::NavBackend;
 #[allow(unused_imports)]
-pub(crate) use net::NetBackend;
+pub(crate) use net::{AuthorizedOriginResolver, NetBackend};
 #[allow(unused_imports)]
 pub(crate) use shell::ShellBackend;
 #[allow(unused_imports)]
@@ -174,6 +180,7 @@ pub struct Host {
     ephemeral_storage: RefCell<BTreeMap<u64, BTreeMap<String, Vec<u8>>>>,
     media: RefCell<Option<(u64, Box<dyn MediaBackend>)>>,
     media_playback: RefCell<media::MediaPlaybackState>,
+    provider_health: RefCell<diagnostics::HealthRegistry>,
     sessions: RefCell<BTreeMap<u64, Active>>,
 }
 
@@ -217,118 +224,8 @@ impl Host {
         Some(Session { host: self, id })
     }
 
-    /// Cierra de forma idempotente todas las pestañas, sesiones, tareas en vuelo y proveedores.
-    /// Usa `try_borrow_mut` para seguir siendo seguro durante `Drop`/unwind.
     pub fn shutdown(&self) {
-        if let Ok(mut shell) = self.shell.try_borrow_mut()
-            && let Some((_, backend)) = shell.as_mut()
-        {
-            let _ = backend.close_all();
-        }
-        let active_sessions: Vec<Active> = match self.sessions.try_borrow_mut() {
-            Ok(mut sessions) => {
-                let keys: Vec<u64> = sessions.keys().copied().collect();
-                keys.into_iter()
-                    .filter_map(|k| sessions.remove(&k))
-                    .collect()
-            }
-            Err(_) => Vec::new(),
-        };
-        for active in active_sessions {
-            self.close(active);
-        }
-        if let Ok(mut blocks) = self.blocks.try_borrow_mut()
-            && let Some((_, backend)) = blocks.as_mut()
-        {
-            backend.clear_all();
-        }
-        if let Ok(mut abi) = self.abi.try_borrow_mut()
-            && let Some((_, backend)) = abi.as_mut()
-        {
-            backend.clear_all();
-        }
-        if let Ok(mut limits) = self.session_abi_limits.try_borrow_mut() {
-            limits.clear();
-        }
-        if let Ok(mut audio) = self.audio.try_borrow_mut()
-            && let Some((_, backend)) = audio.as_mut()
-        {
-            backend.clear_all();
-        }
-        if let Ok(mut storage) = self.storage.try_borrow_mut()
-            && let Some((_, backend)) = storage.as_mut()
-        {
-            backend.clear_runtime();
-        }
-        if let Ok(mut eph) = self.ephemeral_storage.try_borrow_mut() {
-            eph.clear();
-        }
-        self.clear_media_playbacks();
-        if let Ok(mut media) = self.media.try_borrow_mut()
-            && let Some((_, backend)) = media.as_mut()
-        {
-            backend.clear_all();
-        }
-        if let Ok(mut gpu) = self.gpu.try_borrow_mut()
-            && let Some((_, backend)) = gpu.as_mut()
-        {
-            backend.clear_all();
-        }
-        if let Ok(mut surface) = self.surface.try_borrow_mut()
-            && let Some((_, backend)) = surface.as_mut()
-        {
-            backend.clear_all();
-        }
-        if let Ok(mut input) = self.input.try_borrow_mut()
-            && let Some((_, backend)) = input.as_mut()
-        {
-            backend.clear_all();
-        }
-        if let Ok(mut activation) = self.turn_activation.try_borrow_mut() {
-            activation.clear();
-        }
-        if let Ok(mut nav_instances) = self.nav_instances.try_borrow_mut() {
-            nav_instances.clear_all();
-        }
-        if let Ok(mut fs_picker) = self.fs_picker.try_borrow_mut() {
-            fs_picker.clear_all();
-        }
-        if let Ok(mut fs) = self.fs.try_borrow_mut()
-            && let Some((_, backend)) = fs.as_mut()
-        {
-            backend.clear_all();
-        }
-        if let Ok(mut egress) = self.egress_modes.try_borrow_mut() {
-            egress.clear();
-        }
-        if let Ok(mut pending_ports) = self.pending_local_port_requests.try_borrow_mut() {
-            pending_ports.clear();
-        }
-        if let Ok(mut net) = self.net.try_borrow_mut()
-            && let Some((_, backend)) = net.as_mut()
-        {
-            backend.clear_all();
-        }
-        if let Ok(mut https) = self.https.try_borrow_mut()
-            && let Some((_, backend)) = https.as_mut()
-        {
-            backend.clear_all();
-        }
-        if let Ok(mut nav) = self.nav.try_borrow_mut()
-            && let Some((_, backend)) = nav.as_mut()
-        {
-            backend.clear_all();
-        }
-        if let Ok(mut cache) = self.cache.try_borrow_mut()
-            && let Some((_, backend)) = cache.as_mut()
-        {
-            backend.clear_all();
-        }
-        if let Ok(mut data_plane) = self.data_plane.try_borrow_mut()
-            && let Some((_, backend)) = data_plane.as_mut()
-        {
-            backend.clear_all();
-        }
+        self.shutdown_uniform();
     }
 
     pub(super) fn close(&self, mut active: Active) {

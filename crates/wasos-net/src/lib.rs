@@ -95,6 +95,12 @@ impl NetService {
         self.dns_override = Some(resolver);
     }
 
+    pub fn fetch_dns_resolver(&self) -> Arc<dyn FetchDnsResolver> {
+        self.dns_override
+            .clone()
+            .unwrap_or_else(|| Arc::new(SystemDnsResolver))
+    }
+
     pub fn set_fetch_transport(&mut self, transport: Arc<dyn FetchTransport>) {
         self.transport_override = Some(transport);
     }
@@ -521,5 +527,120 @@ impl NetTransport for SimNetwork {
             .get(&key)
             .cloned()
             .ok_or(NetError::TransportFailed)
+    }
+}
+
+/// Resuelve y fija una dirección autorizada para el origen y modo de salida antes de abrir red.
+///
+/// Verifica modo de salida (`Airgap` / `LoopbackOnly`) y autorización de origen antes de invocar
+/// el resolver DNS, valida todas las IP devueltas (rechaza mezclas) y prefiere IPv4 de forma
+/// determinista.
+pub fn resolve_authorized_origin_addr(
+    resolver: &dyn FetchDnsResolver,
+    origin: &VerifiedOrigin,
+    mode: wasos_protocol::EgressMode,
+    url: &NetUrl,
+) -> Result<SocketAddr, FetchError> {
+    if mode.is_airgap() {
+        return Err(FetchError::BlockedDestination);
+    }
+    if mode == wasos_protocol::EgressMode::LoopbackOnly
+        && !(url.is_plain_loopback() && wasos_protocol::is_strict_loopback_host(url.host()))
+    {
+        return Err(FetchError::BlockedDestination);
+    }
+    wasos_protocol::FetchOriginPolicy::authorize(origin, &BTreeSet::new(), url)?;
+    let ips = resolver.resolve(url.host())?;
+    wasos_protocol::FetchOriginPolicy::validate_resolved_ips(origin, url, &ips)?;
+    let ip = ips
+        .iter()
+        .copied()
+        .min_by_key(|ip| ip.is_ipv6())
+        .ok_or(FetchError::BlockedDestination)?;
+    Ok(SocketAddr::new(ip, url.port()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wasos_protocol::EgressMode;
+
+    struct CountingDnsResolver {
+        ips: Vec<IpAddr>,
+        queries: AtomicUsize,
+    }
+
+    impl CountingDnsResolver {
+        fn new(ips: Vec<IpAddr>) -> Self {
+            Self {
+                ips,
+                queries: AtomicUsize::new(0),
+            }
+        }
+
+        fn queries(&self) -> usize {
+            self.queries.load(Ordering::SeqCst)
+        }
+    }
+
+    impl FetchDnsResolver for CountingDnsResolver {
+        fn resolve(&self, _host: &str) -> Result<Vec<IpAddr>, FetchError> {
+            self.queries.fetch_add(1, Ordering::SeqCst);
+            Ok(self.ips.clone())
+        }
+    }
+
+    #[test]
+    fn resolve_authorized_origin_pins_ipv4_and_allows_valid() {
+        let origin = VerifiedOrigin::https("media.example", None).unwrap();
+        let url = NetUrl::parse_https("https://media.example/video.mp4").unwrap();
+        let v6 = IpAddr::V6(Ipv6Addr::new(0x2606, 0x2800, 0x0220, 0x0001, 0, 0, 0, 1));
+        let v4 = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
+        let resolver = CountingDnsResolver::new(vec![v6, v4]);
+
+        let addr =
+            resolve_authorized_origin_addr(&resolver, &origin, EgressMode::Standard, &url).unwrap();
+        assert_eq!(addr, SocketAddr::new(v4, 443));
+        assert_eq!(resolver.queries(), 1);
+    }
+
+    #[test]
+    fn resolve_authorized_origin_rejects_mixed_ips_and_airgap_zero_dns() {
+        let origin = VerifiedOrigin::https("media.example", None).unwrap();
+        let url = NetUrl::parse_https("https://media.example/video.mp4").unwrap();
+        let public = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
+        let private = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+
+        let mixed_public = CountingDnsResolver::new(vec![public, private]);
+        assert_eq!(
+            resolve_authorized_origin_addr(&mixed_public, &origin, EgressMode::Standard, &url),
+            Err(FetchError::BlockedDestination)
+        );
+        assert_eq!(mixed_public.queries(), 1);
+
+        let loop_origin = VerifiedOrigin::http_loopback("127.0.0.1", Some(8080)).unwrap();
+        let loop_url =
+            NetUrl::parse_https_or_loopback_http("http://127.0.0.1:8080/video.mp4").unwrap();
+        let mixed_loopback =
+            CountingDnsResolver::new(vec![IpAddr::V4(Ipv4Addr::LOCALHOST), private]);
+        assert_eq!(
+            resolve_authorized_origin_addr(
+                &mixed_loopback,
+                &loop_origin,
+                EgressMode::LoopbackOnly,
+                &loop_url
+            ),
+            Err(FetchError::BlockedDestination)
+        );
+        assert_eq!(mixed_loopback.queries(), 1);
+
+        let airgap_dns = CountingDnsResolver::new(vec![public]);
+        assert_eq!(
+            resolve_authorized_origin_addr(&airgap_dns, &origin, EgressMode::Airgap, &url),
+            Err(FetchError::BlockedDestination)
+        );
+        assert_eq!(airgap_dns.queries(), 0);
     }
 }

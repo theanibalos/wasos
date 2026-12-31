@@ -27,7 +27,15 @@ pub struct NetStats {
 }
 
 #[allow(dead_code)]
+pub(crate) type AuthorizedOriginResolver = Box<
+    dyn Fn(&VerifiedOrigin, EgressMode, &NetUrl) -> Result<std::net::SocketAddr, FetchError>
+        + Send
+        + Sync,
+>;
+
+#[allow(dead_code)]
 pub(crate) trait NetBackend {
+    fn authorized_origin_resolver(&self) -> AuthorizedOriginResolver;
     fn allow_destination(
         &mut self,
         session: SessionId,
@@ -462,6 +470,7 @@ impl Host {
         if !self.sessions.borrow().contains_key(&session.0) {
             return EgressMode::Standard;
         }
+        self.revoke_streams(Some(session));
         match mode {
             EgressMode::Standard => {
                 // Fail-closed: volver a modo estándar no restaura permisos previamente revocados
@@ -534,6 +543,45 @@ impl Host {
             .get(&session.0)
             .copied()
             .unwrap_or(EgressMode::Standard)
+    }
+
+    #[allow(dead_code)]
+    pub(in crate::host) fn prepare_authorized_range_opener(
+        &self,
+        session: SessionId,
+        origin: VerifiedOrigin,
+        url: NetUrl,
+    ) -> Result<crate::host::media::AuthorizedRangeOpener, wasos_protocol::MediaError> {
+        let mode = self.session_egress_mode(session);
+        let resolve = self
+            .net
+            .borrow()
+            .as_ref()
+            .ok_or(wasos_protocol::MediaError::Unavailable)?
+            .1
+            .authorized_origin_resolver();
+        let probe = self
+            .https
+            .borrow()
+            .as_ref()
+            .ok_or(wasos_protocol::MediaError::Unavailable)?
+            .1
+            .range_probe();
+        Ok(Box::new(move |cancel: &std::sync::atomic::AtomicBool| {
+            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(wasos_protocol::MediaError::Unavailable);
+            }
+            let addr = resolve(&origin, mode, &url).map_err(|err| match err {
+                FetchError::BlockedDestination | FetchError::UnauthorizedOrigin => {
+                    wasos_protocol::MediaError::WrongOwner
+                }
+                _ => wasos_protocol::MediaError::Unavailable,
+            })?;
+            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(wasos_protocol::MediaError::Unavailable);
+            }
+            probe(addr, url, cancel).map_err(|_| wasos_protocol::MediaError::Unavailable)
+        }))
     }
 
     pub fn allow_net_destination(
@@ -854,6 +902,7 @@ impl Host {
     }
 
     pub fn remove_net(&self) -> bool {
+        self.revoke_streams(None);
         self.pending_local_port_requests.borrow_mut().clear();
         let Some((id, mut backend)) = self.net.take() else {
             return false;

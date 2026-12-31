@@ -234,6 +234,7 @@ impl Host {
     }
 
     pub fn remove_nav(&self) -> bool {
+        self.revoke_streams(None);
         let Some((id, mut backend)) = self.nav.take() else {
             return false;
         };

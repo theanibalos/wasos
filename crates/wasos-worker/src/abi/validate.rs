@@ -378,6 +378,22 @@ impl ValidatedAbiModule {
                     sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I32]
                 }
                 "media_open" => sig.params() == [ValType::I64] && sig.results() == [ValType::I64],
+                "media_open_url" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I64]
+                }
+                "media_decode_image" => {
+                    sig.params()
+                        == [
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                        ]
+                        && sig.results() == [ValType::I32]
+                }
                 "media_info" => {
                     sig.params() == [ValType::I64, ValType::I32, ValType::I32]
                         && sig.results() == [ValType::I32]
@@ -778,6 +794,22 @@ impl ValidatedAbiModule {
                 }
                 "media_open" | "local_accept" => {
                     sig.params() == [ValType::I64] && sig.results() == [ValType::I64]
+                }
+                "media_open_url" => {
+                    sig.params() == [ValType::I32, ValType::I32] && sig.results() == [ValType::I64]
+                }
+                "media_decode_image" => {
+                    sig.params()
+                        == [
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                        ]
+                        && sig.results() == [ValType::I32]
                 }
                 "media_set_paused" | "media_set_volume" => {
                     sig.params() == [ValType::I64, ValType::I32] && sig.results() == [ValType::I32]

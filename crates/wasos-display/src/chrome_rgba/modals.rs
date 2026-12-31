@@ -158,7 +158,39 @@ pub fn hit_test_confirm_modal(
     }
 }
 
-/// Hit-test del overlay de carga (solo expone el botón Cancelar en la posición de acción principal).
+struct LoadingBannerLayout {
+    card: RectF,
+    cancel_btn: RectF,
+}
+
+fn loading_banner_layout(win_w: u32, content_h: u32) -> LoadingBannerLayout {
+    let w = win_w.max(1) as f32;
+    let h = content_h.max(1) as f32;
+    let margin = 14.0_f32;
+    let card_w = (w - margin * 2.0).clamp(160.0, 340.0);
+    let card_h = 64.0_f32.min((h - margin * 2.0).max(48.0));
+    let card_x = (w - card_w - margin).max(0.0);
+    let card_y = (h - card_h - margin).max(0.0);
+    let btn_w = 72.0_f32.min((card_w * 0.32).max(52.0));
+    let btn_h = 26.0_f32;
+    let cancel_btn = RectF {
+        x: card_x + card_w - btn_w - 12.0,
+        y: card_y + (card_h - 6.0 - btn_h) * 0.5,
+        w: btn_w,
+        h: btn_h,
+    };
+    LoadingBannerLayout {
+        card: RectF {
+            x: card_x,
+            y: card_y,
+            w: card_w,
+            h: card_h,
+        },
+        cancel_btn,
+    }
+}
+
+/// Hit-test del aviso compacto de carga (no bloqueante: devuelve `None` fuera de la tarjeta).
 pub fn hit_test_loading_modal(
     win_w: u32,
     win_h: u32,
@@ -174,17 +206,18 @@ pub fn hit_test_loading_modal(
     }
     let content_h = win_h.saturating_sub(chrome_h);
     let ly = win_y - chrome_h as f32;
-    let layout = confirm_modal_layout(win_w, content_h);
-    if layout.accept_btn.contains(win_x, ly) {
+    let layout = loading_banner_layout(win_w, content_h);
+    if layout.cancel_btn.contains(win_x, ly) {
         Some(ModalHit::Deny)
     } else if layout.card.contains(win_x, ly) {
         Some(ModalHit::Card)
     } else {
-        Some(ModalHit::Backdrop)
+        None
     }
 }
 
-/// Rasteriza el overlay de carga confiable con barra de progreso y botón Cancelar.
+/// Rasteriza un aviso compacto de carga en la esquina inferior derecha, sin backdrop gris
+/// bloqueante, para mantener visible e interactuable la aplicación actual.
 pub fn render_loading_modal_rgba(
     win_w: u32,
     content_h: u32,
@@ -199,151 +232,71 @@ pub fn render_loading_modal_rgba(
     let t = &DARK_THEME;
     let p = &t.palette;
 
-    c.fill_rect(0, 0, w as i32, h as i32, p.backdrop);
-    let layout = confirm_modal_layout(w, h);
+    let layout = loading_banner_layout(w, h);
     let card = layout.card;
-    let cancel_btn = layout.accept_btn;
+    let cancel_btn = layout.cancel_btn;
 
-    for (pad, alpha) in [(10.0, 44u8), (5.0, 68u8)] {
-        c.fill_rounded_rect(
-            card.x - pad * 0.5,
-            card.y + pad * 0.45,
-            card.w + pad,
-            card.h + pad,
-            t.radii.xl + 2.0,
-            [0, 0, 0, alpha],
-        );
-    }
+    c.fill_rounded_rect(
+        card.x - 2.0,
+        card.y + 3.0,
+        card.w + 4.0,
+        card.h + 2.0,
+        t.radii.lg + 1.0,
+        [0, 0, 0, 62],
+    );
     c.fill_rounded_rect(
         card.x,
         card.y,
         card.w,
         card.h,
-        t.radii.xl,
-        with_alpha(p.card_bg, 252),
+        t.radii.lg,
+        with_alpha(p.card_bg, 244),
     );
     c.stroke_rounded_rect(
         card.x,
         card.y,
         card.w,
         card.h,
-        t.radii.xl,
-        1.3,
-        with_alpha(p.accent, 150),
+        t.radii.lg,
+        1.1,
+        with_alpha(p.accent, 145),
     );
 
-    let badge_w =
-        (measure_text_weighted(&spec.badge, 10.2, FontWeight::SemiBold) + 18.0).min(card.w - 44.0);
-    c.fill_rounded_rect(
-        card.x + 22.0,
-        card.y + 18.0,
-        badge_w,
-        20.0,
-        t.radii.sm,
-        with_alpha(p.accent, 52),
-    );
+    let text_x = card.x + 14.0;
+    let text_max_w = (cancel_btn.x - text_x - 10.0).max(40.0);
+    let headline = if spec.subtitle.is_empty() {
+        spec.title.as_str()
+    } else {
+        spec.subtitle.as_str()
+    };
+    let clipped_title = clip_text_with_ellipsis(headline, 12.2, text_max_w);
     c.draw_text_w(
-        card.x + 31.0,
-        card.y + 22.8,
-        &spec.badge,
-        10.2,
-        FontWeight::SemiBold,
-        p.accent_soft,
-        card.x + 24.0,
-        card.x + 22.0 + badge_w - 4.0,
-    );
-
-    let title = clip_text_with_ellipsis(&spec.title, 17.0, card.w - 44.0);
-    c.draw_text_w(
-        card.x + 22.0,
-        card.y + 46.0,
-        &title,
-        17.0,
+        text_x,
+        card.y + 12.0,
+        &clipped_title,
+        12.2,
         FontWeight::SemiBold,
         p.text_primary,
-        card.x + 20.0,
-        card.x + card.w - 20.0,
-    );
-
-    let sub_box_y = card.y + 74.0;
-    let sub_box_w = card.w - 44.0;
-    c.fill_rounded_rect(
-        card.x + 22.0,
-        sub_box_y,
-        sub_box_w,
-        28.0,
-        t.radii.md,
-        p.inset_bg,
-    );
-    c.stroke_rounded_rect(
-        card.x + 22.0,
-        sub_box_y,
-        sub_box_w,
-        28.0,
-        t.radii.md,
-        1.0,
-        p.inset_border,
-    );
-    let sub = clip_text_with_ellipsis(&spec.subtitle, 12.2, sub_box_w - 18.0);
-    c.draw_text(
-        card.x + 31.0,
-        sub_box_y + 7.5,
-        &sub,
-        12.2,
-        p.text_secondary,
-        card.x + 26.0,
-        card.x + 22.0 + sub_box_w - 6.0,
-    );
-
-    let bar_x = card.x + 22.0;
-    let bar_y = sub_box_y + 46.0;
-    let bar_w = card.w - 44.0;
-    let bar_h = 10.0;
-    c.fill_rounded_rect(bar_x, bar_y, bar_w, bar_h, 5.0, p.inset_bg);
-    c.stroke_rounded_rect(bar_x, bar_y, bar_w, bar_h, 5.0, 1.0, p.inset_border);
-    match spec.progress {
-        Some(prog) => {
-            let fill_w = (bar_w * prog.clamp(0.04, 1.0)).max(10.0);
-            c.fill_rounded_rect(bar_x, bar_y, fill_w, bar_h, 5.0, p.accent);
-        }
-        None => {
-            let pill_w = (bar_w * 0.28).max(48.0);
-            let cycle = ((spec.elapsed_ms % 1400) as f32) / 1400.0;
-            let u = 0.5 - 0.5 * (cycle * 2.0 * PI).cos();
-            let px = bar_x + (bar_w - pill_w) * u;
-            c.fill_rounded_rect(px, bar_y, pill_w, bar_h, 5.0, p.accent);
-            c.fill_rounded_rect(
-                px + 4.0,
-                bar_y + 2.0,
-                (pill_w - 8.0).max(8.0),
-                3.0,
-                1.5,
-                with_alpha(p.accent_soft, 210),
-            );
-        }
-    }
-
-    let status = clip_text_with_ellipsis(&spec.status, 11.8, bar_w);
-    c.draw_text(
-        bar_x,
-        bar_y + 20.0,
-        &status,
-        11.8,
-        p.text_secondary,
-        bar_x,
-        bar_x + bar_w,
+        text_x,
+        cancel_btn.x - 8.0,
     );
 
     let secs = (spec.elapsed_ms as f32) / 1000.0;
-    let timer_text = format!("{secs:.1} s · Esc para cancelar");
+    let action = if spec.status.is_empty() {
+        "Compilando"
+    } else {
+        spec.status.as_str()
+    };
+    let meta = format!("{action} · {secs:.1} s · Esc");
+    let clipped_meta = clip_text_with_ellipsis(&meta, 10.8, text_max_w);
     c.draw_text(
-        card.x + 22.0,
-        cancel_btn.y + 10.5,
-        &timer_text,
-        11.0,
-        p.text_muted,
-        card.x + 20.0,
-        cancel_btn.x - 10.0,
+        text_x,
+        card.y + 31.0,
+        &clipped_meta,
+        10.8,
+        p.text_secondary,
+        text_x,
+        cancel_btn.x - 8.0,
     );
 
     let btn_bg = if pressed_cancel {
@@ -371,17 +324,36 @@ pub fn render_loading_modal_rgba(
         1.0,
         p.card_border,
     );
-    let label_w = measure_text_weighted("Cancelar", 12.2, FontWeight::SemiBold);
+    let label_w = measure_text_weighted("Cancelar", 11.2, FontWeight::SemiBold);
     c.draw_text_w(
         cancel_btn.x + (cancel_btn.w - label_w) * 0.5,
-        cancel_btn.y + btn_dy + (cancel_btn.h - 12.2) * 0.5,
+        cancel_btn.y + btn_dy + (cancel_btn.h - 11.2) * 0.5,
         "Cancelar",
-        12.2,
+        11.2,
         FontWeight::SemiBold,
         p.text_primary,
-        cancel_btn.x + 4.0,
-        cancel_btn.x + cancel_btn.w - 4.0,
+        cancel_btn.x + 2.0,
+        cancel_btn.x + cancel_btn.w - 2.0,
     );
+
+    let bar_x = card.x + 12.0;
+    let bar_y = card.y + card.h - 9.0;
+    let bar_w = (card.w - 24.0).max(24.0);
+    let bar_h = 3.5;
+    c.fill_rounded_rect(bar_x, bar_y, bar_w, bar_h, 2.0, p.inset_bg);
+    match spec.progress {
+        Some(prog) => {
+            let fill_w = (bar_w * prog.clamp(0.05, 1.0)).max(8.0);
+            c.fill_rounded_rect(bar_x, bar_y, fill_w, bar_h, 2.0, p.accent);
+        }
+        None => {
+            let pill_w = (bar_w * 0.28).max(32.0);
+            let cycle = ((spec.elapsed_ms % 1400) as f32) / 1400.0;
+            let u = 0.5 - 0.5 * (cycle * 2.0 * PI).cos();
+            let px = bar_x + (bar_w - pill_w) * u;
+            c.fill_rounded_rect(px, bar_y, pill_w, bar_h, 2.0, p.accent);
+        }
+    }
 
     buf
 }

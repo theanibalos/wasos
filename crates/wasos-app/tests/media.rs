@@ -2556,3 +2556,27 @@ while True:
         host.shutdown();
     }
 }
+
+#[cfg(all(
+    unix,
+    feature = "abi",
+    feature = "https",
+    feature = "net",
+    feature = "media",
+    feature = "gpu",
+    feature = "nav"
+))]
+#[path = "media/stream.rs"]
+mod stream_tests;
+
+#[cfg(all(
+    unix,
+    feature = "abi",
+    feature = "fs",
+    feature = "https",
+    feature = "net",
+    feature = "media",
+    feature = "nav"
+))]
+#[path = "media/reader_parity.rs"]
+mod reader_parity_tests;

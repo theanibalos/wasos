@@ -805,3 +805,33 @@ El ensayo físico de UX01 se cerró en [M30](docs/evidence/UX01.md).
 - [x] **MEDQ01 · Validación previa a beta** Cuota de lecturas MP4 y continuidad de sesión en la puerta completa ([evidencia](docs/evidence/MEDQ01.md)).
 
 - [x] **CMP04 · Techo dinámico de VRAM en perfil GPU Compute** (M49 · Cómputo GPU genérico, [evidencia](docs/evidence/CMP04.md)).
+- [x] **Estable · MEDURL01**. Reproducción por rangos del mismo origen con revocación en ESTANCO. [Evidencia](docs/evidence/MEDURL01.md).
+- [x] **RH01 · Inventario completo** (Refactor del host · Ola 1 · [Evidencia](docs/evidence/RH01.md)).
+- [x] **RH21 · Inventario por perfil** (Refactor del host · Ola 1 · [Evidencia](docs/evidence/RH21.md)).
+- [x] **RH25 · Linter de fronteras en CI** (Refactor del host · Ola 1 · [Evidencia](docs/evidence/RH25.md)).
+- [x] **RH17 · Identidad única del proveedor en todo `wiring/`** (Refactor del host · Ola 1 · [Evidencia](docs/evidence/RH17.md)).
+- [x] **RH02** · Revocación observable y referencia base (`docs/REFACTOR_HOST.md`, Ola 2). ([Evidencia](docs/evidence/RH02.md))
+- [x] **RH09** · Cancelación sin sockets en el host (`docs/REFACTOR_HOST.md`, Ola 2). ([Evidencia](docs/evidence/RH09.md))
+
+- [x] **RH03** (Refactor host · Ola 2) — Lectura ligada a un recurso ([Evidencia](docs/evidence/RH03.md))
+- [x] **RH04** (Refactor host · Ola 2) — Destino único autorizado ([Evidencia](docs/evidence/RH04.md))
+- [x] **RH24** (Refactor host · Ola 2) — Pruebas comunes de sustitución ([Evidencia](docs/evidence/RH24.md))
+
+- [x] **RH05** (Refactor host · Ola 2) — Caché privada acotada ([Evidencia](docs/evidence/RH05.md))
+- [x] **RH06** (Refactor host · Ola 2) — Formatos detrás de Media ([Evidencia](docs/evidence/RH06.md))
+- [x] **RH10** (Refactor host · Ola 2) — Montaje independiente de HTTP ([Evidencia](docs/evidence/RH10.md))
+- [x] **RH07 · Trabajo de reproducción acotado** · Ola 2 ([Evidencia](docs/evidence/RH07.md))
+- [x] **RH08 · Independencia del transporte** · Ola 2 ([Evidencia](docs/evidence/RH08.md))
+- [x] **RH11 · Trabajos de imagen en Media** (Ola 3 · Macro-lote 1) ([Evidencia](docs/evidence/RH11.md)).
+- [x] **RH12 · Vaciado PCM en Audio** (Ola 3 · Macro-lote 1) ([Evidencia](docs/evidence/RH12.md)).
+- [x] **RH13 · Ganancia fuera del host** (Ola 3 · Macro-lote 1) ([Evidencia](docs/evidence/RH13.md)).
+- [x] **RH14 · Previsualización fuera del host multimedia** (Ola 3 · Macro-lote 1) ([Evidencia](docs/evidence/RH14.md)).
+- [x] **RH15 · Turno GPU confiable** (Ola 3 · Macro-lote 1) ([Evidencia](docs/evidence/RH15.md)).
+- [x] **RH16 · Limpieza ABI confiable** (Ola 3 · Macro-lote 1) ([Evidencia](docs/evidence/RH16.md)).
+- [x] **RH18 · Cierre uniforme y retirada de recursos** (Ola 3 · Macro-lote 1) ([Evidencia](docs/evidence/RH18.md)).
+- [x] **RH20 · Diagnóstico local y salud reactiva** (Ola 3 · Macro-lote 1) ([Evidencia](docs/evidence/RH20.md)).
+- [x] **RH22 · Dependencias funcionales y contexto por dominio** (Ola 3 · Macro-lote 1) ([Evidencia](docs/evidence/RH22.md)).
+- [x] **RH19 · Arranque parcial con rollback inverso** (`Ola 3`, [Evidencia](docs/evidence/RH19.md)).
+- [x] **RH26 · Operaciones atómicas sin `&Host` global en `host/media` y `host/browser`** (`Ola 3`, [Evidencia](docs/evidence/RH26.md)).
+- [x] **RH27 · Despiece vertical de `host/fs.rs` y `host/abi.rs`** (`Ola 3`, [Evidencia](docs/evidence/RH27.md)).
+- [x] **RH23 · Evaluación opcional de eventos tipados** (`Ola 3`, [Evidencia](docs/evidence/RH23.md)).

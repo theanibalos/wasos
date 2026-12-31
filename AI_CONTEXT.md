@@ -35,7 +35,23 @@
 | `18` | `wasos-audio` | `AudioService` | `audio` | `crates/wasos-protocol/src/audio.rs` | `crates/wasos-app/src/wiring/audio.rs` | `crates/wasos-app/src/host/audio.rs` | `cpal` |
 | `19` | `wasos-storage` | `StorageService` | `storage` | `crates/wasos-protocol/src/storage.rs` | `crates/wasos-app/src/wiring/storage.rs` | `crates/wasos-app/src/host/storage.rs` | `libc` |
 | `20` | `wasos-worker` | `ProcessAbiManager` | `worker-local`, `worker-process`, `abi` | `crates/wasos-protocol/src/worker.rs` | `crates/wasos-app/src/wiring/worker.rs` | `crates/wasos-app/src/host/worker.rs` | `libc`, `wasmparser`, `wasmtime` |
+| `21` | `wasos-media` | `MediaService` | `media` | `crates/wasos-protocol/src/media.rs` | `crates/wasos-app/src/wiring/media.rs` | `crates/wasos-app/src/host/media/` | `libc` |
 | `22` | `wasos-gpu` | `ProcessGpuService` | `gpu` | `crates/wasos-protocol/src/gpu.rs` | `crates/wasos-app/src/wiring/gpu.rs` | `crates/wasos-app/src/host/gpu.rs` | `ash`, `libc`, `wgpu` |
+
+## Dependencias funcionales
+
+Relación explícita de contratos ofrecidos, obligatorios, opcionales y comportamiento en ausencia del proveedor opcional.
+
+| Operación | Dominio | Ofrece | Obligatorios | Opcionales | Sin proveedor opcional |
+| --- | --- | --- | --- | --- | --- |
+| `media.local` | `media` | `media.decode.local`, `media.playback.local` | `fs` | `audio`, `gpu` | sin https sigue reproduciendo archivos autorizados; sin audio/gpu degrada salida según contrato |
+| `media.remote` | `media` | `media.stream.remote` | `media` | `https`, `audio`, `gpu` | sin https deniega fuentes remotas; las fuentes locales siguen operando |
+| `media.images` | `media` | `media.image.decode` | `media` | `gpu` | sin gpu mantiene decodificación acotada y omite presentación acelerada |
+| `browser.manifest` | `browser` | `browser.manifest.read` | `manifest` | `https` | usa un lector mínimo autorizado sin acoplarse a https |
+| `https.client` | `https` | `https`, `https.fetch` | `net` | `ws` | sin ws opera solo solicitudes HTTP/TLS; sin net falla el arranque de red |
+| `audio.output` | `audio` | `audio`, `audio.playback` | — | — | sin proveedor audio omite salida sonora sin bloquear la decodificación |
+| `gpu.render` | `gpu` | `gpu`, `gpu.surface` | — | `display` | sin display opera en modo headless sin ventana física |
+| `worker.exec` | `worker` | `worker`, `abi.host` | `abi` | `fs`, `net`, `https`, `media`, `gpu`, `audio` | los proveedores opcionales ausentes devuelven ausencia o denegación explícita al guest |
 
 ## Binarios auxiliares
 
@@ -53,19 +69,19 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
 
 | Dominio | Pruebas |
 | --- | --- |
-| `abi` | `crates/wasos-app/tests/abi.rs`, `crates/wasos-app/tests/abi_process.rs`, `crates/wasos-app/tests/abi_process/`, `crates/wasos-protocol/tests/abi.rs`, `crates/wasos-worker/src/abi/tests.rs`, `crates/wasos-worker/tests/` |
+| `abi` | `crates/wasos-app/tests/abi.rs`, `crates/wasos-app/tests/abi_cleanup_rh16.rs`, `crates/wasos-app/tests/abi_process.rs`, `crates/wasos-app/tests/abi_process/`, `crates/wasos-protocol/tests/abi.rs`, `crates/wasos-worker/src/abi/tests.rs`, `crates/wasos-worker/tests/` |
 | `audio` | `crates/wasos-app/tests/audio.rs`, `crates/wasos-audio/tests/`, `crates/wasos-protocol/tests/audio.rs` |
 | `blocks` | `crates/wasos-app/tests/blocks.rs`, `crates/wasos-blocks/tests/`, `crates/wasos-protocol/tests/blocks.rs` |
 | `cache` | `crates/wasos-app/tests/cache.rs`, `crates/wasos-cache/tests/`, `crates/wasos-protocol/tests/cache.rs` |
 | `data` | `crates/wasos-app/tests/data.rs`, `crates/wasos-data/tests/`, `crates/wasos-protocol/tests/data.rs` |
 | `display` | `crates/wasos-app/tests/display.rs`, `crates/wasos-display/tests/`, `crates/wasos-protocol/tests/display.rs` |
 | `fs` | `crates/wasos-app/tests/fs.rs`, `crates/wasos-app/tests/fs_abi.rs`, `crates/wasos-fs/tests/`, `crates/wasos-protocol/tests/fs.rs` |
-| `gpu` | `crates/wasos-app/tests/gpu.rs`, `crates/wasos-app/tests/gpu/`, `crates/wasos-app/tests/gpu_window.rs`, `crates/wasos-app/tests/gpu_window/`, `crates/wasos-gpu/tests/`, `crates/wasos-protocol/tests/gpu.rs` |
+| `gpu` | `crates/wasos-app/tests/gpu.rs`, `crates/wasos-app/tests/gpu/`, `crates/wasos-app/tests/gpu_turn_rh15.rs`, `crates/wasos-app/tests/gpu_window.rs`, `crates/wasos-app/tests/gpu_window/`, `crates/wasos-gpu/tests/`, `crates/wasos-protocol/tests/gpu.rs` |
 | `https` | `crates/wasos-app/tests/https.rs`, `crates/wasos-https/tests/`, `crates/wasos-protocol/tests/https.rs` |
 | `input` | `crates/wasos-app/tests/input.rs`, `crates/wasos-app/tests/input_ime_clipboard.rs`, `crates/wasos-input/tests/`, `crates/wasos-protocol/tests/input.rs` |
 | `kernel` | `crates/wasos-kernel/tests/` |
 | `manifest` | `crates/wasos-app/tests/manifest.rs` |
-| `media` | `crates/wasos-app/tests/media.rs`, `crates/wasos-protocol/tests/media.rs` |
+| `media` | `crates/wasos-app/tests/media.rs`, `crates/wasos-app/tests/media/`, `crates/wasos-app/tests/media_images_rh11.rs`, `crates/wasos-app/tests/media_ops_rh26.rs`, `crates/wasos-app/tests/media_rh13_rh14.rs`, `crates/wasos-protocol/tests/media.rs` |
 | `nav` | `crates/wasos-app/tests/nav.rs`, `crates/wasos-nav/tests/`, `crates/wasos-protocol/tests/nav.rs` |
 | `net` | `crates/wasos-app/tests/net.rs`, `crates/wasos-net/tests/`, `crates/wasos-protocol/tests/net.rs` |
 | `shell` | `crates/wasos-app/tests/shell.rs`, `crates/wasos-protocol/tests/shell.rs`, `crates/wasos-shell/tests/` |
@@ -105,27 +121,32 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
 ## Ensamblaje y fachada `Host` (`crates/wasos-app/src/`)
 
 - `crates/wasos-app/src/lib.rs`: fachada pública y re-exportaciones.
-- `crates/wasos-app/src/wiring/`: `abi.rs`, `audio.rs`, `blocks.rs`, `cache.rs`, `cli.rs`, `data.rs`, `display.rs`, `fs.rs`, `gpu.rs`, `https.rs`, `input.rs`, `media.rs`, `mod.rs`, `nav.rs`, `net.rs`, `shell.rs`, `storage.rs`, `surface.rs`, `worker.rs`
+- `crates/wasos-app/src/wiring/`: `abi.rs`, `audio.rs`, `blocks.rs`, `cache.rs`, `cli.rs`, `data.rs`, `display.rs`, `fs.rs`, `gpu.rs`, `https.rs`, `input.rs`, `media.rs`, `mod.rs`, `nav.rs`, `net.rs`, `rollback.rs`, `shared.rs`, `shell.rs`, `storage.rs`, `surface.rs`, `worker.rs`
 - `crates/wasos-app/src/desktop/`
 - `crates/wasos-app/src/serve.rs`
 - `crates/wasos-app/src/main.rs`
 - `crates/wasos-app/src/host/`:
-  - `abi.rs`: trait `AbiBackend`; pub fn `abi_limits`, `abi_aot_engine_fingerprint`, `session_abi_limits`, `grant_session_heavy_profile`, `set_session_wasi_lite`, `revoke_session_abi_profile` (+13)
+  - `abi.rs`: trait `AbiBackend`; pub fn —
+  - `abi_cleanup.rs`: pub fn —
   - `audio.rs`: trait `AudioBackend`; pub fn `has_audio_backend`, `audio_stats`, `audio_drain_stream`, `audio_drain_all`, `set_audio_session_muted`, `toggle_audio_session_muted` (+6)
-  - `blocks.rs`: trait `BlocksBackend`; pub fn `blocks_stats`, `blocks_session_bytes`, `read_block`, `set_blocks_async_limits`, `set_blocks_compression_limits`, `blocks_compression_limits` (+26)
-  - `browser.rs`: pub fn `navigate_and_load_wasm`, `load_wasm_without_nav`, `load_local_wasm`, `manifest_url_for_app`, `auto_mount_manifest`, `mount_manifest_bytes` (+2)
+  - `blocks.rs`: trait `BlocksBackend`; pub fn `blocks_stats`, `blocks_session_bytes`, `read_block`, `set_blocks_async_limits`, `set_blocks_compression_limits`, `blocks_compression_limits` (+27)
+  - `browser.rs`: pub fn `navigate_and_load_wasm`, `load_wasm_without_nav`, `load_local_wasm`, `manifest_url_for_app`, `auto_mount_manifest`, `mount_manifest_with_reader` (+3)
+  - `browser_ops.rs`: pub fn `mount_manifest_op`
   - `cache.rs`: trait `CacheBackend`; pub fn `cache_stats`, `cache_begin_stage`, `cache_write_stage`, `cache_commit_stage`, `cache_put_verified`, `cache_put_verified_evicting` (+11)
   - `data.rs`: trait `DataBackend`; pub fn `data_plane_stats`, `session_buffer_bytes`, `allocate_buffer`, `write_buffer`, `read_buffer`, `seal_buffer` (+5)
+  - `diagnostics.rs`: pub fn `record_provider_error`, `clear_provider_health`, `provider_diagnostics`, `provider_diagnostic`
   - `display.rs`: trait `DisplayBackend`; pub fn `display_stats`, `remove_display`
-  - `fs.rs`: trait `FsBackend`; pub fn `fs_stats`, `fs_active_dir_grants`, `grant_dir`, `list_dir`, `open_dir_file`, `revoke_dir` (+18)
+  - `fs.rs`: trait `FsBackend`; pub fn —
   - `gpu.rs`: trait `GpuBackend`; pub fn `has_gpu_backend`, `is_gpu_process`, `gpu_stats`, `gpu_budget_stats`, `gpu_child_pid`, `kill_gpu_child` (+24)
+  - `gpu_turn.rs`: pub fn —
   - `https.rs`: trait `HttpsBackend`; pub fn `https_stats`, `add_https_trusted_ca`, `add_https_system_roots`, `https_download`, `remove_https`
   - `input.rs`: trait `InputBackend`; pub fn `input_stats`, `input_queued_for`, `focus_session`, `clear_input_focus`, `enter_host_dialog`, `leave_host_dialog` (+18)
-  - `media/`: trait `MediaBackend`; pub fn `media_open_mp4_fixture`, `resolve_media_helper_path_with`, `set_async_media_open`, `has_media_backend`, `media_stats`, `configure_media_helper` (+31)
+  - `media/`: trait `MediaImageJob`, `MediaStreamHandle`, `MediaBackend`; pub fn `media_open_mp4_fixture`, `resolve_media_helper_path_with`, `set_async_media_open`, `has_media_backend`, `media_stats`, `configure_media_helper` (+40)
   - `mod.rs`: pub fn `provider_ids`, `active_sessions`, `open_session`, `shutdown`, `id`, `take_result`
   - `nav.rs`: trait `NavBackend`; pub fn `bind_manifest`, `nav_stats`, `host_navigate`, `app_route`, `nav_reload`, `nav_back` (+7)
   - `net.rs`: trait `NetBackend`; pub fn `net_stats`, `net_grant_count`, `set_session_egress_mode`, `cycle_session_egress_mode`, `set_session_airgap`, `toggle_session_airgap` (+27)
   - `shell.rs`: trait `ShellBackend`; pub fn `open_tab`, `open_tab_job`, `take_tab_result`, `activate_tab`, `close_tab`, `active_tab_id` (+5)
+  - `shutdown.rs`: pub fn —
   - `storage.rs`: trait `StorageBackend`; pub fn `is_persistent_origin`, `has_storage_backend`, `storage_is_persistent`, `storage_clear_ephemeral_session`, `storage_stats`, `storage_get` (+7)
   - `surface.rs`: trait `SurfaceBackend`; pub fn `surface_stats`, `create_surface`, `create_tab_surface`, `surface_initialized`, `surface_frame_seq`, `present_surface` (+8)
   - `worker.rs`: pub fn `open`, `remove_worker`, `execute`, `run`
@@ -200,6 +221,8 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
   - `clipboard_read` `(i32, i32) -> i32`
   - `clipboard_write` `(i32, i32) -> i32`
   - `media_open` `(i64) -> i64`
+  - `media_open_url` `(i32, i32) -> i64`
+  - `media_decode_image` `(i32, i32, i32, i32, i32, i32, i32) -> i32`
   - `media_info` `(i64, i32, i32) -> i32`
   - `media_set_paused` `(i64, i32) -> i32`
   - `media_set_volume` `(i64, i32) -> i32`

@@ -1,29 +1,27 @@
+use super::SharedProvider;
 use crate::Host;
+use std::cell::RefCell;
+use std::rc::Rc;
 use wasos_protocol::DuplicateProvider;
 
 impl Host {
     pub fn install_fs(&self) -> Result<(), DuplicateProvider> {
-        self.install_fs_backend(
-            Box::new(FsAdapter {
-                inner: wasos_fs::FileService::default(),
-            }),
-            wasos_fs::FileService::default(),
-        )
+        let (inner, provider) = SharedProvider::new(wasos_fs::FileService::default());
+        self.install_fs_backend(Box::new(FsAdapter { inner }), provider)
     }
 
     pub fn install_fs_with_limits(
         &self,
         limits: wasos_protocol::FileLimits,
     ) -> Result<(), wasos_protocol::FileError> {
-        let svc = wasos_fs::FileService::with_limits(limits)?;
-        let provider = wasos_fs::FileService::with_limits(limits)?;
-        self.install_fs_backend(Box::new(FsAdapter { inner: svc }), provider)
+        let (inner, provider) = SharedProvider::new(wasos_fs::FileService::with_limits(limits)?);
+        self.install_fs_backend(Box::new(FsAdapter { inner }), provider)
             .map_err(|_| wasos_protocol::FileError::Unavailable)
     }
 }
 
 struct FsAdapter {
-    inner: wasos_fs::FileService,
+    inner: Rc<RefCell<wasos_fs::FileService>>,
 }
 
 impl crate::FsBackend for FsAdapter {
@@ -31,14 +29,14 @@ impl crate::FsBackend for FsAdapter {
         &self,
         selected: &std::path::Path,
     ) -> Result<(std::path::PathBuf, String, Option<(u64, u64)>), wasos_protocol::FileError> {
-        self.inner.inspect_native_choice(selected)
+        self.inner.borrow().inspect_native_choice(selected)
     }
 
     fn inspect_native_dir_choice(
         &self,
         selected: &std::path::Path,
     ) -> Result<(std::path::PathBuf, Option<(u64, u64)>), wasos_protocol::FileError> {
-        self.inner.inspect_native_dir_choice(selected)
+        self.inner.borrow().inspect_native_dir_choice(selected)
     }
 
     fn grant_dir_verified(
@@ -49,6 +47,7 @@ impl crate::FsBackend for FsAdapter {
         expected_identity: Option<(u64, u64)>,
     ) -> Result<wasos_protocol::DirHandle, wasos_protocol::FileError> {
         self.inner
+            .borrow_mut()
             .grant_dir_verified(owner, root, rights, expected_identity)
     }
 
@@ -58,7 +57,7 @@ impl crate::FsBackend for FsAdapter {
         handle: wasos_protocol::DirHandle,
         subpath: &str,
     ) -> Result<Vec<wasos_protocol::DirEntry>, wasos_protocol::FileError> {
-        self.inner.list_dir(caller, handle, subpath)
+        self.inner.borrow().list_dir(caller, handle, subpath)
     }
 
     fn open_file_in_dir(
@@ -68,18 +67,20 @@ impl crate::FsBackend for FsAdapter {
         rel_path: &str,
         rights: wasos_protocol::FileRights,
     ) -> Result<wasos_protocol::FileHandle, wasos_protocol::FileError> {
-        self.inner.open_file_in_dir(caller, dir, rel_path, rights)
+        self.inner
+            .borrow_mut()
+            .open_file_in_dir(caller, dir, rel_path, rights)
     }
 
     fn revoke_dir(
         &mut self,
         handle: wasos_protocol::DirHandle,
     ) -> Result<Vec<wasos_protocol::FileHandle>, wasos_protocol::FileError> {
-        self.inner.revoke_dir(handle)
+        self.inner.borrow_mut().revoke_dir(handle)
     }
 
     fn active_dir_grants(&self) -> usize {
-        self.inner.active_dir_grants()
+        self.inner.borrow().active_dir_grants()
     }
 
     fn grant_chosen(
@@ -89,7 +90,9 @@ impl crate::FsBackend for FsAdapter {
         rel_path: &str,
         rights: wasos_protocol::FileRights,
     ) -> Result<wasos_protocol::FileHandle, wasos_protocol::FileError> {
-        self.inner.grant_chosen(owner, root, rel_path, rights)
+        self.inner
+            .borrow_mut()
+            .grant_chosen(owner, root, rel_path, rights)
     }
 
     fn grant_chosen_verified(
@@ -100,8 +103,13 @@ impl crate::FsBackend for FsAdapter {
         rights: wasos_protocol::FileRights,
         expected_identity: Option<(u64, u64)>,
     ) -> Result<wasos_protocol::FileHandle, wasos_protocol::FileError> {
-        self.inner
-            .grant_chosen_verified(owner, root, rel_path, rights, expected_identity)
+        self.inner.borrow_mut().grant_chosen_verified(
+            owner,
+            root,
+            rel_path,
+            rights,
+            expected_identity,
+        )
     }
 
     fn read(
@@ -109,7 +117,7 @@ impl crate::FsBackend for FsAdapter {
         caller: wasos_protocol::SessionId,
         handle: wasos_protocol::FileHandle,
     ) -> Result<Vec<u8>, wasos_protocol::FileError> {
-        self.inner.read(caller, handle)
+        self.inner.borrow().read(caller, handle)
     }
 
     fn read_range(
@@ -119,7 +127,7 @@ impl crate::FsBackend for FsAdapter {
         offset: u64,
         len: usize,
     ) -> Result<Vec<u8>, wasos_protocol::FileError> {
-        self.inner.read_range(caller, handle, offset, len)
+        self.inner.borrow().read_range(caller, handle, offset, len)
     }
 
     fn open_pinned_read(
@@ -127,7 +135,7 @@ impl crate::FsBackend for FsAdapter {
         caller: wasos_protocol::SessionId,
         handle: wasos_protocol::FileHandle,
     ) -> Result<(std::fs::File, u64), wasos_protocol::FileError> {
-        self.inner.open_pinned_read(caller, handle)
+        self.inner.borrow().open_pinned_read(caller, handle)
     }
 
     fn write(
@@ -136,7 +144,7 @@ impl crate::FsBackend for FsAdapter {
         handle: wasos_protocol::FileHandle,
         data: &[u8],
     ) -> Result<(), wasos_protocol::FileError> {
-        self.inner.write(caller, handle, data)
+        self.inner.borrow_mut().write(caller, handle, data)
     }
 
     fn export(
@@ -145,25 +153,25 @@ impl crate::FsBackend for FsAdapter {
         handle: wasos_protocol::FileHandle,
         data: &[u8],
     ) -> Result<(), wasos_protocol::FileError> {
-        self.inner.export(caller, handle, data)
+        self.inner.borrow_mut().export(caller, handle, data)
     }
 
     fn revoke(
         &mut self,
         handle: wasos_protocol::FileHandle,
     ) -> Result<(), wasos_protocol::FileError> {
-        self.inner.revoke(handle)
+        self.inner.borrow_mut().revoke(handle)
     }
 
     fn close_session(&mut self, session: wasos_protocol::SessionId) {
-        self.inner.close_session(session);
+        self.inner.borrow_mut().close_session(session);
     }
 
     fn clear_all(&mut self) {
-        self.inner.clear_all();
+        self.inner.borrow_mut().clear_all();
     }
 
     fn active_grants(&self) -> usize {
-        self.inner.active_grants()
+        self.inner.borrow().active_grants()
     }
 }

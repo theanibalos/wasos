@@ -105,7 +105,7 @@ Export opcional:
 
 ## 2. Imports permitidos (`wasos_v0`)
 
-Hay 69 funciones estándar y dos para hilos opcionales. En Rust consulta [funciones, retornos y formatos de salida](../sdk/FUNCIONES.md).
+Hay 83 funciones estándar y dos para hilos opcionales (85 total). En Rust consulta [funciones, retornos y formatos de salida](../sdk/FUNCIONES.md).
 
 ### Hilos opcionales
 
@@ -124,6 +124,7 @@ Solo para módulos preparados con memoria compartida y perfil con hilos habilita
 | `input_capture` | `(enable: i32) -> i32` | `1` activa modo relativo de ratón (`MouseDelta`), `0` libera. `Esc` o cambiar de pestaña/foco libera la captura |
 | `gamepad_state` | `(pad: i32, out_ptr: i32) -> i32` | Escribe el estado instantáneo (24 bytes) del mando `0..=3`. Devuelve `1` si está conectado |
 | `time_now_ms` | `() -> i64` | Reloj monotónico en ms |
+| `random_get` | `(dst_ptr: i32, dst_len: i32) -> i32` | Rellena `dst` con entropía del host (`0` al completar) |
 | `log` | `(ptr: i32, len: i32) -> i32` | Log de diagnóstico UTF-8 |
 | `nav_request` | `(ptr: i32, len: i32, mode: i32) -> i32` | Solicita navegar a URL (`0` añade al historial, `1` reemplaza). Devuelve 1 al registrar y −4 sin activación |
 
@@ -176,6 +177,9 @@ Solo para módulos preparados con memoria compartida y perfil con hilos habilita
 - `gpu_upload_from_file(file_handle: i64, file_offset: i64, gpu_buf: i32, gpu_offset: i32, len: i32) -> i32` carga hasta 16 MiB por llamada desde un archivo con permiso de lectura de la sesión. Usa el identificador autorizado por el host. La transferencia evita copiar los datos a la memoria del módulo.
 - `gpu_create_texture(width: i32, height: i32, format: i32) -> i32` (`1`=Rgba8Unorm, `2`=R8Unorm)
 - `gpu_write_texture(handle: i32, bytes_per_row: i32, ptr: i32, len: i32) -> i32`
+- `gpu_write_texture_region(handle: i32, x: i32, y: i32, width: i32, height: i32, bytes_per_row: i32, ptr: i32, len: i32) -> i32`
+- `gpu_copy_buffer(src: i32, src_offset: i32, dst: i32, dst_offset: i32, len: i32) -> i32`
+- `gpu_copy_texture(src: i32, src_x: i32, src_y: i32, dst: i32, dst_x: i32, dst_y: i32, width: i32, height: i32) -> i32`
 - `gpu_create_render_target(width: i32, height: i32, format: i32) -> i32` (`1`=Rgba8Unorm, `2`=R8Unorm, `3`=Depth32Float)
 - `gpu_create_bind_group(entries_ptr: i32, entry_count: i32) -> i32` (máx. 8 entradas)
 - `gpu_create_bind_group_pipeline(shader: i32, layout: i32, flags: i32, bgs_ptr: i32, bg_count: i32) -> i32` (máx. 2 grupos)
@@ -184,6 +188,14 @@ Solo para módulos preparados con memoria compartida y perfil con hilos habilita
 - `gpu_create_pipeline(shader: i32, layout: i32, flags: i32) -> i32` (`flags`: bit `0` = `depth_test`, bit `1` = `cull_back`, bit `2` = `alpha_blend`, bit `3` = `line_list`; `GPU04`)
 - `gpu_create_texture_pipeline(shader: i32, layout: i32, flags: i32, planes_ptr: i32, plane_count: i32) -> i32` (mismos `flags`)
 - `gpu_submit(ptr: i32, len: i32) -> i32` (opcodes `1..=8`: `Clear`, `SetPipeline`, `SetVertexBuffer`, `SetUniformBuffer`, `SetIndexBuffer`, `Draw`, `DrawIndexed`, `SetScissorRect`; opcodes `9..=16` de `GP07`: `BeginRenderPassOffscreen`, `EndRenderPass`, `SetViewport`, `SetBindGroup`, `BeginComputePass`, `SetComputePipeline`, `DispatchWorkgroups`, `EndComputePass`)
+- `gpu_caps(out_ptr: i32, out_cap: i32) -> i32` (escribe 136 bytes LE con capacidades efectivas de la sesión)
+- `gpu_submit_tracked(ptr: i32, len: i32) -> i64` (devuelve ticket monotónico positivo)
+- `gpu_poll_ticket(ticket: i64) -> i32` (`0` pendiente, `1` completado, `2` fallido, `3` cancelado)
+- `gpu_read_start(handle: i32, offset: i32, len: i32) -> i64` (lectura asíncrona de `Storage` alineada a 4 B)
+- `gpu_read_texture_start(handle: i32, x: i32, y: i32, width: i32, height: i32) -> i64` (exportación asíncrona de región de color propia)
+- `gpu_read_poll(read_id: i64) -> i32` (`0` pendiente, `1` lista, `2` fallida)
+- `gpu_read_take(read_id: i64, dst_ptr: i32, dst_cap: i32) -> i32` (recoge bytes exactos sin relleno)
+- `gpu_read_cancel(read_id: i64) -> i32` (cancela lectura/exportación pendiente)
 - `gpu_destroy(handle: i32) -> i32`
 
 Para aplicaciones Rust usa [wgpu-wasos](../sdk/wgpu-wasos/) para el subconjunto de WebGPU disponible. El adaptador admite renderizado. Para cómputo usa `wasos_sdk::gpu::create_compute_pipeline`. La lectura y la carga desde archivo corresponden a `gpu::read_buffer` y `gpu::upload_from_file` del transporte interno. En ambas, la longitud debe ser positiva y tanto la longitud como el desplazamiento GPU deben ser múltiplos de cuatro bytes. Cero indica éxito. Ante un error negativo descarta el resultado. Divide las cargas grandes entre varios frames y libera los identificadores al terminar.
@@ -237,6 +249,8 @@ El origen es un identificador autorizado por el host. El volumen se expresa en p
 | Función | Firma |
 |---|---|
 | `media_open` | `(source_handle: i64) -> i64` |
+| `media_open_url` | `(url_ptr: i32, url_len: i32) -> i64` |
+| `media_decode_image` | `(src_ptr: i32, src_len: i32, max_w: i32, max_h: i32, dst_ptr: i32, dst_cap: i32, meta_ptr: i32) -> i32` |
 | `media_info` | `(handle: i64, out_ptr: i32, out_cap: i32) -> i32` |
 | `media_set_paused` | `(handle: i64, paused: i32) -> i32` |
 | `media_set_volume` | `(handle: i64, volume_pct: i32) -> i32` |

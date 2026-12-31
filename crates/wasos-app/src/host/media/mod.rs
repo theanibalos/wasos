@@ -2,10 +2,17 @@
 
 mod bridge;
 mod fixture;
+mod http_range;
+mod images;
+pub mod ops;
 mod playback;
+mod source;
+mod streaming;
 
 pub(in crate::host) use bridge::HostMediaAbiBridge;
-use fixture::MediaFixturePump;
+use fixture::PlaybackSourceState;
+pub(in crate::host) use http_range::AuthorizedRangeOpener;
+pub use source::{FileMediaReader, MediaRangeReader, MediaReaderCancel, MemoryMediaReader};
 
 use crate::host::Host;
 use std::collections::{BTreeMap, VecDeque};
@@ -26,6 +33,39 @@ pub const MEDIA_PLAYBACK_AUDIO_RING_BYTES: usize = 256 * 1024;
 pub struct Mp4ProbeResult {
     pub duration_ms: Option<u64>,
     pub tracks: Vec<MediaTrackInfo>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenedStreamMeta {
+    pub width: u32,
+    pub height: u32,
+    pub duration_ms: Option<u64>,
+    pub audio_format: Option<AudioFormat>,
+    pub len: u64,
+}
+
+pub(crate) trait MediaImageJob: Send {
+    fn try_poll(&mut self) -> Option<Result<(u32, u32, Vec<u8>), MediaError>>;
+}
+
+pub(crate) trait MediaStreamHandle {
+    fn try_ready(&self) -> Result<Option<OpenedStreamMeta>, MediaError>;
+    fn request_seek(&mut self, position_ms: u64);
+    fn poll(
+        &mut self,
+        video_slots: usize,
+        audio_bytes: usize,
+    ) -> Result<(Option<VideoFramePoll>, Vec<AudioFramePoll>), MediaError>;
+    fn cancel(&self);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenedMediaTracks {
+    pub duration_ms: Option<u64>,
+    pub width: u32,
+    pub height: u32,
+    pub has_video: bool,
+    pub audio_format: Option<AudioFormat>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,7 +175,7 @@ pub(super) struct MediaPlaybackSlot {
     pub(super) plane_handles: Option<[GpuHandle; 3]>,
     pub(super) preview_handles: Option<[GpuHandle; 3]>,
     pub(super) guest_renders_video: bool,
-    pub(in crate::host::media) fixture: Option<MediaFixturePump>,
+    pub(in crate::host::media) fixture: Option<PlaybackSourceState>,
     pub(super) last_presented_pts_ms: Option<u64>,
     pub(super) pending_video: VecDeque<DecodedVideoFrame>,
     pub(super) pending_video_bytes: usize,
@@ -149,6 +189,7 @@ pub(super) struct MediaPlaybackSlot {
     pub(super) guest_lease: Option<(MediaFrameLeaseId, MediaGeneration)>,
     pub(super) last_leased_pts_ms: Option<u64>,
     pub(super) next_guest_lease_id: u64,
+    remote: Option<std::rc::Rc<std::cell::RefCell<streaming::RemoteStream>>>,
     pub(super) source_file: Option<wasos_protocol::FileHandle>,
 }
 
@@ -197,6 +238,8 @@ pub(in crate::host) struct MediaPlaybackState {
     pub(super) open_handles: BTreeMap<u64, (SessionId, u64)>,
     pub(super) dirty_closes: Vec<MediaPlaybackSlot>,
     pub(super) dirty_opens: Vec<(u64, SessionId, NavGeneration, wasos_protocol::FileHandle)>,
+    images: BTreeMap<u64, images::ImageJob>,
+    pub(super) dirty_url_opens: Vec<(u64, SessionId, NavGeneration, String)>,
     pub(super) dirty_seeks: Vec<u64>,
     pub(super) dirty_pauses: Vec<(u64, bool)>,
     pub(super) dirty_preview_releases: Vec<(SessionId, [GpuHandle; 3])>,
@@ -214,6 +257,8 @@ impl Default for MediaPlaybackState {
             open_handles: BTreeMap::new(),
             dirty_closes: Vec::new(),
             dirty_opens: Vec::new(),
+            dirty_url_opens: Vec::new(),
+            images: BTreeMap::new(),
             dirty_seeks: Vec::new(),
             dirty_pauses: Vec::new(),
             dirty_preview_releases: Vec::new(),
@@ -285,7 +330,36 @@ pub struct MediaStats {
 }
 
 #[allow(dead_code)]
+
 pub(crate) trait MediaBackend {
+    fn helper_path(&self) -> Option<&std::path::Path>;
+    fn worker_for(&self, owner: SessionId) -> Result<Box<dyn MediaBackend + Send>, MediaError>;
+    fn spawn_stream_pump(
+        &self,
+        session: SessionId,
+        helper_path_fallback: Option<PathBuf>,
+        max_audio_queued_bytes: usize,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        open_reader: Box<
+            dyn FnOnce() -> Result<(Box<dyn MediaRangeReader>, u64), MediaError> + Send,
+        >,
+    ) -> Result<Box<dyn MediaStreamHandle>, MediaError>;
+    fn spawn_image_decode(
+        &self,
+        session: SessionId,
+        path: &std::path::Path,
+        encoded: std::sync::Arc<[u8]>,
+        w: u32,
+        h: u32,
+    ) -> Result<Box<dyn MediaImageJob>, MediaError>;
+    fn scale_pcm_f32le(&mut self, bytes: &mut [u8], volume_pct: u8);
+    fn decode_image(
+        &self,
+        path: &std::path::Path,
+        bytes: &[u8],
+        w: u32,
+        h: u32,
+    ) -> Result<(u32, u32, Vec<u8>), MediaError>;
     fn poll_frames(
         &mut self,
         session: SessionId,
@@ -293,8 +367,7 @@ pub(crate) trait MediaBackend {
         video_slots: usize,
         video_bytes: usize,
         audio_bytes: usize,
-        file: &std::fs::File,
-        file_len: u64,
+        make_reader: &mut dyn FnMut() -> Result<Box<dyn MediaRangeReader>, MediaError>,
     ) -> Result<(Option<VideoFramePoll>, Vec<AudioFramePoll>), MediaError>;
     fn stats(&self) -> MediaStats;
     fn configure_helper(
@@ -311,6 +384,15 @@ pub(crate) trait MediaBackend {
         offset: u64,
         data: &[u8],
     ) -> Result<(u64, Vec<u8>), MediaError>;
+    fn check_source_format(&self, raw_url: &str) -> Result<(), MediaError>;
+    fn open_supported_mp4_tracks(
+        &mut self,
+        session: SessionId,
+        handle: u64,
+        source_size: u64,
+        max_audio_queued_bytes: usize,
+        read_range: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, MediaError>,
+    ) -> Result<OpenedMediaTracks, MediaError>;
     fn probe_mp4_tracks(
         &mut self,
         session: SessionId,
@@ -445,6 +527,31 @@ impl Host {
         let mut media = self.media.borrow_mut();
         let (_, backend) = media.as_mut().ok_or(MediaError::Unavailable)?;
         backend.exchange_range(session, handle, offset, data)
+    }
+
+    pub(super) fn media_check_source_format(&self, raw_url: &str) -> Result<(), MediaError> {
+        let media = self.media.borrow();
+        let (_, backend) = media.as_ref().ok_or(MediaError::Unavailable)?;
+        backend.check_source_format(raw_url)
+    }
+
+    pub(super) fn media_open_supported_mp4_tracks(
+        &self,
+        session: SessionId,
+        handle: u64,
+        source_size: u64,
+        max_audio_queued_bytes: usize,
+        read_range: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, MediaError>,
+    ) -> Result<OpenedMediaTracks, MediaError> {
+        let mut media = self.media.borrow_mut();
+        let (_, backend) = media.as_mut().ok_or(MediaError::Unavailable)?;
+        backend.open_supported_mp4_tracks(
+            session,
+            handle,
+            source_size,
+            max_audio_queued_bytes,
+            read_range,
+        )
     }
 
     pub fn media_probe_mp4_tracks(

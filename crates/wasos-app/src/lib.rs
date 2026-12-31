@@ -3,17 +3,20 @@ mod wiring;
 
 pub use host::{
     AbiStats, AsyncBlocksStats, AudioFramePoll, AudioQueueStats, AudioStats, AudioStreamInfo,
-    BlocksStats, CacheStats, ChromeSnapshot, DataPlaneStats, DecodedAudioFrame, DecodedVideoFrame,
-    DisplayStats, FsStats, GpuBudgetStats, GpuStats, Host, HttpsStats, InputStats, Job,
-    LoadedLocalApp, MediaPlaybackSnapshot, MediaPlaybackStats, MediaStats, Mp4ProbeResult,
-    NavStats, NetStats, Session, StorageStats, SurfaceStats, VideoFramePoll, VideoStreamInfo,
+    BlocksStats, BoundBlockReader, CacheStats, ChromeSnapshot, DataPlaneStats, DecodedAudioFrame,
+    DecodedVideoFrame, DisplayStats, ErrorClass, FileMediaReader, FsStats, GpuBudgetStats,
+    GpuStats, Host, HttpsStats, InputStats, Job, LoadedLocalApp, ManifestResourceReader,
+    MediaPlaybackSnapshot, MediaPlaybackStats, MediaRangeReader, MediaReaderCancel, MediaStats,
+    MemoryMediaReader, Mp4ProbeResult, NavStats, NetStats, OpenedMediaTracks, OpenedStreamMeta,
+    ProviderDiagnostic, ProviderHealth, Session, StorageStats, SurfaceStats, VideoFramePoll,
+    VideoStreamInfo,
 };
 
 #[allow(unused_imports)]
 pub(crate) use host::{
-    AbiBackend, AudioBackend, BlocksBackend, CacheBackend, DataBackend, DisplayBackend, FsBackend,
-    GpuBackend, HttpsBackend, InputBackend, MediaBackend, NavBackend, NetBackend, ShellBackend,
-    StorageBackend, SurfaceBackend,
+    AbiBackend, AudioBackend, AuthorizedOriginResolver, BlocksBackend, CacheBackend, DataBackend,
+    DisplayBackend, FsBackend, GpuBackend, HttpsBackend, InputBackend, MediaBackend, MediaImageJob,
+    MediaStreamHandle, NavBackend, NetBackend, ShellBackend, StorageBackend, SurfaceBackend,
 };
 
 pub use wiring::{

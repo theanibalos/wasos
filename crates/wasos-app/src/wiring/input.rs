@@ -1,13 +1,18 @@
+use super::SharedProvider;
 use crate::Host;
+use std::cell::RefCell;
+use std::rc::Rc;
 use wasos_protocol::DuplicateProvider;
 
 impl Host {
     pub fn install_input(&self) -> Result<(), DuplicateProvider> {
+        let (inner, provider) = SharedProvider::new(wasos_input::InputRouter::default());
         self.install_input_backend(
             Box::new(InputAdapter {
-                inner: wasos_input::InputRouter::default(),
+                inner,
+                host_clipboard: None,
             }),
-            wasos_input::InputRouter::default(),
+            provider,
         )
     }
 
@@ -15,86 +20,92 @@ impl Host {
         &self,
         limits: wasos_protocol::InputLimits,
     ) -> Result<(), wasos_protocol::InputError> {
-        let router = wasos_input::InputRouter::with_limits(limits)?;
-        let provider = wasos_input::InputRouter::with_limits(limits)?;
-        self.install_input_backend(Box::new(InputAdapter { inner: router }), provider)
-            .map_err(|_| wasos_protocol::InputError::Unavailable)
+        let (inner, provider) = SharedProvider::new(wasos_input::InputRouter::with_limits(limits)?);
+        self.install_input_backend(
+            Box::new(InputAdapter {
+                inner,
+                host_clipboard: None,
+            }),
+            provider,
+        )
+        .map_err(|_| wasos_protocol::InputError::Unavailable)
     }
 }
 
 struct InputAdapter {
-    inner: wasos_input::InputRouter,
+    inner: Rc<RefCell<wasos_input::InputRouter>>,
+    host_clipboard: Option<String>,
 }
 
 impl crate::InputBackend for InputAdapter {
     fn focus(&self) -> wasos_protocol::FocusTarget {
-        self.inner.focus()
+        self.inner.borrow().focus()
     }
 
     fn total_queued(&self) -> usize {
-        self.inner.total_queued()
+        self.inner.borrow().total_queued()
     }
 
     fn queued_for(&self, session: wasos_protocol::SessionId) -> usize {
-        self.inner.queued_for(session)
+        self.inner.borrow().queued_for(session)
     }
 
     fn focus_session(
         &mut self,
         session: wasos_protocol::SessionId,
     ) -> Result<(), wasos_protocol::InputError> {
-        self.inner.focus_session(session)
+        self.inner.borrow_mut().focus_session(session)
     }
 
     fn clear_focus(&mut self) {
-        self.inner.clear_focus();
+        self.inner.borrow_mut().clear_focus();
     }
 
     fn enter_host_dialog(&mut self) {
-        self.inner.enter_host_dialog();
+        self.inner.borrow_mut().enter_host_dialog();
     }
 
     fn leave_host_dialog(&mut self, next: Option<wasos_protocol::SessionId>) {
-        self.inner.leave_host_dialog(next);
+        self.inner.borrow_mut().leave_host_dialog(next);
     }
 
     fn dispatch(
         &mut self,
         event: wasos_protocol::InputEvent,
     ) -> Result<wasos_protocol::SessionId, wasos_protocol::InputError> {
-        self.inner.dispatch(event)
+        self.inner.borrow_mut().dispatch(event)
     }
 
     fn poll(
         &mut self,
         caller: wasos_protocol::SessionId,
     ) -> Result<Option<wasos_protocol::InputEvent>, wasos_protocol::InputError> {
-        self.inner.poll(caller)
+        self.inner.borrow_mut().poll(caller)
     }
 
     fn set_gamepad_states(&mut self, states: [wasos_protocol::GamepadSnapshot; 4]) {
-        self.inner.set_gamepad_states(states);
+        self.inner.borrow_mut().set_gamepad_states(states);
     }
 
     fn gamepad_states_for(
         &self,
         caller: wasos_protocol::SessionId,
     ) -> [wasos_protocol::GamepadSnapshot; 4] {
-        self.inner.gamepad_states_for(caller)
+        self.inner.borrow().gamepad_states_for(caller)
     }
 
     fn set_clipboard_limits(
         &mut self,
         limits: wasos_protocol::ClipboardLimits,
     ) -> Result<(), wasos_protocol::InputError> {
-        self.inner.set_clipboard_limits(limits)
+        self.inner.borrow_mut().set_clipboard_limits(limits)
     }
 
     fn read_clipboard(
         &self,
         caller: wasos_protocol::SessionId,
     ) -> Result<String, wasos_protocol::InputError> {
-        self.inner.read_clipboard(caller)
+        self.inner.borrow().read_clipboard(caller)
     }
 
     fn write_clipboard(
@@ -102,53 +113,65 @@ impl crate::InputBackend for InputAdapter {
         caller: wasos_protocol::SessionId,
         text: &str,
     ) -> Result<(), wasos_protocol::InputError> {
-        self.inner.write_clipboard(caller, text)
+        let mut inner = self.inner.borrow_mut();
+        inner.write_clipboard(caller, text)?;
+        self.host_clipboard = inner.host_clipboard_text().map(str::to_owned);
+        Ok(())
     }
 
     fn set_require_clipboard_gesture(&mut self, required: bool) {
-        self.inner.set_require_clipboard_gesture(required);
+        self.inner
+            .borrow_mut()
+            .set_require_clipboard_gesture(required);
     }
 
     fn arm_clipboard_gesture(&mut self, session: wasos_protocol::SessionId) {
-        self.inner.arm_clipboard_gesture(session);
+        self.inner.borrow_mut().arm_clipboard_gesture(session);
     }
 
     fn clear_clipboard_gesture(&mut self) {
-        self.inner.clear_clipboard_gesture();
+        self.inner.borrow_mut().clear_clipboard_gesture();
     }
 
     fn consume_clipboard_gesture(&mut self, caller: wasos_protocol::SessionId) -> bool {
-        self.inner.consume_clipboard_gesture(caller)
+        self.inner.borrow_mut().consume_clipboard_gesture(caller)
     }
 
     fn read_clipboard_with_gesture(
         &mut self,
         caller: wasos_protocol::SessionId,
     ) -> Result<String, wasos_protocol::InputError> {
-        self.inner.read_clipboard_with_gesture(caller)
+        self.inner.borrow_mut().read_clipboard_with_gesture(caller)
     }
 
     fn take_clipboard_dirty(&mut self) -> Option<String> {
-        self.inner.take_clipboard_dirty()
+        self.inner.borrow_mut().take_clipboard_dirty()
     }
 
     fn host_set_clipboard(&mut self, text: &str) -> Result<(), wasos_protocol::InputError> {
-        self.inner.host_set_clipboard(text)
+        let mut inner = self.inner.borrow_mut();
+        inner.host_set_clipboard(text)?;
+        self.host_clipboard = inner.host_clipboard_text().map(str::to_owned);
+        Ok(())
     }
 
     fn host_clipboard_text(&self) -> Option<&str> {
-        self.inner.host_clipboard_text()
+        self.host_clipboard.as_deref()
     }
 
     fn host_clear_clipboard(&mut self) {
-        self.inner.host_clear_clipboard();
+        self.inner.borrow_mut().host_clear_clipboard();
+        self.host_clipboard = None;
     }
 
     fn close_session(&mut self, session: wasos_protocol::SessionId) {
-        self.inner.close_session(session);
+        let mut inner = self.inner.borrow_mut();
+        inner.close_session(session);
+        self.host_clipboard = inner.host_clipboard_text().map(str::to_owned);
     }
 
     fn clear_all(&mut self) {
-        self.inner.clear_all();
+        self.inner.borrow_mut().clear_all();
+        self.host_clipboard = None;
     }
 }

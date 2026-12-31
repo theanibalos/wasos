@@ -13,18 +13,24 @@ pub struct HttpsStats {
     pub total_rejected: usize,
 }
 
-pub(crate) type DownloadTask = Box<
-    dyn FnOnce(SocketAddr, &NetUrl, &DownloadCancel) -> Result<DownloadResult, HttpsError> + Send,
->;
+pub(crate) type DownloadTask =
+    Box<dyn FnOnce(SocketAddr, &NetUrl) -> Result<DownloadResult, HttpsError> + Send>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct DownloadCancel {
-    cancelled: std::sync::atomic::AtomicBool,
-    socket: std::sync::OnceLock<std::net::TcpStream>,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+    on_cancel: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 #[allow(dead_code)]
 impl DownloadCancel {
+    pub(crate) fn with_hook(on_cancel: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            on_cancel: Some(Arc::new(on_cancel)),
+        }
+    }
+
     pub(crate) fn check(&self) -> Result<(), HttpsError> {
         if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
             Err(HttpsError::Unavailable)
@@ -32,23 +38,31 @@ impl DownloadCancel {
             Ok(())
         }
     }
-    pub(crate) fn connected(&self, tcp: &std::net::TcpStream) -> Result<(), HttpsError> {
-        self.socket
-            .set(tcp.try_clone().map_err(|_| HttpsError::TransportFailed)?)
-            .map_err(|_| HttpsError::Unavailable)?;
-        self.check()
-    }
+
     pub(crate) fn cancel(&self) {
         self.cancelled
             .store(true, std::sync::atomic::Ordering::Release);
-        if let Some(socket) = self.socket.get() {
-            let _ = socket.shutdown(std::net::Shutdown::Both);
+        if let Some(on_cancel) = &self.on_cancel {
+            on_cancel();
         }
     }
 }
 
+pub(crate) type BoundRangeReadFn = Box<
+    dyn FnMut(u64, usize, &std::sync::atomic::AtomicBool) -> Result<Vec<u8>, BlockError> + Send,
+>;
+
 #[allow(dead_code)]
+pub(crate) type RangeProbe = Box<
+    dyn FnOnce(
+            SocketAddr,
+            NetUrl,
+            &std::sync::atomic::AtomicBool,
+        ) -> Result<(BoundRangeReadFn, u64), BlockError>
+        + Send,
+>;
 pub(crate) trait HttpsBackend {
+    fn range_probe(&self) -> RangeProbe;
     fn add_trusted_ca_der(&mut self, der: Vec<u8>) -> Result<(), HttpsError>;
     fn add_system_root_cas(&mut self) -> Result<usize, HttpsError>;
     fn download(
@@ -57,7 +71,7 @@ pub(crate) trait HttpsBackend {
         addr: SocketAddr,
         url: &NetUrl,
     ) -> Result<DownloadResult, HttpsError>;
-    fn download_task(&self) -> DownloadTask;
+    fn download_task(&self) -> (DownloadCancel, DownloadTask);
     fn record_download(&mut self, session: SessionId, ok: bool);
     fn range_transport(
         &self,
@@ -130,6 +144,22 @@ impl Host {
         backend.download(session, addr, url)
     }
 
+    pub(in crate::host) fn https_download_block_bytes(
+        &self,
+        session: SessionId,
+        addr: SocketAddr,
+        url: &NetUrl,
+    ) -> Result<Vec<u8>, BlockError> {
+        self.https_download(session, addr, url)
+            .map(|res| res.body)
+            .map_err(|err| match err {
+                HttpsError::Unavailable => BlockError::Unavailable,
+                HttpsError::TooLarge => BlockError::QuotaExceeded,
+                HttpsError::HttpStatus(404) => BlockError::NotFound,
+                _ => BlockError::TransportFailed,
+            })
+    }
+
     pub(super) fn https_fetch_transport(&self) -> Option<Arc<dyn FetchTransport>> {
         self.https
             .borrow()
@@ -145,6 +175,7 @@ impl Host {
     }
 
     pub fn remove_https(&self) -> bool {
+        self.revoke_streams(None);
         let Some((id, mut backend)) = self.https.take() else {
             return false;
         };

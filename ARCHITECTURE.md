@@ -1,54 +1,66 @@
-# Arquitectura · Primer corte del microkernel
+# Arquitectura · Microkernel atómico de WasOS
 
-El primer programa será un anfitrión de diagnóstico con dos sesiones simuladas. El núcleo debe permitir una operación autorizada, negar otra, retirar un servicio y cerrar una sesión bajo carga mientras la otra conserva su capacidad de progresar.
+WasOS separa autoridad, enrutamiento, composición y proveedores de dominio en crates independientes. El núcleo (`wasos-kernel`) permanece síncrono para decisiones de autoridad, cuotas y revocación inmediata; las implementaciones concretas se ensamblan de forma estática por *features* únicamente en `crates/wasos-app/src/wiring/`.
 
-## Árbol previsto para la Fase 0
+## Estructura actual
 
 ```text
 Cargo.toml                         workspace virtual
 Cargo.lock
 crates/
-  wasos-protocol/src/              contratos y codec binario
-  wasos-kernel/src/                sesiones, capacidades, cuotas y router
+  wasos-protocol/src/              contratos, IDs, errores tipados y codec binario
+  wasos-kernel/src/                sesiones, capacidades, cuotas y router síncrono
   wasos-app/src/
     main.rs                        entrada y código de salida
-    wiring.rs                      único punto de composición
-  wasos-app/tests/                 escenarios de integración
-fixtures/                          proveedores de ensayo opcionales desde K10
+    desktop/                       interfaz confiable, pestañas, navegación y caché AOT
+    host/                          autoridad, ciclo de vida y políticas por dominio
+      shutdown.rs                  cierre uniforme (ARCH007) y retirada de recursos
+      diagnostics.rs               salud reactiva y contadores bajo demanda (ADR-005)
+      gpu_turn.rs                  control compartido de presupuesto por turno GPU
+      abi_cleanup.rs               limpieza confiable de recursos de subprocesos ABI
+      media/                       puente, fuentes opacas y reproducción acotada
+      ...                          fs, net, https, audio, blocks, cache, storage, worker, ...
+    wiring/                        único punto de composición por features Cargo
+      mod.rs, shared.rs, cli.rs    registro explícito, rollback de arranque (ADR-005)
+      abi/                         despacho ABI por dominio (fs, gpu, media, net)
+      ...                          adaptadores estáticos de cada proveedor
+  wasos-app/tests/                 integración, aislamiento y retirada (removal.rs)
+crates/wasos-<proveedor>/          proveedores independientes (sin acoplamiento lateral)
 ```
-
-Crear rutas cuando el ID correspondiente las necesite. El protocolo no depende de crates propios. Kernel y proveedores solo importan protocol dentro de WasOS. La app reúne implementaciones en wiring.rs. Ningún otro archivo registra proveedores concretos. Los tests externos pueden lanzar el binario e inspeccionar su resultado.
 
 ## Fronteras
 
 | Componente | Responsabilidad | Desconoce |
 |---|---|---|
-| protocol | IDs, errores tipados, mensajes y traits de frontera | Implementaciones y dispositivos |
-| kernel | Identidad, ciclo de vida, comprobación de permisos, contabilidad y enrutamiento | URL, GPU, formatos de archivo, Wasmtime |
-| app | Elegir e iniciar proveedores, política inicial del host y diagnóstico | Lógica de los servicios |
-| proveedor | Validar y realizar las operaciones de su dominio | Implementaciones de otros proveedores |
+| `wasos-protocol` | IDs, errores tipados, mensajes y traits mínimos de frontera | Implementaciones, sockets, hilos y dispositivos |
+| `wasos-kernel` | Identidad, ciclo de vida, comprobación de permisos, contabilidad y enrutamiento síncrono | URL, GPU, formatos de archivo, Wasmtime |
+| `wasos-app` (`host/` + `desktop/`) | Política del host, revocación, cancelación, cierre uniforme y diagnóstico | Internals nativos de cada proveedor |
+| `wasos-app` (`wiring/`) | Selección por *features*, adaptación de tipos y arranque con rollback inverso | Decisiones de autoridad o lógica de dominio |
+| Proveedor | Validar y ejecutar operaciones de su dominio con lectores/handles opacos | Implementaciones y tipos de otros proveedores |
 
-El contrato interno del host y los imports del guest evolucionan por separado. Los traits Rust se usan dentro del proceso. Solo los mensajes serializados pasan por el bus. Al introducir un transporte, su trait también vivirá en protocol. No diseñar su API durante K01.
+El contrato interno del host y la ABI pública `wasos_v0` evolucionan por separado. Las invariantes estáticas se verifican en CI mediante `python3 scripts/gen-ai-context.py --check` (`WAS-ARCH001`–`WAS-ARCH005`):
+
+- `WAS-ARCH001`: sin acoplamiento lateral entre crates proveedores.
+- `WAS-ARCH002`: sin `std::net`, DNS ni sockets directos en `host/media` y `host/https`.
+- `WAS-ARCH003`: sin `cfg(feature)` ni `cfg!(feature)` fuera de `wiring/`.
+- `WAS-ARCH004`: sin `thread::spawn`/`thread::Builder` ni shaders WGSL en `host/media` y `wiring/audio.rs`.
+- `WAS-ARCH005`: sin referencias a crates proveedores dentro de `wasos-protocol`.
 
 ## Camino de una operación
 
-1. El host abre una sesión y obtiene un puerto ligado a su identidad y generación. El router deriva el emisor del puerto. Una identidad enviada por la aplicación carece de autoridad.
-2. Una decisión confiable concede una operación sobre un recurso y un proveedor concretos. El titular recibe una referencia opaca. Poseer un número de recurso no autoriza su uso.
-3. El kernel verifica vigencia, titular, operación, destino, generación del proveedor y cuota. Si la cola está llena responde Full sin esperar. Un destino ausente devuelve Unavailable.
-4. Antes de entregar se vuelven a verificar permisos. Las respuestas llevan correlación y se aceptan una vez, desde el proveedor esperado y para la misma generación.
-5. Al revocar, invalidar primero y cancelar lo pendiente. Un proveedor con efectos diferidos debe comprobar autorización al confirmar el efecto. Una revocación no deshace acciones ya consumadas.
-6. Cerrar pasa de activa a cerrando y finalmente cerrada. Denegar entradas nuevas desde el inicio del cierre. Liberar colas, referencias y cuotas. Repetir el cierre es seguro.
+1. El host abre una sesión y obtiene un puerto ligado a su identidad y generación. El router deriva el emisor del puerto; ninguna identidad enviada por el guest tiene autoridad.
+2. Una decisión confiable concede una operación sobre un recurso y proveedor concretos. El titular recibe un handle opaco; poseer un número no autoriza su uso.
+3. El kernel verifica vigencia, titular, operación, destino, generación del proveedor y cuota. Si la cola está llena responde `Full` sin bloquear; un destino ausente devuelve `Unavailable`.
+4. Antes de entregar se revalidan permisos. Las respuestas llevan correlación y se aceptan una sola vez desde el proveedor y generación esperados.
+5. Al revocar, invalidar primero y cancelar después. Los proveedores con efectos diferidos deben revalidar autorización al confirmar. Una revocación no deshace acciones ya consumadas.
+6. Cerrar sigue un orden uniforme (`ARCH007`): activa → cerrando → cerrada, denegando nuevas entradas, cancelando trabajo en vuelo, liberando colas/cuotas/handles en `Host::shutdown` y `Provider::stop` de forma idempotente. Si falla una fase de arranque, se deshacen las adquisiciones previas en orden inverso (`ADR-005`).
 
 ## Control y datos
 
-Para los primeros tests se propone una trama máxima de 4096 bytes, cabecera incluida. Definir versión, tipo y longitud con enteros de ancho fijo y orden de bytes explícito. Rechazar longitudes incompatibles antes de reservar. Límites inyectables en tests para saturar colas pequeñas sin depender de tiempos de máquina.
-
-El bus lleva órdenes y referencias. Los bloques, imágenes y audio usarán un plano de datos separado cuando se necesite. Antes de introducirlo habrá que especificar propietario, derechos, rango, cuotas, sellado, vida de préstamos y reutilización. No enviar punteros nativos por el bus.
+El bus de control transporta tramas acotadas (versión, tipo y longitud con enteros de ancho fijo y orden little-endian), rechazando longitudes incompatibles antes de reservar memoria. Los bloques grandes, texturas, vídeo y audio viajan por planos de datos separados (`memfd` sellado, lectores opacos `(offset, len) -> bytes` con cuotas y vida acotada de préstamos). Nunca se envían punteros nativos por el bus.
 
 ## Composición y retirada
 
-Usar dependencias opcionales por feature en la app y patrones de miembros Cargo donde existan plugins. Arrancar sin proveedores debe funcionar. Registrar un ID duplicado falla de manera explícita. Distinguir desactivar una feature, retirar una instancia en ejecución y borrar el crate de una copia de trabajo. Cada operación tiene su propia prueba.
+Los proveedores son dependencias opcionales por *feature* en `wasos-app`. Arrancar sin proveedores opcionales debe funcionar y registrar un ID duplicado falla de forma explícita. Se distinguen y prueban por separado: desactivar una *feature*, retirar una instancia en ejecución (`crates/wasos-app/tests/removal.rs`) y eliminar el crate de una copia de trabajo.
 
-## Después del núcleo
-
-Incorporar por separado el adaptador Wasmtime, aislamiento del SO, shell, presentación, input, archivos y HTTPS. Un servicio de red seleccionará transportes por esquema y aplicará políticas de origen. El almacenamiento, streaming, audio y gráficos avanzados llegarán en incrementos posteriores. Consultar el [orden y sus pruebas](ROADMAP_CHECKLIST.md). El kernel nunca necesita importar estas implementaciones.
+Consultar el inventario vivo en [AI_CONTEXT.md](AI_CONTEXT.md), las garantías por componente en [SECURITY.md](SECURITY.md) y el orden de trabajo en [ROADMAP_CHECKLIST.md](ROADMAP_CHECKLIST.md).

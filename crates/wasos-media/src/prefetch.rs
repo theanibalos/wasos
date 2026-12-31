@@ -7,10 +7,104 @@ use std::sync::{
 };
 use std::thread::JoinHandle;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenedStreamMeta {
+    pub width: u32,
+    pub height: u32,
+    pub duration_ms: Option<u64>,
+    pub audio_format: Option<AudioFormat>,
+    pub len: u64,
+}
+
 #[derive(Default)]
 pub struct FrameBatch {
     pub video: Option<VideoFramePoll>,
     pub audio: Vec<AudioFramePoll>,
+}
+
+struct StreamCredit {
+    seek: Option<u64>,
+    video: bool,
+    audio: usize,
+}
+
+/// Bomba de reproducción en segundo plano con un solo lote en vuelo por fuente.
+pub struct MediaStreamPump {
+    cancel: Arc<AtomicBool>,
+    ready: Receiver<Result<OpenedStreamMeta, MediaError>>,
+    request: Option<SyncSender<StreamCredit>>,
+    replies: Receiver<Result<FrameBatch, MediaError>>,
+    busy: bool,
+    pending_seek: Option<u64>,
+}
+
+impl Drop for MediaStreamPump {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        self.request.take();
+    }
+}
+
+impl MediaStreamPump {
+    pub fn try_ready(&self) -> Result<Option<OpenedStreamMeta>, MediaError> {
+        match self.ready.try_recv() {
+            Ok(result) => result.map(Some),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(MediaError::Crashed),
+        }
+    }
+
+    pub fn request_seek(&mut self, position_ms: u64) {
+        self.pending_seek = Some(position_ms);
+    }
+
+    pub fn poll(
+        &mut self,
+        video_slots: usize,
+        audio_bytes: usize,
+    ) -> Result<FrameBatch, MediaError> {
+        let mut batch = FrameBatch::default();
+        if self.busy {
+            match self.replies.try_recv() {
+                Ok(reply) => {
+                    self.busy = false;
+                    let reply = reply?;
+                    if self.pending_seek.is_none() {
+                        batch = reply;
+                    }
+                }
+                Err(TryRecvError::Empty) => return Ok(batch),
+                Err(TryRecvError::Disconnected) => return Err(MediaError::Crashed),
+            }
+        }
+        let video = video_slots > usize::from(batch.video.is_some())
+            && !matches!(batch.video, Some(VideoFramePoll::Eof));
+        let audio = if matches!(batch.audio.last(), Some(AudioFramePoll::Eof)) {
+            0
+        } else {
+            (audio_bytes / (16 * 1024))
+                .saturating_sub(batch.audio.len())
+                .min(4)
+        };
+        if video || audio > 0 || self.pending_seek.is_some() {
+            let Some(request) = self.request.as_ref() else {
+                return Err(MediaError::Crashed);
+            };
+            request
+                .try_send(StreamCredit {
+                    seek: self.pending_seek.take(),
+                    video,
+                    audio,
+                })
+                .map_err(|_| MediaError::Crashed)?;
+            self.busy = true;
+        }
+        Ok(batch)
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+    }
 }
 
 struct Credit {
@@ -62,6 +156,129 @@ impl Drop for Worker {
 }
 
 impl MediaService {
+    /// Reserva una cuota de decodificador antes de crear el hilo `wasos-stream` y ejecuta
+    /// la apertura y decodificación por crédito con un solo lote en vuelo.
+    pub fn spawn_stream_pump<O, R>(
+        &self,
+        session: SessionId,
+        helper_path_fallback: Option<PathBuf>,
+        max_audio_queued_bytes: usize,
+        cancel: Arc<AtomicBool>,
+        open_reader: O,
+    ) -> Result<MediaStreamPump, MediaError>
+    where
+        O: FnOnce() -> Result<(R, u64), MediaError> + Send + 'static,
+        R: FnMut(u64, usize) -> Result<Vec<u8>, MediaError> + Send + 'static,
+    {
+        let mut worker = self.worker_for(session)?;
+        let stopped = cancel.clone();
+        let (opened, ready) = sync_channel(1);
+        let (request, credits) = sync_channel::<StreamCredit>(1);
+        let (send, replies) = sync_channel(1);
+        std::thread::Builder::new()
+            .name("wasos-stream".into())
+            .spawn(move || {
+                let open_result = (|| -> Result<(u64, R, OpenedStreamMeta), MediaError> {
+                    let (mut read, len) = open_reader()?;
+                    if stopped.load(Ordering::Acquire) {
+                        return Err(MediaError::InvalidState);
+                    }
+                    if !worker.stats().helper_configured {
+                        let path = helper_path_fallback.ok_or(MediaError::Unavailable)?;
+                        worker.configure_helper(path, Duration::from_secs(10), 2 * 1024 * 1024)?;
+                    }
+                    let handle = worker.open_helper_session(session)?;
+                    let opened_tracks = match worker.open_supported_mp4_tracks(
+                        session,
+                        handle,
+                        len,
+                        max_audio_queued_bytes,
+                        &mut read,
+                    ) {
+                        Ok(o) => o,
+                        Err(err) => {
+                            let _ = worker.close_helper_session(session, handle);
+                            return Err(err);
+                        }
+                    };
+                    let meta = OpenedStreamMeta {
+                        width: opened_tracks.width,
+                        height: opened_tracks.height,
+                        duration_ms: opened_tracks.duration_ms,
+                        audio_format: opened_tracks.audio_format,
+                        len,
+                    };
+                    Ok((handle, read, meta))
+                })();
+                let (handle, mut read, meta) = match open_result {
+                    Ok(ok) => ok,
+                    Err(err) => {
+                        let _ = opened.send(Err(err));
+                        return;
+                    }
+                };
+                if stopped.load(Ordering::Acquire) || opened.send(Ok(meta)).is_err() {
+                    let _ = worker.close_helper_session(session, handle);
+                    return;
+                }
+                while let Ok(credit) = credits.recv() {
+                    if stopped.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let result = (|| -> Result<FrameBatch, MediaError> {
+                        if let Some(ms) = credit.seek {
+                            worker.seek_streams(session, handle, ms, &mut read)?;
+                        }
+                        let mut batch = FrameBatch::default();
+                        for _ in 0..credit.audio {
+                            if stopped.load(Ordering::Acquire) {
+                                return Err(MediaError::InvalidState);
+                            }
+                            let chunk = worker.next_audio_frame(session, handle, &mut read)?;
+                            if let AudioFramePoll::Frame(f) = &chunk {
+                                let l = f.meta.lease;
+                                worker.release_audio_frame(session, handle, l.id, l.generation)?;
+                            }
+                            let eof = matches!(chunk, AudioFramePoll::Eof);
+                            batch.audio.push(chunk);
+                            if eof {
+                                break;
+                            }
+                        }
+                        if credit.video {
+                            if stopped.load(Ordering::Acquire) {
+                                return Err(MediaError::InvalidState);
+                            }
+                            let frame = worker.next_video_frame(session, handle, &mut read)?;
+                            if let VideoFramePoll::Frame(f) = &frame {
+                                let l = f.meta.lease;
+                                worker.release_video_frame(session, handle, l.id, l.generation)?;
+                            }
+                            batch.video = Some(frame);
+                        }
+                        Ok(batch)
+                    })();
+                    let failed = result.is_err();
+                    if stopped.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if send.send(result).is_err() || failed {
+                        break;
+                    }
+                }
+                let _ = worker.close_helper_session(session, handle);
+            })
+            .map_err(|_| MediaError::Unavailable)?;
+        Ok(MediaStreamPump {
+            cancel,
+            ready,
+            request: Some(request),
+            replies,
+            busy: false,
+            pending_seek: None,
+        })
+    }
+
     fn start_prefetch(
         &mut self,
         session: SessionId,

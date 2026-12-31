@@ -830,6 +830,19 @@ mod tests {
         };
         window.set_security_popover(Some(spec.clone()));
         assert_eq!(click(&mut window, 240.0, 95.0), [DisplayEvent::OpenGpuMenu]);
+        window.set_loading_modal(Some(LoadingModalSpec {
+            badge: String::new(),
+            title: "test".into(),
+            subtitle: String::new(),
+            status: String::new(),
+            elapsed_ms: 100,
+            progress: None,
+        }));
+        assert!(!click(&mut window, 240.0, 95.0).contains(&DisplayEvent::OpenGpuMenu));
+        // SAFETY: el renderer de la ventana dummy sigue activo en el hilo de SDL.
+        assert!(unsafe { window.render_modal_overlay(1920, 1080) });
+        assert_eq!(window.modal_tex_size, (368, 92));
+        window.set_loading_modal(None);
         spec.gpu_rows = Some(vec!["Automática".into(), "Rendimiento".into()]);
         window.set_security_popover(Some(spec));
         assert_eq!(

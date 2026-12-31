@@ -1,10 +1,55 @@
+#[path = "browser_ops.rs"]
+pub(crate) mod ops;
+
 use super::Host;
+use super::blocks::{BoundBlockReader, ManifestResourceReader};
 use std::net::SocketAddr;
+use std::sync::Arc;
 use wasos_protocol::{
     AbiInstanceId, AbiNavRequest, AppRoute, BlockError, ContentHash, HttpsError, LoadError,
-    LoadSource, LoadedWasmApp, MAX_MANIFEST_BYTES, ManifestError, NavDecision, NavError,
-    NavGeneration, NavMode, NetUrl, ResourceId, SessionId, VerifiedOrigin, sha256,
+    LoadSource, LoadedWasmApp, MAX_MANIFEST_BYTES, ManifestError, ManifestResource, NavDecision,
+    NavError, NavGeneration, NavMode, NetUrl, ResourceId, SessionId, VerifiedOrigin, sha256,
 };
+
+struct HttpsManifestReader<'a> {
+    host: &'a Host,
+    session: SessionId,
+    addr: SocketAddr,
+    origin: VerifiedOrigin,
+}
+
+impl HttpsManifestReader<'_> {
+    fn resolve_url(&self, path: &str) -> Result<NetUrl, BlockError> {
+        NetUrl::parse_https_or_loopback_http(&format!("{}{path}", self.origin.as_str()))
+            .map_err(|_| BlockError::InvalidRange)
+    }
+}
+
+impl ManifestResourceReader for HttpsManifestReader<'_> {
+    fn read_index(&mut self, index_path: &str) -> Result<Vec<u8>, BlockError> {
+        let url = self.resolve_url(index_path)?;
+        self.host
+            .https_download_block_bytes(self.session, self.addr, &url)
+    }
+
+    fn open_bound_reader(
+        &mut self,
+        resource_path: &str,
+        pack_size: u64,
+    ) -> Result<BoundBlockReader, BlockError> {
+        let url = self.resolve_url(resource_path)?;
+        let transport = {
+            let https = self.host.https.borrow();
+            let (_, backend) = https.as_ref().ok_or(BlockError::Unavailable)?;
+            backend.range_transport(self.addr, url.clone(), pack_size)?
+        };
+        Ok(Arc::new(move |range, cancel| {
+            transport
+                .fetch_range_cancellable(&url, range, cancel)
+                .map(|resp| resp.body)
+        }))
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadedLocalApp {
@@ -157,7 +202,7 @@ impl Host {
         session: SessionId,
         url: &NetUrl,
         known: Option<ContentHash>,
-    ) -> Result<Option<super::DownloadTask>, LoadError> {
+    ) -> Result<Option<(super::DownloadCancel, super::DownloadTask)>, LoadError> {
         if !self.sessions.borrow().contains_key(&session.0) {
             return Err(LoadError::Unavailable);
         }
@@ -402,6 +447,102 @@ impl Host {
     }
 
     /// Analiza y monta de forma atómica los recursos declarados en un manifiesto
+    /// vinculado a la navegación vigente `(origin, generation)` usando un lector
+    /// ligado a esa sesión sin requerir `HttpsBackend`. Si falta el manifiesto
+    /// (`None`), devuelve `Ok(Vec::new())`. Si cualquier índice falla o la
+    /// navegación cambia, revoca todos los recursos montados en esta llamada.
+    pub fn mount_manifest_with_reader(
+        &self,
+        session: SessionId,
+        generation: NavGeneration,
+        bytes: Option<&[u8]>,
+        reader: &mut dyn ManifestResourceReader,
+    ) -> Result<Vec<ResourceId>, BlockError> {
+        self.mount_manifest_with_reader_inner(session, generation, bytes, reader, false)
+    }
+
+    fn mount_manifest_with_reader_inner(
+        &self,
+        session: SessionId,
+        generation: NavGeneration,
+        bytes: Option<&[u8]>,
+        reader: &mut dyn ManifestResourceReader,
+        from_https: bool,
+    ) -> Result<Vec<ResourceId>, BlockError> {
+        let Some(bytes) = bytes else {
+            return Ok(Vec::new());
+        };
+        if self.blocks.borrow().is_none() || self.nav.borrow().is_none() {
+            return Err(BlockError::Unavailable);
+        }
+        if !self.sessions.borrow().contains_key(&session.0) {
+            return Err(BlockError::Unavailable);
+        }
+        let Some(manifest) = self
+            .bind_manifest(session, generation, Some(bytes))
+            .map_err(|err| match err {
+                ManifestError::StaleNavigation => BlockError::StaleGeneration,
+                ManifestError::WrongOrigin => BlockError::WrongOwner,
+                ManifestError::LimitExceeded => BlockError::QuotaExceeded,
+                ManifestError::InvalidFormat | ManifestError::InvalidUrl => {
+                    BlockError::HashMismatch
+                }
+            })?
+        else {
+            return Ok(Vec::new());
+        };
+
+        struct HostManifestMountDeps<'a> {
+            host: &'a Host,
+            from_https: bool,
+        }
+
+        impl ops::ManifestMountDeps for HostManifestMountDeps<'_> {
+            fn verify_nav_binding(
+                &self,
+                session: SessionId,
+                origin: &VerifiedOrigin,
+                generation: NavGeneration,
+            ) -> Result<(), BlockError> {
+                self.host.verify_nav_binding(session, origin, generation)
+            }
+
+            fn register_resource(
+                &self,
+                session: SessionId,
+                origin: &VerifiedOrigin,
+                generation: NavGeneration,
+                resource: &ManifestResource,
+                index_bytes: &[u8],
+                reader: &mut dyn ManifestResourceReader,
+            ) -> Result<ResourceId, BlockError> {
+                self.host
+                    .register_verified_resource_with_bound_reader_inner(
+                        session,
+                        origin,
+                        generation,
+                        resource.url.clone(),
+                        resource.root_blake3,
+                        resource.size,
+                        index_bytes,
+                        reader,
+                        self.from_https,
+                    )
+            }
+
+            fn revoke_resource(&self, session: SessionId, id: ResourceId) {
+                let _ = self.host.revoke_verified_resource(session, id);
+            }
+        }
+
+        let deps = HostManifestMountDeps {
+            host: self,
+            from_https,
+        };
+        ops::mount_manifest_op(session, &manifest, reader, &deps)
+    }
+
+    /// Analiza y monta de forma atómica los recursos declarados en un manifiesto
     /// vinculado a la navegación vigente `(origin, generation)`. Si falta el
     /// manifiesto (`None`), devuelve `Ok(Vec::new())`. Si cualquier índice falla
     /// al descargarse, no coincide con la raíz/URL/tamaño o la navegación cambia,
@@ -431,55 +572,19 @@ impl Host {
         {
             return Err(BlockError::Unavailable);
         }
-        let Some(manifest) = self
-            .bind_manifest(session, generation, Some(bytes))
-            .map_err(|err| match err {
-                ManifestError::StaleNavigation => BlockError::StaleGeneration,
-                ManifestError::WrongOrigin => BlockError::WrongOwner,
-                ManifestError::LimitExceeded => BlockError::QuotaExceeded,
-                ManifestError::InvalidFormat | ManifestError::InvalidUrl => {
-                    BlockError::HashMismatch
-                }
-            })?
-        else {
-            return Ok(Vec::new());
+        let origin = self
+            .nav_current(session)
+            .map_err(|_| BlockError::Unavailable)?
+            .filter(|entry| entry.generation == generation)
+            .map(|entry| entry.origin)
+            .ok_or(BlockError::StaleGeneration)?;
+        let mut reader = HttpsManifestReader {
+            host: self,
+            session,
+            addr,
+            origin,
         };
-
-        let mut mounted = Vec::with_capacity(manifest.resources().len());
-        for res in manifest.resources() {
-            let result = (|| {
-                self.verify_nav_binding(session, manifest.origin(), manifest.generation())?;
-                let index = self
-                    .https_download(session, addr, &res.index_url)
-                    .map_err(|err| match err {
-                        HttpsError::Unavailable => BlockError::Unavailable,
-                        HttpsError::TooLarge => BlockError::QuotaExceeded,
-                        HttpsError::HttpStatus(404) => BlockError::NotFound,
-                        _ => BlockError::TransportFailed,
-                    })?;
-                self.verify_nav_binding(session, manifest.origin(), manifest.generation())?;
-                self.register_verified_resource(
-                    session,
-                    manifest.origin(),
-                    manifest.generation(),
-                    res.url.clone(),
-                    addr,
-                    res.root_blake3,
-                    res.size,
-                    &index.body,
-                )
-            })();
-            match result {
-                Ok(id) => mounted.push(id),
-                Err(err) => {
-                    for id in mounted {
-                        let _ = self.revoke_verified_resource(session, id);
-                    }
-                    return Err(err);
-                }
-            }
-        }
-        Ok(mounted)
+        self.mount_manifest_with_reader_inner(session, generation, Some(bytes), &mut reader, true)
     }
 
     pub fn evaluate_nav_request_for_session(

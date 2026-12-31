@@ -62,6 +62,10 @@ Cerrado el 2026-12-31 (`CMP01`–`CMP04`; [CMP01](docs/evidence/CMP01.md), [CMP0
 
 Estas propuestas no son IDs habilitados. Al activarlas, convertir cada paso en una fila con ficha, casos y retirada. No se resuelven aquí las [preguntas de diseño](OPEN_QUESTIONS.md).
 
+### Refactor del host y del ensamblaje
+
+[Revisión y checklist RH01–RH27](docs/REFACTOR_HOST.md) completado en las 3 olas inspiradas en MicroCoreOS Go v3: escudo de fronteras en CI (`RH01`, `RH21`, `RH25` y `RH17` en todo `wiring/`), desacople real de red/media/sockets (`RH02`–`RH10`, `RH24`) y despiece vertical con resiliencia uniforme (`RH11`–`RH20`, `RH22`–`RH23`, `RH26`–`RH27`). Se mantienen `wasos-kernel` síncrono y la composición estática en `wiring/` sin cambiar la ABI ni conceder red al decodificador.
+
 ### SDK · Fachada opcional WASI Preview 1
 
 Proponer `sdk/wasos-wasi` para aplicaciones recompiladas. Inventariar cada función de Preview 1 y documentar su equivalente en `wasos_v0`, las diferencias semánticas y los casos sin soporte. Traducir firmas, estructuras, descriptores y errores dentro del módulo. Devolver el error WASI correspondiente cuando falte soporte. Sin duplicar proveedores ni ampliar el microkernel.

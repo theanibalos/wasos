@@ -1,5 +1,9 @@
 //! Control de reproducción multimedia, reloj A/V, planos GPU YUV y limpieza.
 
+use super::ops::{
+    MediaAudioStreamOpener, MediaGpuPlaneAllocator, MediaNavCheck, OpenMediaPlaybackRequest,
+    open_media_playback_op,
+};
 use super::{
     DecodedAudioFrame, DecodedVideoFrame, MEDIA_PLAYBACK_AUDIO_RING_BYTES,
     MEDIA_PLAYBACK_MAX_PENDING_AUDIO_BYTES, MEDIA_PLAYBACK_MAX_PENDING_VIDEO,
@@ -9,27 +13,86 @@ use super::{
 use crate::host::Host;
 use std::collections::VecDeque;
 use wasos_protocol::{
-    AudioFormat, GpuBufferUsage, GpuHandle, GpuPipelineDesc, GpuTextureDesc, GpuTextureFormat,
-    GpuVertexLayout, MediaError, MediaGeneration, MediaLimits, MediaPixelFormat, MediaStreamState,
-    NavGeneration, SessionId,
+    AudioFormat, AudioStreamId, GpuError, GpuHandle, GpuTextureDesc, GpuTextureFormat, MediaError,
+    MediaGeneration, MediaLimits, MediaPixelFormat, MediaStreamState, NavGeneration, SessionId,
 };
 
-const WGSL_MEDIA_YUV: &str = "@group(0) @binding(0) var y: texture_2d<f32>; @group(0) @binding(1) var u: texture_2d<f32>; @group(0) @binding(2) var v: texture_2d<f32>; @group(0) @binding(3) var smp: sampler; struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }; @vertex fn vs_main(@location(0) p: vec3f) -> VOut { var o: VOut; o.pos = vec4f(p, 1.); o.uv = vec2f((p.x + 1.) * 0.5, (1. - p.y) * 0.5); return o; } @fragment fn fs_main(i: VOut) -> @location(0) vec4f { let l = textureSample(y, smp, i.uv).r; let cb = textureSample(u, smp, i.uv).r - 0.5; let cr = textureSample(v, smp, i.uv).r - 0.5; return vec4f(l + 1.402 * cr, l - 0.344136 * cb - 0.714136 * cr, l + 1.772 * cb, 1.); }";
-const MEDIA_QUAD_VERTS: [f32; 18] = [
-    -1.0, -1.0, 0.0, 0.0, 0.0, 0.0, //
-    3.0, -1.0, 0.0, 0.0, 0.0, 0.0, //
-    -1.0, 3.0, 0.0, 0.0, 0.0, 0.0, //
-];
+struct HostMediaNavCheck<'a>(&'a Host);
 
-fn scale_pcm_f32le_in_place(bytes: &mut [u8], volume_pct: u8) {
-    if volume_pct >= 100 {
-        return;
+impl MediaNavCheck for HostMediaNavCheck<'_> {
+    fn validate_nav(&self, session: SessionId, nav_gen: NavGeneration) -> Result<(), MediaError> {
+        if nav_gen.0 != 0 && self.0.nav.borrow().is_some() {
+            self.0
+                .nav_validate_generation(session, nav_gen)
+                .map_err(|_| MediaError::StaleGeneration)?;
+        }
+        Ok(())
     }
-    let gain = (volume_pct as f32) / 100.0;
-    for chunk in bytes.chunks_exact_mut(4) {
-        let s = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        let scaled = if volume_pct == 0 { 0.0 } else { s * gain };
-        chunk.copy_from_slice(&scaled.to_le_bytes());
+}
+
+struct HostMediaGpuPlaneAllocator<'a>(&'a Host);
+
+impl MediaGpuPlaneAllocator for HostMediaGpuPlaneAllocator<'_> {
+    fn alloc_yuv_planes(
+        &mut self,
+        session: SessionId,
+        width: u32,
+        height: u32,
+    ) -> Result<[GpuHandle; 3], MediaError> {
+        let mut gpu = self.0.gpu.borrow_mut();
+        let (_, backend) = gpu.as_mut().ok_or(MediaError::Unavailable)?;
+        let bridge = backend.as_bridge_mut();
+        let y_desc = GpuTextureDesc {
+            width,
+            height,
+            format: GpuTextureFormat::R8Unorm,
+        };
+        let uv_desc = GpuTextureDesc {
+            width: width / 2,
+            height: height / 2,
+            format: GpuTextureFormat::R8Unorm,
+        };
+        let y = bridge
+            .create_texture(session, y_desc)
+            .map_err(|_| MediaError::QuotaExceeded)?;
+        let u = match bridge.create_texture(session, uv_desc) {
+            Ok(h) => h,
+            Err(_) => {
+                let _ = bridge.destroy_handle(session, y);
+                return Err(MediaError::QuotaExceeded);
+            }
+        };
+        let v = match bridge.create_texture(session, uv_desc) {
+            Ok(h) => h,
+            Err(_) => {
+                let _ = bridge.destroy_handle(session, y);
+                let _ = bridge.destroy_handle(session, u);
+                return Err(MediaError::QuotaExceeded);
+            }
+        };
+        Ok([y, u, v])
+    }
+
+    fn destroy_yuv_planes(&mut self, session: SessionId, handles: [GpuHandle; 3]) {
+        self.0.destroy_plane_handles(session, handles);
+    }
+}
+
+struct HostMediaAudioStreamOpener<'a>(&'a Host);
+
+impl MediaAudioStreamOpener for HostMediaAudioStreamOpener<'_> {
+    fn open_audio_stream(
+        &mut self,
+        session: SessionId,
+        fmt: AudioFormat,
+        ring_bytes: usize,
+    ) -> Result<AudioStreamId, MediaError> {
+        let mut audio = self.0.audio.borrow_mut();
+        let (_, backend) = audio.as_mut().ok_or(MediaError::Unavailable)?;
+        backend
+            .as_bridge_mut()
+            .open_stream(session, fmt, ring_bytes)
+            .map_err(|_| MediaError::QuotaExceeded)
     }
 }
 
@@ -45,84 +108,22 @@ impl Host {
         if !self.has_media_backend() {
             return Err(MediaError::Unavailable);
         }
-        if nav_gen.0 != 0 && self.nav.borrow().is_some() {
-            self.nav_validate_generation(session, nav_gen)
-                .map_err(|_| MediaError::StaleGeneration)?;
-        }
-        let has_video = width > 0 || height > 0;
-        if !has_video && audio_format.is_none() {
-            return Err(MediaError::InvalidConfig);
-        }
-        if has_video {
-            MediaLimits::default().validate_frame_bytes(
+        let nav = HostMediaNavCheck(self);
+        let mut gpu = HostMediaGpuPlaneAllocator(self);
+        let mut audio = HostMediaAudioStreamOpener(self);
+        let (plane_handles, audio_stream) = open_media_playback_op(
+            OpenMediaPlaybackRequest {
+                session,
+                nav_gen,
                 width,
                 height,
-                MediaPixelFormat::Yuv420p,
-            )?;
-        }
-
-        let plane_handles = if has_video {
-            let mut gpu = self.gpu.borrow_mut();
-            let (_, backend) = gpu.as_mut().ok_or(MediaError::Unavailable)?;
-            let bridge = backend.as_bridge_mut();
-            let y_desc = GpuTextureDesc {
-                width,
-                height,
-                format: GpuTextureFormat::R8Unorm,
-            };
-            let uv_desc = GpuTextureDesc {
-                width: width / 2,
-                height: height / 2,
-                format: GpuTextureFormat::R8Unorm,
-            };
-            let y = bridge
-                .create_texture(session, y_desc)
-                .map_err(|_| MediaError::QuotaExceeded)?;
-            let u = match bridge.create_texture(session, uv_desc) {
-                Ok(h) => h,
-                Err(_) => {
-                    let _ = bridge.destroy_handle(session, y);
-                    return Err(MediaError::QuotaExceeded);
-                }
-            };
-            let v = match bridge.create_texture(session, uv_desc) {
-                Ok(h) => h,
-                Err(_) => {
-                    let _ = bridge.destroy_handle(session, y);
-                    let _ = bridge.destroy_handle(session, u);
-                    return Err(MediaError::QuotaExceeded);
-                }
-            };
-            Some([y, u, v])
-        } else {
-            None
-        };
-
-        let audio_stream = if let Some(fmt) = audio_format {
-            let mut audio = self.audio.borrow_mut();
-            let Some((_, backend)) = audio.as_mut() else {
-                drop(audio);
-                if let Some(handles) = plane_handles {
-                    self.destroy_plane_handles(session, handles);
-                }
-                return Err(MediaError::Unavailable);
-            };
-            match backend
-                .as_bridge_mut()
-                .open_stream(session, fmt, MEDIA_PLAYBACK_AUDIO_RING_BYTES)
-            {
-                Ok(stream) => Some(stream),
-                Err(_) => {
-                    drop(audio);
-                    if let Some(handles) = plane_handles {
-                        self.destroy_plane_handles(session, handles);
-                    }
-                    return Err(MediaError::QuotaExceeded);
-                }
-            }
-        } else {
-            None
-        };
+                audio_format,
+                ring_bytes: MEDIA_PLAYBACK_AUDIO_RING_BYTES,
+            },
+            &nav,
+            &mut gpu,
+            &mut audio,
+        )?;
 
         let mut pb = self.media_playback.borrow_mut();
         let id = pb.next_id;
@@ -160,6 +161,7 @@ impl Host {
                 guest_lease: None,
                 last_leased_pts_ms: None,
                 next_guest_lease_id: 1,
+                remote: None,
                 source_file: None,
             },
         );
@@ -484,7 +486,9 @@ impl Host {
                         // Escalar en buffer reutilizable para no re-escalar pcm si el anillo solo acepta parte.
                         scaled_buf.clear();
                         scaled_buf.extend_from_slice(&pcm);
-                        scale_pcm_f32le_in_place(&mut scaled_buf, volume_pct);
+                        let mut media = self.media.borrow_mut();
+                        let (_, backend) = media.as_mut().ok_or(MediaError::Unavailable)?;
+                        backend.scale_pcm_f32le(&mut scaled_buf, volume_pct);
                         scaled_buf.as_slice()
                     } else {
                         pcm.as_slice()
@@ -729,43 +733,12 @@ impl Host {
     ) -> Result<[GpuHandle; 3], MediaError> {
         let mut gpu = self.gpu.borrow_mut();
         let (_, backend) = gpu.as_mut().ok_or(MediaError::Unavailable)?;
-        let bridge = backend.as_bridge_mut();
-        let shader = bridge
-            .create_shader(session, WGSL_MEDIA_YUV)
-            .map_err(|_| MediaError::Crashed)?;
-        let vbytes: Vec<u8> = MEDIA_QUAD_VERTS
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        let vbuf = match bridge.create_buffer(session, GpuBufferUsage::Vertex, vbytes.len()) {
-            Ok(h) => h,
-            Err(_) => {
-                let _ = bridge.destroy_handle(session, shader);
-                return Err(MediaError::QuotaExceeded);
-            }
-        };
-        if bridge.write_buffer(session, vbuf, 0, &vbytes).is_err() {
-            let _ = bridge.destroy_handle(session, vbuf);
-            let _ = bridge.destroy_handle(session, shader);
-            return Err(MediaError::Crashed);
-        }
-        let desc = GpuPipelineDesc {
-            shader,
-            vertex_layout: GpuVertexLayout::Pos3Color3,
-            depth_test: false,
-            cull_back: false,
-            alpha_blend: false,
-            line_list: false,
-        };
-        let pipeline = match bridge.create_texture_pipeline(session, desc, &planes) {
-            Ok(h) => h,
-            Err(_) => {
-                let _ = bridge.destroy_handle(session, vbuf);
-                let _ = bridge.destroy_handle(session, shader);
-                return Err(MediaError::Crashed);
-            }
-        };
-        Ok([shader, vbuf, pipeline])
+        backend
+            .create_media_preview_pipeline(session, planes)
+            .map_err(|err| match err {
+                GpuError::QuotaExceeded => MediaError::QuotaExceeded,
+                _ => MediaError::Crashed,
+            })
     }
 
     pub(super) fn submit_media_preview(
@@ -774,24 +747,10 @@ impl Host {
         pipeline: GpuHandle,
         vbuf: GpuHandle,
     ) -> Result<(), MediaError> {
-        let cmds = wasos_protocol::encode_gpu_commands(&[
-            wasos_protocol::GpuCommand::SetPipeline(pipeline),
-            wasos_protocol::GpuCommand::SetVertexBuffer {
-                slot: 0,
-                buffer: vbuf,
-            },
-            wasos_protocol::GpuCommand::Draw {
-                vertex_count: 3,
-                first_vertex: 0,
-                first_instance: 0,
-                instance_count: 1,
-            },
-        ]);
         let mut gpu = self.gpu.borrow_mut();
         let (_, backend) = gpu.as_mut().ok_or(MediaError::Unavailable)?;
         backend
-            .as_bridge_mut()
-            .submit_commands(session, &cmds)
+            .submit_media_preview(session, pipeline, vbuf)
             .map_err(|_| MediaError::Crashed)
     }
 
@@ -826,11 +785,12 @@ impl Host {
         for fh in revoked_files {
             self.revoke_media_for_file(fh);
         }
-        let (closes, opens, seeks, pauses, preview_releases) = {
+        let (closes, opens, url_opens, seeks, pauses, preview_releases) = {
             let mut pb = self.media_playback.borrow_mut();
             (
                 std::mem::take(&mut pb.dirty_closes),
                 std::mem::take(&mut pb.dirty_opens),
+                std::mem::take(&mut pb.dirty_url_opens),
                 std::mem::take(&mut pb.dirty_seeks),
                 std::mem::take(&mut pb.dirty_pauses),
                 std::mem::take(&mut pb.dirty_preview_releases),
@@ -854,6 +814,25 @@ impl Host {
             }
             if self
                 .open_picked_file_into_slot(pb_id, session, nav_gen, file_handle)
+                .is_err()
+                && let Some(slot) = self.media_playback.borrow_mut().slots.get_mut(&pb_id)
+                && slot.owner == session
+            {
+                slot.state = MediaStreamState::Failed;
+            }
+        }
+        for (pb_id, session, nav_gen, url) in url_opens {
+            let still_opening = self
+                .media_playback
+                .borrow()
+                .slots
+                .get(&pb_id)
+                .is_some_and(|s| s.owner == session && s.state == MediaStreamState::Opening);
+            if !still_opening {
+                continue;
+            }
+            if self
+                .open_url_into_slot(pb_id, session, nav_gen, &url)
                 .is_err()
                 && let Some(slot) = self.media_playback.borrow_mut().slots.get_mut(&pb_id)
                 && slot.owner == session
@@ -925,6 +904,7 @@ impl Host {
     ) {
         let stale: Vec<MediaPlaybackSlot> = {
             let mut pb = self.media_playback.borrow_mut();
+            pb.images.remove(&session.0);
             pb.sources
                 .retain(|_, g| !(g.owner == session && g.nav_generation != new_gen));
             let ids: Vec<u64> = pb
@@ -968,6 +948,7 @@ impl Host {
     pub(in crate::host) fn close_media_playbacks_for_session(&self, session: SessionId) {
         let removed: Vec<MediaPlaybackSlot> = match self.media_playback.try_borrow_mut() {
             Ok(mut pb) => {
+                pb.images.remove(&session.0);
                 pb.sources.retain(|_, g| g.owner != session);
                 pb.open_handles.retain(|_, (owner, _)| *owner != session);
                 let ids: Vec<u64> = pb
@@ -994,6 +975,8 @@ impl Host {
                 pb.open_handles.clear();
                 pb.dirty_seeks.clear();
                 pb.dirty_opens.clear();
+                pb.dirty_url_opens.clear();
+                pb.images.clear();
                 pb.dirty_pauses.clear();
                 pb.dirty_preview_releases.clear();
                 let mut all: Vec<MediaPlaybackSlot> = std::mem::take(&mut pb.dirty_closes);
@@ -1088,7 +1071,8 @@ impl Host {
         {
             let _ = backend.as_bridge_mut().close_stream(slot.owner, stream);
         }
-        if let Some(fixture) = slot.fixture
+        if slot.remote.is_none()
+            && let Some(fixture) = slot.fixture
             && let Ok(mut media) = self.media.try_borrow_mut()
             && let Some((_, backend)) = media.as_mut()
         {

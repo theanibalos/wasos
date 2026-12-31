@@ -56,8 +56,8 @@ Recompila las aplicaciones GPU anteriores a GW02. Reserva tres bytes adicionales
 
 ## Contenido
 
-- **`wasos-sdk/`** — Crate `#![no_std]` con cero dependencias externas que envuelve los **69 imports estándar de `wasos_v0`** (el validador admite además `thread_spawn`/`thread_join` bajo perfil pesado `THR01`, total **71**):
-  - Núcleo: `App`, `export_app!`, `use_default_allocator!`, `heap::{FreeListHeap, WasmLinearAllocator}`, `Canvas` (`copy_within`, `scroll_y`, `blit_row`, `get_pixel`, `pixels`, `pixels_mut`), `rgba`, `surface_present`, `time_now_ms`, `log`, `nav_request`
+- **`wasos-sdk/`** — Crate `#![no_std]` con cero dependencias externas que envuelve los **83 imports estándar de `wasos_v0`** (el validador admite además `thread_spawn`/`thread_join` bajo perfil pesado `THR01`, total **85**):
+  - Núcleo: `App`, `export_app!`, `use_default_allocator!`, `heap::{FreeListHeap, WasmLinearAllocator}`, `Canvas` (`copy_within`, `scroll_y`, `blit_row`, `get_pixel`, `pixels`, `pixels_mut`), `rgba`, `surface_present`, `time_now_ms`, `random_get`, `log`, `nav_request`
   - Entrada: `input::Event`, `input::poll`, `input::capture`, `input::gamepad_state`
   - Archivos y carpetas: `fs::{pick_open, pick_poll, pick_cancel, read, write, close, dir_pick_open, dir_pick_poll, dir_pick_cancel, dir_list, dir_open_file, dir_close}`
   - Portapapeles: `clipboard::{read, write}`
@@ -65,8 +65,8 @@ Recompila las aplicaciones GPU anteriores a GW02. Reserva tres bytes adicionales
   - Audio PCM: `audio::{open, write_pcm, clock_ms, close}`
   - Red: `net::{fetch_start, fetch_poll, fetch_cancel, ws_open, ws_send, ws_recv, ws_close}`
   - Recursos `.wasman`: `resources::{info, read_start, read_poll, read_cancel}`
-  - Media: `media::{open, info, set_paused, set_volume, video_planes, seek, poll_frame, release_frame, close}`
-  - Transporte interno GPU: `gpu::{CommandBuffer, VertexLayout, BufferUsage, TextureFormat, BindEntryKind, BindGroupEntry, PIPELINE_*, create_buffer, write_buffer, read_buffer, upload_from_file, write_f32, create_texture, write_texture, create_render_target, create_bind_group, create_bind_group_pipeline, create_compute_pipeline, create_shader, create_pipeline, create_texture_pipeline, submit, destroy}`
+  - Media: `media::{open, open_url, decode_image, info, set_paused, set_volume, video_planes, seek, poll_frame, release_frame, close}`
+  - Transporte interno GPU: `gpu::{CommandBuffer, VertexLayout, BufferUsage, TextureFormat, BindEntryKind, BindGroupEntry, PIPELINE_*, create_buffer, write_buffer, read_buffer, upload_from_file, write_f32, create_texture, write_texture, write_texture_region, copy_buffer, copy_texture, create_render_target, create_bind_group, create_bind_group_pipeline, create_compute_pipeline, create_shader, create_pipeline, create_texture_pipeline, submit, submit_tracked, poll_ticket, caps, read_start, read_texture_start, read_poll, read_take, read_cancel, destroy}`
   - Servidor local loopback (`127.0.0.1`): `local::{listen, accept, recv, send, close_conn, close_listener}`
 - **[`wgpu-wasos/`](wgpu-wasos/)** — Adaptador recomendado para Rust. Implementa un subconjunto de WebGPU. Consulta el [ejemplo del triángulo](wgpu-wasos/triangle/src/lib.rs).
 - **`template/`** — Plantilla mínima interactiva en Rust `#![no_std]` sin heap, lista para clonar y editar.

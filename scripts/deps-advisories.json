@@ -1,12 +1,12 @@
 {
   "schema_version": 2,
   "source": "wasos-synced-advisory-db",
-  "updated_at": "2026-12-30",
+  "updated_at": "2026-12-31",
   "feeds": {
     "rust": {
       "source": "osv-crates.io-rustsec",
       "source_uri": "https://api.osv.dev/v1/querybatch",
-      "updated_at": "2026-12-30",
+      "updated_at": "2026-12-31",
       "record_count": 261,
       "sha256": "997b6847fae8004408dfdf0421eebf93f84bdb8380f5de7ba9fd53c76941802c",
       "filter_policy": "exact-crate-version-match"
@@ -14,9 +14,9 @@
     "native": {
       "source": "osv-debian-13-security-tracker",
       "source_uri": "https://api.osv.dev/v1/querybatch",
-      "updated_at": "2026-12-30",
-      "record_count": 8,
-      "sha256": "d1475304100ae2d81a61df6d6dde54030edfed67c8b0d49a5069b40a7b06bc26",
+      "updated_at": "2026-12-31",
+      "record_count": 11,
+      "sha256": "02a4e3baf30a8888dd26a0aa6024ffdfdc7b55c4d3080772303fa6f1538c93a3",
       "filter_policy": "debian-dsa-open-for-target-version"
     }
   },
@@ -1100,10 +1100,28 @@
         "target_version": "2.41-12+deb13u6"
       },
       {
+        "name": "libjpeg",
+        "pkg_config": "libjpeg",
+        "source_package": "libjpeg-turbo",
+        "target_version": "1:2.1.5-4"
+      },
+      {
         "name": "libswresample",
         "pkg_config": "libswresample",
         "source_package": "ffmpeg",
         "target_version": "7:7.1.6-0+deb13u1"
+      },
+      {
+        "name": "libswscale",
+        "pkg_config": "libswscale",
+        "source_package": "ffmpeg",
+        "target_version": "7:7.1.6-0+deb13u1"
+      },
+      {
+        "name": "libwebp",
+        "pkg_config": "libwebp",
+        "source_package": "libwebp",
+        "target_version": "1.5.0-0.1"
       },
       {
         "name": "SDL3",

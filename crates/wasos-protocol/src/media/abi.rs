@@ -303,6 +303,18 @@ pub trait MediaAbiBridge {
     ) -> Result<u64, MediaError> {
         Err(MediaError::Unsupported)
     }
+    fn open_url(&mut self, _session: SessionId, _url: &str) -> Result<u64, MediaError> {
+        Err(MediaError::Unsupported)
+    }
+    fn decode_image(
+        &mut self,
+        _session: SessionId,
+        _encoded: &[u8],
+        _max_width: u32,
+        _max_height: u32,
+    ) -> Result<(u32, u32, Vec<u8>), MediaError> {
+        Err(MediaError::Unsupported)
+    }
     fn info(&self, session: SessionId, handle: u64) -> Result<MediaAbiInfo, MediaError>;
     fn video_planes(
         &mut self,

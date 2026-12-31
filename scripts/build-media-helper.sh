@@ -13,7 +13,7 @@ for tool in cc pkg-config; do
     }
 done
 
-pkgs=(libavformat libavcodec libavutil libswresample)
+pkgs=(libavformat libavcodec libavutil libswresample libswscale libjpeg libwebp)
 if ! pkg-config --exists "${pkgs[@]}"; then
     echo "build-media-helper: faltan bibliotecas FFmpeg de desarrollo (${pkgs[*]})" >&2
     exit 1

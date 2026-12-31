@@ -4,6 +4,11 @@ use std::process::ExitCode;
 use wasos_kernel::Kernel;
 use wasos_protocol::{DuplicateProvider, Executor, Provider};
 
+mod rollback;
+mod shared;
+#[allow(unused_imports)]
+pub(crate) use shared::{ArcSharedProvider, SharedProvider};
+
 #[cfg(feature = "abi")]
 mod abi;
 #[cfg(feature = "audio")]
@@ -58,6 +63,7 @@ mod serve;
 
 pub fn boot() -> Result<Host, DuplicateProvider> {
     let host = base()?;
+    let rollback = rollback::BootRollback::new(&host);
     #[cfg(feature = "worker-process")]
     host.install_process()?;
     #[cfg(all(feature = "worker-local", not(feature = "worker-process")))]
@@ -94,6 +100,7 @@ pub fn boot() -> Result<Host, DuplicateProvider> {
     host.install_storage()?;
     #[cfg(feature = "media")]
     host.install_media()?;
+    rollback.commit();
     Ok(host)
 }
 
@@ -126,12 +133,13 @@ pub fn boot_third_party_with_gpu_adapter(adapter: Option<&str>) -> Result<Host, 
         return Err("GPU local prohibida");
     }
     let host = assemble_desktop(true, adapter)?;
+    let rollback = rollback::BootRollback::new(&host);
     let mut ids = host.provider_ids();
     ids.sort_unstable();
     if ids != [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20, 21, 22] {
-        host.shutdown();
         return Err("proveedores incompatibles");
     }
+    rollback.commit();
     Ok(host)
 }
 pub fn validate_gpu_adapter(_raw: &str) -> Result<Option<String>, String> {
@@ -180,6 +188,7 @@ fn assemble_desktop(third_party: bool, gpu_adapter: Option<&str>) -> Result<Host
         host.install_local().map_err(|_| "proveedor duplicado")?;
         host
     };
+    let rollback = rollback::BootRollback::new(&host);
     #[cfg(feature = "shell")]
     host.install_shell().map_err(|_| "proveedor duplicado")?;
     #[cfg(feature = "data-plane")]
@@ -230,6 +239,7 @@ fn assemble_desktop(third_party: bool, gpu_adapter: Option<&str>) -> Result<Host
         host.install_media().map_err(|_| "proveedor duplicado")?;
         host.set_async_media_open(true);
     }
+    rollback.commit();
     Ok(host)
 }
 
@@ -237,7 +247,9 @@ pub fn boot_with_worker<W: Executor + Provider + Clone + 'static>(
     create: impl Fn() -> W + 'static,
 ) -> Result<Host, DuplicateProvider> {
     let host = base()?;
+    let rollback = rollback::BootRollback::new(&host);
     host.install_worker(create)?;
+    rollback.commit();
     Ok(host)
 }
 

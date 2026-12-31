@@ -486,6 +486,8 @@ pub const OP_BRIDGE_MEDIA_SEEK: u16 = 0x0906;
 pub const OP_BRIDGE_MEDIA_POLL_FRAME: u16 = 0x0907;
 pub const OP_BRIDGE_MEDIA_RELEASE_FRAME: u16 = 0x0908;
 pub const OP_BRIDGE_MEDIA_CLOSE: u16 = 0x0909;
+pub const OP_BRIDGE_MEDIA_OPEN_URL: u16 = 0x090A;
+pub const OP_BRIDGE_MEDIA_DECODE_IMAGE: u16 = 0x090B;
 
 pub fn encode_media_error(err: wasos_protocol::MediaError) -> u8 {
     use wasos_protocol::MediaError;

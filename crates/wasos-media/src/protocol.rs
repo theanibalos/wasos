@@ -43,6 +43,9 @@ pub const TAG_RELEASE_AUDIO_FRAME: u8 = 24;
 pub const TAG_VIDEO_FRAME_SHM_OK: u8 = 25;
 pub const TAG_SEEK: u8 = 26;
 pub const TAG_SEEK_OK: u8 = 27;
+pub const TAG_DECODE_IMAGE: u8 = 28;
+pub const TAG_IMAGE_OK: u8 = 29;
+pub const IMAGE_DECODE_HEADER_BYTES: usize = 12;
 
 pub const HELPER_ERR_FORMAT: u32 = 1;
 pub const HELPER_ERR_INVALID: u32 = 2;
@@ -195,6 +198,8 @@ impl HelperHeader {
                 | TAG_VIDEO_FRAME_SHM_OK
                 | TAG_SEEK
                 | TAG_SEEK_OK
+                | TAG_DECODE_IMAGE
+                | TAG_IMAGE_OK
         ) {
             return Err(MediaError::InvalidPacket);
         }

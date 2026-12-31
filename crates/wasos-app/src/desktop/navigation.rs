@@ -1,12 +1,7 @@
 //! Una descarga activa y una en espera como máximo. Solo la UI puede instalar el módulo.
 use super::{DesktopTab, loader};
 use crate::{Host, host::DownloadCancel};
-use std::{
-    collections::BTreeMap,
-    net::SocketAddr,
-    sync::{Arc, mpsc},
-    time::Instant,
-};
+use std::{collections::BTreeMap, net::SocketAddr, sync::mpsc, time::Instant};
 use wasos_protocol::{
     AbiInstanceId, ContentHash, DownloadResult, EgressMode, HttpsError, LoadError, NavGeneration,
     NetUrl, SessionId, TabId, VerifiedOrigin,
@@ -50,7 +45,7 @@ struct Pending {
     parsed: NetUrl,
     known: Option<ContentHash>,
     started: Instant,
-    cancel: Arc<DownloadCancel>,
+    cancel: DownloadCancel,
     rx: mpsc::Receiver<Response>,
 }
 impl Drop for Pending {
@@ -88,6 +83,18 @@ impl Navigation {
             .as_ref()
             .map(|p| (p.started.elapsed().as_secs_f32() / 1.4).fract())
     }
+    pub(super) fn loading_info(&self) -> Option<(String, u64)> {
+        self.pending.as_ref().map(|p| {
+            let label = p
+                .target
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(p.parsed.host())
+                .to_owned();
+            (label, p.started.elapsed().as_millis() as u64 / 100 * 100)
+        })
+    }
 
     pub(super) fn start(
         &mut self,
@@ -113,8 +120,10 @@ impl Navigation {
         let owner = Owner::current(host, tab)?;
         let parsed =
             NetUrl::parse_https_or_loopback_http(&target).map_err(|_| LoadError::InvalidUrl)?;
-        let task = host.navigation_download(tab.session, &parsed, known)?;
-        let cancel = Arc::new(DownloadCancel::default());
+        let (cancel, task) = match host.navigation_download(tab.session, &parsed, known)? {
+            Some((cancel, task)) => (cancel, Some(task)),
+            None => (DownloadCancel::default(), None),
+        };
         let signal = cancel.clone();
         let url = parsed.clone();
         let (tx, rx) = mpsc::sync_channel(1);
@@ -125,7 +134,7 @@ impl Navigation {
                 }
                 let result = loader::resolve_target(&url).and_then(|addr| {
                     signal.check().map_err(LoadError::Https)?;
-                    let body = task.map(|fetch| fetch(addr, &url, &signal));
+                    let body = task.map(|fetch| fetch(addr, &url));
                     Ok((addr, body))
                 });
                 let _ = tx.send(result);

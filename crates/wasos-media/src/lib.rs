@@ -1,7 +1,12 @@
 //! Proveedor opcional `wasos-media` (ID `21`) para ejecutar un auxiliar aislado sin códecs en host.
 
+mod formats;
+pub use formats::{is_hls_url, reject_unsupported_source_url};
+mod image_job;
+pub use image_job::ImageDecodeJob;
+pub mod pcm;
 mod prefetch;
-pub use prefetch::FrameBatch;
+pub use prefetch::{FrameBatch, MediaStreamPump, OpenedStreamMeta};
 mod protocol;
 mod transport;
 
@@ -23,8 +28,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 use transport::{HelperProcess, TransportErrorKind};
 use wasos_protocol::{
-    AudioFormat, MEDIA_MAX_PACKET_BYTES, MEDIA_PROVIDER_ID_RESERVED, MediaDecoderId, MediaError,
-    MediaFrameLeaseId, MediaGeneration, MediaLimits, MediaTrackLimits, Provider, SessionId,
+    AudioFormat, AudioSampleFormat, MEDIA_MAX_PACKET_BYTES, MEDIA_PROVIDER_ID_RESERVED, MediaCodec,
+    MediaDecoderId, MediaError, MediaFrameLeaseId, MediaGeneration, MediaLimits, MediaTrackConfig,
+    MediaTrackLimits, Provider, SessionId,
 };
 
 pub const MEDIA_PROVIDER_ID: u64 = MEDIA_PROVIDER_ID_RESERVED;
@@ -66,6 +72,15 @@ pub struct MediaServiceStats {
     pub protocol_errors: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenedMediaTracks {
+    pub duration_ms: Option<u64>,
+    pub width: u32,
+    pub height: u32,
+    pub has_video: bool,
+    pub audio_format: Option<AudioFormat>,
+}
+
 #[derive(Clone, Debug)]
 struct HelperConfig {
     path: PathBuf,
@@ -92,7 +107,19 @@ struct AudioState {
     helper_requests: u64,
 }
 
+// Los auxiliares locales y los trabajos en otros hilos comparten la misma cuota.
+type Owners = std::sync::Arc<std::sync::Mutex<Vec<SessionId>>>;
+struct Permit(Owners, SessionId);
+impl Drop for Permit {
+    fn drop(&mut self) {
+        let mut owners = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = owners.iter().position(|owner| *owner == self.1) {
+            owners.swap_remove(i);
+        }
+    }
+}
 struct HelperSlot {
+    _permit: Permit,
     owner: SessionId,
     process: HelperProcess,
     video: Option<VideoState>,
@@ -101,6 +128,8 @@ struct HelperSlot {
 
 /// Servicio de ciclo de vida y transporte hacia el ejecutable auxiliar elegido por el host.
 pub struct MediaService {
+    owners: Owners,
+    reserved: Option<Permit>,
     limits: MediaLimits,
     config: Option<HelperConfig>,
     next_handle: u64,
@@ -128,6 +157,8 @@ impl MediaService {
         Self {
             limits,
             config: None,
+            owners: Owners::default(),
+            reserved: None,
             next_handle: 1,
             helpers: BTreeMap::new(),
             workers: BTreeMap::new(),
@@ -137,16 +168,35 @@ impl MediaService {
         }
     }
 
-    pub fn stats(&self) -> MediaServiceStats {
-        let mut sessions = BTreeSet::new();
-        for slot in self.helpers.values() {
-            sessions.insert(slot.owner.0);
+    fn reserve(&self, owner: SessionId) -> Result<Permit, MediaError> {
+        let mut owners = self.owners.lock().map_err(|_| MediaError::Unavailable)?;
+        if owners.len() >= self.limits.max_decoders_total
+            || owners.iter().filter(|id| **id == owner).count()
+                >= self.limits.max_decoders_per_session
+        {
+            return Err(MediaError::QuotaExceeded);
         }
-        sessions.extend(self.workers.values().map(|w| w.owner.0));
+        owners.push(owner);
+        Ok(Permit(self.owners.clone(), owner))
+    }
+    pub fn configured_helper_path(&self) -> Option<&std::path::Path> {
+        self.config.as_ref().map(|cfg| cfg.path.as_path())
+    }
+    /// Reserva antes de crear un hilo, incluso durante DNS y la apertura del auxiliar.
+    pub fn worker_for(&self, owner: SessionId) -> Result<Self, MediaError> {
+        let mut worker = Self::with_limits(self.limits);
+        worker.owners = self.owners.clone();
+        worker.reserved = Some(self.reserve(owner)?);
+        worker.config = self.config.clone();
+        Ok(worker)
+    }
+    pub fn stats(&self) -> MediaServiceStats {
+        let owners = self.owners.lock().unwrap_or_else(|e| e.into_inner());
+        let sessions: BTreeSet<_> = owners.iter().map(|s| s.0).collect();
         MediaServiceStats {
             helper_configured: self.config.is_some(),
             active_sessions: sessions.len(),
-            active_helpers: self.helpers.len() + self.workers.len(),
+            active_helpers: owners.len(),
             total_requests: self.total_requests,
             timeouts: self.timeouts,
             protocol_errors: self.protocol_errors,
@@ -184,14 +234,11 @@ impl MediaService {
         let Some(cfg) = self.config.clone() else {
             return Err(MediaError::Unavailable);
         };
-        if self.helpers.len() + self.workers.len() >= self.limits.max_decoders_total {
-            return Err(MediaError::QuotaExceeded);
-        }
-        let session_count = self.helpers.values().filter(|s| s.owner == session).count()
-            + self.workers.values().filter(|w| w.owner == session).count();
-        if session_count >= self.limits.max_decoders_per_session {
-            return Err(MediaError::QuotaExceeded);
-        }
+        let permit = match self.reserved.take() {
+            Some(p) if p.1 == session => p,
+            Some(_) => return Err(MediaError::WrongOwner),
+            None => self.reserve(session)?,
+        };
         let process = match HelperProcess::spawn_and_handshake(
             &cfg.path,
             cfg.io_timeout,
@@ -209,6 +256,7 @@ impl MediaService {
         self.helpers.insert(
             handle,
             HelperSlot {
+                _permit: permit,
                 owner: session,
                 process,
                 video: None,
@@ -273,6 +321,65 @@ impl MediaService {
                 Err(err.err)
             }
         }
+    }
+
+    pub fn open_supported_mp4_tracks(
+        &mut self,
+        session: SessionId,
+        handle: u64,
+        source_size: u64,
+        max_audio_queued_bytes: usize,
+        read_range: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, MediaError>,
+    ) -> Result<OpenedMediaTracks, MediaError> {
+        let probe = self.probe_mp4_tracks(session, handle, source_size, read_range)?;
+        let has_video = probe.tracks.iter().any(|t| {
+            matches!(
+                t.config,
+                MediaTrackConfig::Video(v)
+                    if matches!(
+                        v.codec,
+                        MediaCodec::H264 | MediaCodec::Hevc | MediaCodec::Vp9 | MediaCodec::Av1
+                    )
+            )
+        });
+        let has_audio = probe.tracks.iter().any(|t| {
+            matches!(
+                t.config,
+                MediaTrackConfig::Audio(a)
+                    if matches!(a.codec, MediaCodec::Aac | MediaCodec::Opus | MediaCodec::Mp3)
+            )
+        });
+        if !has_video && !has_audio {
+            return Err(MediaError::Unsupported);
+        }
+        let (width, height) = if has_video {
+            let v = self.open_h264_video(session, handle, source_size, read_range)?;
+            (v.width, v.height)
+        } else {
+            (0, 0)
+        };
+        let audio_format = if has_audio {
+            let fmt = AudioFormat::new(48_000, 2, AudioSampleFormat::PcmF32)
+                .map_err(|_| MediaError::InvalidConfig)?;
+            self.open_aac_audio(
+                session,
+                handle,
+                source_size,
+                fmt,
+                max_audio_queued_bytes,
+                read_range,
+            )?;
+            Some(fmt)
+        } else {
+            None
+        };
+        Ok(OpenedMediaTracks {
+            duration_ms: probe.duration_ms,
+            width,
+            height,
+            has_video,
+            audio_format,
+        })
     }
 
     pub fn open_h264_video(
@@ -776,5 +883,52 @@ impl MediaService {
 impl Drop for MediaService {
     fn drop(&mut self) {
         self.clear_all();
+    }
+}
+
+/// Decodifica una imagen JPEG o WebP a `RGBA8` usando el proceso auxiliar aislado `wasos-media-helper`.
+pub fn decode_image_with_helper(
+    helper_path: &std::path::Path,
+    encoded: &[u8],
+    max_width: u32,
+    max_height: u32,
+    max_payload: usize,
+    timeout: Duration,
+) -> Result<(u32, u32, Vec<u8>), MediaError> {
+    if !helper_path.is_absolute() {
+        return Err(MediaError::InvalidConfig);
+    }
+    let mut process = HelperProcess::spawn_and_handshake(helper_path, timeout, max_payload, 0)
+        .map_err(|err| err.err)?;
+    let res = process
+        .decode_image(encoded, max_width, max_height)
+        .map_err(|err| err.err);
+    process.close_and_reap();
+    res
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use super::*;
+    #[test]
+    fn stream_workers_share_and_release_quota() {
+        let service = MediaService::default();
+        let owner = SessionId(1);
+        let first = service.worker_for(owner).unwrap();
+        let second = service.worker_for(owner).unwrap();
+        assert!(matches!(
+            service.worker_for(owner),
+            Err(MediaError::QuotaExceeded)
+        ));
+        let neighbor = service.worker_for(SessionId(2)).unwrap();
+        let last = service.worker_for(SessionId(3)).unwrap();
+        assert!(matches!(
+            service.worker_for(SessionId(4)),
+            Err(MediaError::QuotaExceeded)
+        ));
+        drop(first);
+        let replacement = service.worker_for(owner).unwrap();
+        drop((second, neighbor, last, replacement));
+        assert_eq!(service.stats().active_helpers, 0);
     }
 }

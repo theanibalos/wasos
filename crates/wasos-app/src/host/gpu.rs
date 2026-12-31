@@ -106,6 +106,17 @@ pub(crate) trait GpuBackend: GpuBridge {
     fn physical_vram_bytes(&self) -> u64 {
         0
     }
+    fn create_media_preview_pipeline(
+        &mut self,
+        session: SessionId,
+        planes: [wasos_protocol::GpuHandle; 3],
+    ) -> Result<[wasos_protocol::GpuHandle; 3], GpuError>;
+    fn submit_media_preview(
+        &mut self,
+        session: SessionId,
+        pipeline: wasos_protocol::GpuHandle,
+        vbuf: wasos_protocol::GpuHandle,
+    ) -> Result<(), GpuError>;
     fn clear_all(&mut self);
 }
 

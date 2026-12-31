@@ -626,4 +626,144 @@ mod mount_tests {
             Err(BlockError::StaleGeneration)
         );
     }
+
+    struct MemoryManifestReader {
+        indexes: BTreeMap<String, Result<Vec<u8>, BlockError>>,
+        packs: BTreeMap<String, Arc<Vec<u8>>>,
+    }
+
+    impl wasos_app::ManifestResourceReader for MemoryManifestReader {
+        fn read_index(&mut self, index_path: &str) -> Result<Vec<u8>, BlockError> {
+            self.indexes
+                .get(index_path)
+                .cloned()
+                .unwrap_or(Err(BlockError::NotFound))
+        }
+
+        fn open_bound_reader(
+            &mut self,
+            resource_path: &str,
+            pack_size: u64,
+        ) -> Result<wasos_app::BoundBlockReader, BlockError> {
+            let data = self
+                .packs
+                .get(resource_path)
+                .cloned()
+                .ok_or(BlockError::NotFound)?;
+            if data.len() as u64 != pack_size {
+                return Err(BlockError::InvalidRange);
+            }
+            Ok(Arc::new(move |range, cancel| {
+                if cancel.load(Ordering::Acquire) {
+                    return Err(BlockError::Cancelled);
+                }
+                let start = range.start as usize;
+                let end = range.end as usize;
+                if start > end || end >= data.len() {
+                    return Err(BlockError::InvalidRange);
+                }
+                Ok(data[start..=end].to_vec())
+            }))
+        }
+    }
+
+    #[test]
+    fn manifest_reader_mount() {
+        let host = wasos_app::boot().unwrap();
+        assert!(host.remove_https());
+
+        let origin = VerifiedOrigin::https("media.example", None).unwrap();
+        let tab = host.open_tab(origin.clone()).unwrap();
+        let sid = host.tab_session(tab).unwrap();
+        let nav = host
+            .host_navigate(sid, origin, AppRoute::parse("/app.wasm").unwrap())
+            .unwrap();
+
+        let data = payload(8_192, 42);
+        let url =
+            NetUrl::parse_https_or_loopback_http("https://media.example/assets/clip.bao").unwrap();
+        let mut pack = Vec::new();
+        let (idx, root) = publish_bao(&url, &data, &mut pack).unwrap();
+        let root = Blake3Hash(*root.as_bytes());
+
+        let manifest_text = format!(
+            "WASMAN01\t1\tOffline\nclip\t/assets/clip.bao\t{}\t{}\t/assets/clip.idx\n",
+            hex(root),
+            data.len()
+        );
+        let mut reader = MemoryManifestReader {
+            indexes: BTreeMap::from([("/assets/clip.idx".to_owned(), Ok(idx.to_vec()))]),
+            packs: BTreeMap::from([("/assets/clip.bao".to_owned(), Arc::new(pack))]),
+        };
+
+        let mounted = host
+            .mount_manifest_with_reader(
+                sid,
+                nav.generation,
+                Some(manifest_text.as_bytes()),
+                &mut reader,
+            )
+            .unwrap();
+        assert_eq!(mounted.len(), 1);
+        assert_eq!(host.blocks_async_stats().unwrap().active_resources, 1);
+
+        let range = ByteRange::new(100, 4_200).unwrap();
+        let req = host.start_verified_read(sid, mounted[0], range).unwrap();
+        assert_eq!(wait_ready(&host, sid, req).unwrap(), &data[100..=4_200]);
+    }
+
+    #[test]
+    fn manifest_second_index_rollback() {
+        let host = wasos_app::boot().unwrap();
+        assert!(host.remove_https());
+
+        let origin = VerifiedOrigin::https("media.example", None).unwrap();
+        let tab = host.open_tab(origin.clone()).unwrap();
+        let sid = host.tab_session(tab).unwrap();
+        let nav = host
+            .host_navigate(sid, origin, AppRoute::parse("/app.wasm").unwrap())
+            .unwrap();
+
+        let data1 = payload(2_048, 7);
+        let data2 = payload(2_048, 19);
+        let url1 =
+            NetUrl::parse_https_or_loopback_http("https://media.example/assets/one.bao").unwrap();
+        let url2 =
+            NetUrl::parse_https_or_loopback_http("https://media.example/assets/two.bao").unwrap();
+        let mut pack1 = Vec::new();
+        let (idx1, root1) = publish_bao(&url1, &data1, &mut pack1).unwrap();
+        let root1 = Blake3Hash(*root1.as_bytes());
+        let mut pack2 = Vec::new();
+        let (_idx2, root2) = publish_bao(&url2, &data2, &mut pack2).unwrap();
+        let root2 = Blake3Hash(*root2.as_bytes());
+
+        let manifest_text = format!(
+            "WASMAN01\t2\tRollback\none\t/assets/one.bao\t{}\t{}\t/assets/one.idx\ntwo\t/assets/two.bao\t{}\t{}\t/assets/two.idx\n",
+            hex(root1),
+            data1.len(),
+            hex(root2),
+            data2.len()
+        );
+        let mut reader = MemoryManifestReader {
+            indexes: BTreeMap::from([
+                ("/assets/one.idx".to_owned(), Ok(idx1.to_vec())),
+                ("/assets/two.idx".to_owned(), Err(BlockError::NotFound)),
+            ]),
+            packs: BTreeMap::from([
+                ("/assets/one.bao".to_owned(), Arc::new(pack1)),
+                ("/assets/two.bao".to_owned(), Arc::new(pack2)),
+            ]),
+        };
+
+        assert_eq!(
+            host.mount_manifest_with_reader(
+                sid,
+                nav.generation,
+                Some(manifest_text.as_bytes()),
+                &mut reader,
+            ),
+            Err(BlockError::NotFound)
+        );
+        assert_eq!(host.blocks_async_stats().unwrap().active_resources, 0);
+    }
 }

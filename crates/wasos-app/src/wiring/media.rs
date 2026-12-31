@@ -1,8 +1,11 @@
+use super::ArcSharedProvider;
 use crate::{
     AudioFramePoll, AudioQueueStats, AudioStreamInfo, DecodedAudioFrame, DecodedVideoFrame, Host,
-    MediaBackend, MediaStats, Mp4ProbeResult, VideoFramePoll, VideoStreamInfo,
+    MediaBackend, MediaImageJob, MediaRangeReader, MediaStats, MediaStreamHandle, Mp4ProbeResult,
+    OpenedMediaTracks, OpenedStreamMeta, VideoFramePoll, VideoStreamInfo,
 };
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use wasos_protocol::{
     AudioFormat, DuplicateProvider, MediaError, MediaFrameLeaseId, MediaGeneration, MediaLimits,
@@ -11,29 +14,170 @@ use wasos_protocol::{
 
 impl Host {
     pub fn install_media(&self) -> Result<(), DuplicateProvider> {
+        let (inner, provider) = ArcSharedProvider::new(wasos_media::MediaService::default());
         self.install_media_backend(
             Box::new(MediaAdapter {
-                inner: wasos_media::MediaService::default(),
+                inner,
+                helper_path: None,
             }),
-            wasos_media::MediaService::default(),
+            provider,
         )
     }
 
     pub fn install_media_with_limits(&self, limits: MediaLimits) -> Result<(), DuplicateProvider> {
+        let (inner, provider) =
+            ArcSharedProvider::new(wasos_media::MediaService::with_limits(limits));
         self.install_media_backend(
             Box::new(MediaAdapter {
-                inner: wasos_media::MediaService::with_limits(limits),
+                inner,
+                helper_path: None,
             }),
-            wasos_media::MediaService::with_limits(limits),
+            provider,
         )
     }
 }
 
 struct MediaAdapter {
-    inner: wasos_media::MediaService,
+    inner: Arc<Mutex<wasos_media::MediaService>>,
+    helper_path: Option<PathBuf>,
+}
+
+impl MediaAdapter {
+    fn service(&self) -> MutexGuard<'_, wasos_media::MediaService> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+struct MediaImageJobAdapter(wasos_media::ImageDecodeJob);
+
+impl MediaImageJob for MediaImageJobAdapter {
+    fn try_poll(&mut self) -> Option<Result<(u32, u32, Vec<u8>), MediaError>> {
+        self.0.try_poll()
+    }
+}
+
+struct MediaStreamAdapter(wasos_media::MediaStreamPump);
+
+fn convert_frame_batch(
+    batch: wasos_media::FrameBatch,
+) -> (Option<VideoFramePoll>, Vec<AudioFramePoll>) {
+    let video = batch.video.map(|v| match v {
+        wasos_media::VideoFramePoll::Frame(f) => VideoFramePoll::Frame(DecodedVideoFrame {
+            meta: f.meta,
+            data: f.data,
+        }),
+        wasos_media::VideoFramePoll::Eof => VideoFramePoll::Eof,
+    });
+    let audio = batch
+        .audio
+        .into_iter()
+        .map(|a| match a {
+            wasos_media::AudioFramePoll::Frame(f) => AudioFramePoll::Frame(DecodedAudioFrame {
+                meta: f.meta,
+                data: f.data,
+            }),
+            wasos_media::AudioFramePoll::Eof => AudioFramePoll::Eof,
+        })
+        .collect();
+    (video, audio)
+}
+
+impl MediaStreamHandle for MediaStreamAdapter {
+    fn try_ready(&self) -> Result<Option<OpenedStreamMeta>, MediaError> {
+        Ok(self.0.try_ready()?.map(|meta| OpenedStreamMeta {
+            width: meta.width,
+            height: meta.height,
+            duration_ms: meta.duration_ms,
+            audio_format: meta.audio_format,
+            len: meta.len,
+        }))
+    }
+
+    fn request_seek(&mut self, position_ms: u64) {
+        self.0.request_seek(position_ms);
+    }
+
+    fn poll(
+        &mut self,
+        video_slots: usize,
+        audio_bytes: usize,
+    ) -> Result<(Option<VideoFramePoll>, Vec<AudioFramePoll>), MediaError> {
+        Ok(convert_frame_batch(self.0.poll(video_slots, audio_bytes)?))
+    }
+
+    fn cancel(&self) {
+        self.0.cancel();
+    }
 }
 
 impl MediaBackend for MediaAdapter {
+    fn helper_path(&self) -> Option<&std::path::Path> {
+        self.helper_path.as_deref()
+    }
+    fn worker_for(&self, owner: SessionId) -> Result<Box<dyn MediaBackend + Send>, MediaError> {
+        let inner = self.service().worker_for(owner)?;
+        Ok(Box::new(Self {
+            inner: Arc::new(Mutex::new(inner)),
+            helper_path: self.helper_path.clone(),
+        }))
+    }
+    fn spawn_stream_pump(
+        &self,
+        session: SessionId,
+        helper_path_fallback: Option<PathBuf>,
+        max_audio_queued_bytes: usize,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+        open_reader: Box<
+            dyn FnOnce() -> Result<(Box<dyn MediaRangeReader>, u64), MediaError> + Send,
+        >,
+    ) -> Result<Box<dyn MediaStreamHandle>, MediaError> {
+        let pump = self.service().spawn_stream_pump(
+            session,
+            helper_path_fallback,
+            max_audio_queued_bytes,
+            cancel,
+            move || {
+                let (mut reader, len) = open_reader()?;
+                Ok((
+                    move |offset: u64, len: usize| reader.read_range(offset, len),
+                    len,
+                ))
+            },
+        )?;
+        Ok(Box::new(MediaStreamAdapter(pump)))
+    }
+    fn spawn_image_decode(
+        &self,
+        session: SessionId,
+        path: &std::path::Path,
+        encoded: Arc<[u8]>,
+        w: u32,
+        h: u32,
+    ) -> Result<Box<dyn MediaImageJob>, MediaError> {
+        let job = self
+            .service()
+            .spawn_image_decode(session, path, encoded, w, h)?;
+        Ok(Box::new(MediaImageJobAdapter(job)))
+    }
+    fn scale_pcm_f32le(&mut self, bytes: &mut [u8], volume_pct: u8) {
+        wasos_media::pcm::scale_pcm_f32le_in_place(bytes, volume_pct);
+    }
+    fn decode_image(
+        &self,
+        path: &std::path::Path,
+        bytes: &[u8],
+        w: u32,
+        h: u32,
+    ) -> Result<(u32, u32, Vec<u8>), MediaError> {
+        wasos_media::decode_image_with_helper(
+            path,
+            bytes,
+            w,
+            h,
+            4 * 1024 * 1024,
+            Duration::from_secs(2),
+        )
+    }
     fn poll_frames(
         &mut self,
         session: SessionId,
@@ -41,53 +185,17 @@ impl MediaBackend for MediaAdapter {
         video_slots: usize,
         video_bytes: usize,
         audio_bytes: usize,
-        file: &std::fs::File,
-        file_len: u64,
+        make_reader: &mut dyn FnMut() -> Result<Box<dyn MediaRangeReader>, MediaError>,
     ) -> Result<(Option<VideoFramePoll>, Vec<AudioFramePoll>), MediaError> {
-        #[cfg(not(unix))]
-        use std::io::{Read, Seek, SeekFrom};
-        let batch = self.inner.poll_frames(
+        let batch = self.service().poll_frames(
             session,
             handle,
             video_slots,
             video_bytes,
             audio_bytes,
             || {
-                #[cfg_attr(unix, allow(unused_mut))]
-                let mut source = file.try_clone().map_err(|_| MediaError::Unavailable)?;
-                Ok(move |offset: u64, len: usize| {
-                    if offset
-                        .checked_add(len as u64)
-                        .is_none_or(|end| end > file_len)
-                    {
-                        return Err(MediaError::InvalidRange);
-                    }
-                    let mut data = vec![0; len];
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::FileExt;
-                        let mut read = 0usize;
-                        while read < len {
-                            let n = source
-                                .read_at(&mut data[read..], offset + read as u64)
-                                .map_err(|_| MediaError::Crashed)?;
-                            if n == 0 {
-                                return Err(MediaError::Crashed);
-                            }
-                            read += n;
-                        }
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        source
-                            .seek(SeekFrom::Start(offset))
-                            .map_err(|_| MediaError::Crashed)?;
-                        source
-                            .read_exact(&mut data)
-                            .map_err(|_| MediaError::Crashed)?;
-                    }
-                    Ok(data)
-                })
+                let mut reader = make_reader()?;
+                Ok(move |offset: u64, len: usize| reader.read_range(offset, len))
             },
         )?;
         let video = batch.video.map(|v| match v {
@@ -112,7 +220,7 @@ impl MediaBackend for MediaAdapter {
     }
 
     fn stats(&self) -> MediaStats {
-        let s = self.inner.stats();
+        let s = self.service().stats();
         MediaStats {
             helper_configured: s.helper_configured,
             active_sessions: s.active_sessions,
@@ -129,12 +237,17 @@ impl MediaBackend for MediaAdapter {
         io_timeout: Duration,
         max_payload_bytes: usize,
     ) -> Result<(), MediaError> {
-        self.inner
-            .configure_helper(path, io_timeout, max_payload_bytes)
+        let configured = {
+            let mut service = self.service();
+            service.configure_helper(path.clone(), io_timeout, max_payload_bytes)?;
+            service.configured_helper_path().map(PathBuf::from)
+        };
+        self.helper_path = configured;
+        Ok(())
     }
 
     fn open_helper_session(&mut self, session: SessionId) -> Result<u64, MediaError> {
-        self.inner.open_helper_session(session)
+        self.service().open_helper_session(session)
     }
 
     fn exchange_range(
@@ -144,7 +257,35 @@ impl MediaBackend for MediaAdapter {
         offset: u64,
         data: &[u8],
     ) -> Result<(u64, Vec<u8>), MediaError> {
-        self.inner.exchange_range(session, handle, offset, data)
+        self.service().exchange_range(session, handle, offset, data)
+    }
+
+    fn check_source_format(&self, raw_url: &str) -> Result<(), MediaError> {
+        wasos_media::reject_unsupported_source_url(raw_url)
+    }
+
+    fn open_supported_mp4_tracks(
+        &mut self,
+        session: SessionId,
+        handle: u64,
+        source_size: u64,
+        max_audio_queued_bytes: usize,
+        read_range: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, MediaError>,
+    ) -> Result<OpenedMediaTracks, MediaError> {
+        let opened = self.service().open_supported_mp4_tracks(
+            session,
+            handle,
+            source_size,
+            max_audio_queued_bytes,
+            read_range,
+        )?;
+        Ok(OpenedMediaTracks {
+            duration_ms: opened.duration_ms,
+            width: opened.width,
+            height: opened.height,
+            has_video: opened.has_video,
+            audio_format: opened.audio_format,
+        })
     }
 
     fn probe_mp4_tracks(
@@ -155,7 +296,7 @@ impl MediaBackend for MediaAdapter {
         read_range: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, MediaError>,
     ) -> Result<Mp4ProbeResult, MediaError> {
         let res = self
-            .inner
+            .service()
             .probe_mp4_tracks(session, handle, source_size, read_range)?;
         Ok(Mp4ProbeResult {
             duration_ms: res.duration_ms,
@@ -171,7 +312,7 @@ impl MediaBackend for MediaAdapter {
         read_range: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, MediaError>,
     ) -> Result<VideoStreamInfo, MediaError> {
         let info = self
-            .inner
+            .service()
             .open_h264_video(session, handle, source_size, read_range)?;
         Ok(VideoStreamInfo {
             track_id: info.track_id,
@@ -188,7 +329,10 @@ impl MediaBackend for MediaAdapter {
         handle: u64,
         read_range: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, MediaError>,
     ) -> Result<VideoFramePoll, MediaError> {
-        match self.inner.next_video_frame(session, handle, read_range)? {
+        match self
+            .service()
+            .next_video_frame(session, handle, read_range)?
+        {
             wasos_media::VideoFramePoll::Frame(frame) => {
                 Ok(VideoFramePoll::Frame(DecodedVideoFrame {
                     meta: frame.meta,
@@ -206,7 +350,7 @@ impl MediaBackend for MediaAdapter {
         lease_id: MediaFrameLeaseId,
         generation: MediaGeneration,
     ) -> Result<(), MediaError> {
-        self.inner
+        self.service()
             .release_video_frame(session, handle, lease_id, generation)
     }
 
@@ -219,7 +363,7 @@ impl MediaBackend for MediaAdapter {
         max_queued_bytes: usize,
         read_range: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, MediaError>,
     ) -> Result<AudioStreamInfo, MediaError> {
-        let info = self.inner.open_aac_audio(
+        let info = self.service().open_aac_audio(
             session,
             handle,
             source_size,
@@ -241,7 +385,10 @@ impl MediaBackend for MediaAdapter {
         handle: u64,
         read_range: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, MediaError>,
     ) -> Result<AudioFramePoll, MediaError> {
-        match self.inner.next_audio_frame(session, handle, read_range)? {
+        match self
+            .service()
+            .next_audio_frame(session, handle, read_range)?
+        {
             wasos_media::AudioFramePoll::Frame(frame) => {
                 Ok(AudioFramePoll::Frame(DecodedAudioFrame {
                     meta: frame.meta,
@@ -259,7 +406,7 @@ impl MediaBackend for MediaAdapter {
         lease_id: MediaFrameLeaseId,
         generation: MediaGeneration,
     ) -> Result<(), MediaError> {
-        self.inner
+        self.service()
             .release_audio_frame(session, handle, lease_id, generation)
     }
 
@@ -269,7 +416,7 @@ impl MediaBackend for MediaAdapter {
         handle: u64,
         read_range: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, MediaError>,
     ) -> Result<bool, MediaError> {
-        self.inner.pump_audio_queue(session, handle, read_range)
+        self.service().pump_audio_queue(session, handle, read_range)
     }
 
     fn pop_audio_queue(
@@ -278,7 +425,7 @@ impl MediaBackend for MediaAdapter {
         handle: u64,
     ) -> Result<Option<DecodedAudioFrame>, MediaError> {
         Ok(self
-            .inner
+            .service()
             .pop_audio_queue(session, handle)?
             .map(|frame| DecodedAudioFrame {
                 meta: frame.meta,
@@ -291,7 +438,7 @@ impl MediaBackend for MediaAdapter {
         session: SessionId,
         handle: u64,
     ) -> Result<AudioQueueStats, MediaError> {
-        let s = self.inner.audio_queue_stats(session, handle)?;
+        let s = self.service().audio_queue_stats(session, handle)?;
         Ok(AudioQueueStats {
             queued_chunks: s.queued_chunks,
             queued_bytes: s.queued_bytes,
@@ -309,20 +456,21 @@ impl MediaBackend for MediaAdapter {
         position_ms: u64,
         read_range: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, MediaError>,
     ) -> Result<(), MediaError> {
-        self.inner
+        self.service()
             .seek_streams(session, handle, position_ms, read_range)
     }
 
     fn close_helper_session(&mut self, session: SessionId, handle: u64) -> Result<(), MediaError> {
-        self.inner.close_helper_session(session, handle)
+        self.service().close_helper_session(session, handle)
     }
 
     fn close_session(&mut self, session: SessionId) {
-        self.inner.close_session(session);
+        self.service().close_session(session);
     }
 
     fn clear_all(&mut self) {
-        self.inner.clear_all();
+        self.helper_path = None;
+        self.service().clear_all();
     }
 }
 

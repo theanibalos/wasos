@@ -5,9 +5,53 @@ use std::sync::Arc;
 use wasos_protocol::{
     AbiResourceInfo, AsyncBlockLimits, Blake3Hash, BlockCompressionLimits, BlockDiskCacheLimits,
     BlockDiskCacheStats, BlockError, BlockPrefetchLimits, BlockPrefetchStats, ByteRange,
-    ContentHash, DuplicateProvider, NavGeneration, NetUrl, PrefetchRequestId, Provider,
-    RangeTransport, ReadPoll, ReadRequestId, ResourceBridge, ResourceId, SessionId, VerifiedOrigin,
+    ContentHash, DuplicateProvider, MAX_BAO_RANGE_BYTES, NavGeneration, NetUrl, PrefetchRequestId,
+    Provider, RangeResponse, RangeTransport, ReadPoll, ReadRequestId, ResourceBridge, ResourceId,
+    SessionId, VerifiedOrigin,
 };
+
+pub type BoundBlockReader = Arc<
+    dyn Fn(ByteRange, &std::sync::atomic::AtomicBool) -> Result<Vec<u8>, BlockError> + Send + Sync,
+>;
+
+pub trait ManifestResourceReader {
+    fn read_index(&mut self, index_path: &str) -> Result<Vec<u8>, BlockError>;
+    fn open_bound_reader(
+        &mut self,
+        resource_path: &str,
+        pack_size: u64,
+    ) -> Result<BoundBlockReader, BlockError>;
+}
+
+struct BoundRangeTransportAdapter {
+    reader: BoundBlockReader,
+    total: u64,
+}
+
+impl RangeTransport for BoundRangeTransportAdapter {
+    fn max_range_bytes(&self) -> usize {
+        MAX_BAO_RANGE_BYTES
+    }
+
+    fn fetch_range(&self, url: &NetUrl, range: ByteRange) -> Result<RangeResponse, BlockError> {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        self.fetch_range_cancellable(url, range, &cancel)
+    }
+
+    fn fetch_range_cancellable(
+        &self,
+        _url: &NetUrl,
+        range: ByteRange,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<RangeResponse, BlockError> {
+        let body = (self.reader)(range, cancel)?;
+        Ok(RangeResponse {
+            status: 206,
+            content_range: format!("bytes {}-{}/{}", range.start, range.end, self.total),
+            body,
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlocksStats {
@@ -463,6 +507,77 @@ impl Host {
             index_bytes,
             transport,
             true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_verified_resource_with_bound_reader(
+        &self,
+        session: SessionId,
+        origin: &VerifiedOrigin,
+        generation: NavGeneration,
+        url: NetUrl,
+        root: Blake3Hash,
+        size: u64,
+        index_bytes: &[u8],
+        reader: &mut dyn ManifestResourceReader,
+    ) -> Result<ResourceId, BlockError> {
+        self.register_verified_resource_with_bound_reader_inner(
+            session,
+            origin,
+            generation,
+            url,
+            root,
+            size,
+            index_bytes,
+            reader,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::host) fn register_verified_resource_with_bound_reader_inner(
+        &self,
+        session: SessionId,
+        origin: &VerifiedOrigin,
+        generation: NavGeneration,
+        url: NetUrl,
+        root: Blake3Hash,
+        size: u64,
+        index_bytes: &[u8],
+        reader: &mut dyn ManifestResourceReader,
+        from_https: bool,
+    ) -> Result<ResourceId, BlockError> {
+        if self.blocks.borrow().is_none() || self.nav.borrow().is_none() {
+            return Err(BlockError::Unavailable);
+        }
+        if !self.sessions.borrow().contains_key(&session.0) {
+            return Err(BlockError::Unavailable);
+        }
+        self.verify_nav_binding(session, origin, generation)?;
+        let pack_size = {
+            let blocks = self.blocks.borrow();
+            let (_, backend) = blocks.as_ref().ok_or(BlockError::Unavailable)?;
+            backend.validate_static_index(index_bytes, &url, root, size)?
+        };
+        let bound = reader.open_bound_reader(url.path_and_query(), pack_size)?;
+        let transport: Arc<dyn RangeTransport + Send + Sync> =
+            Arc::new(BoundRangeTransportAdapter {
+                reader: bound,
+                total: pack_size,
+            });
+        let mut blocks = self.blocks.borrow_mut();
+        let (_, backend) = blocks.as_mut().ok_or(BlockError::Unavailable)?;
+        backend.register_verified_resource(
+            session,
+            origin.clone(),
+            generation,
+            url,
+            root,
+            size,
+            index_bytes,
+            transport,
+            from_https,
         )
     }
 

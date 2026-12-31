@@ -66,10 +66,16 @@
         "license_note": "Apache-2.0 (loader) / driver del sistema (aislado en --gpu-child con circuit breaker por sesión)"
       },
       {
-        "name": "libavformat/libavcodec/libavutil/libswresample",
+        "name": "libavformat/libavcodec/libavutil/libswresample/libswscale",
         "component": "wasos-media-helper",
         "link_mode": "dynamic-helper-only",
         "license_note": "FFmpeg del sistema (compatible bajo licencia GPL-3.0-or-later de WasOS)"
+      },
+      {
+        "name": "libjpeg/libwebp",
+        "component": "wasos-media-helper",
+        "link_mode": "dynamic-helper-only",
+        "license_note": "Bibliotecas del sistema. Revisar los avisos de libjpeg-turbo y libwebp al distribuir."
       },
       {
         "name": "libc",

@@ -9,8 +9,9 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
     ) -> Option<wasos_worker::abi_ipc::AbiBridgeOutcome> {
         use wasos_protocol::{FileHandle, MediaFrameLeaseId, MediaGeneration};
         use wasos_worker::abi_ipc::{
-            AbiBridgeOutcome, OP_BRIDGE_MEDIA_CLOSE, OP_BRIDGE_MEDIA_INFO, OP_BRIDGE_MEDIA_OPEN,
-            OP_BRIDGE_MEDIA_OPEN_FILE, OP_BRIDGE_MEDIA_POLL_FRAME, OP_BRIDGE_MEDIA_RELEASE_FRAME,
+            AbiBridgeOutcome, OP_BRIDGE_MEDIA_CLOSE, OP_BRIDGE_MEDIA_DECODE_IMAGE,
+            OP_BRIDGE_MEDIA_INFO, OP_BRIDGE_MEDIA_OPEN, OP_BRIDGE_MEDIA_OPEN_FILE,
+            OP_BRIDGE_MEDIA_OPEN_URL, OP_BRIDGE_MEDIA_POLL_FRAME, OP_BRIDGE_MEDIA_RELEASE_FRAME,
             OP_BRIDGE_MEDIA_SEEK, OP_BRIDGE_MEDIA_SET_PAUSED, OP_BRIDGE_MEDIA_SET_VOLUME,
             OP_BRIDGE_MEDIA_VIDEO_PLANES, encode_media_error,
         };
@@ -51,6 +52,47 @@ impl ProcessBridgeDispatcher<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                         let mut out = Vec::with_capacity(9);
                         out.push(1);
                         out.extend_from_slice(&h.to_le_bytes());
+                        AbiBridgeOutcome::Ok(out)
+                    }
+                    Err(err) => AbiBridgeOutcome::Ok(vec![2, encode_media_error(err)]),
+                }
+            }
+            OP_BRIDGE_MEDIA_OPEN_URL => {
+                let Ok(url) = core::str::from_utf8(payload) else {
+                    return Some(AbiBridgeOutcome::InvalidInput);
+                };
+                let Some(bridge) = self.media.as_deref_mut() else {
+                    return Some(AbiBridgeOutcome::Unavailable);
+                };
+                match bridge.open_url(owner, url) {
+                    Ok(h) => {
+                        self.tracked.media_handles.push(h);
+                        let mut out = Vec::with_capacity(9);
+                        out.push(1);
+                        out.extend_from_slice(&h.to_le_bytes());
+                        AbiBridgeOutcome::Ok(out)
+                    }
+                    Err(err) => AbiBridgeOutcome::Ok(vec![2, encode_media_error(err)]),
+                }
+            }
+            OP_BRIDGE_MEDIA_DECODE_IMAGE => {
+                if payload.len() <= 8 {
+                    return Some(AbiBridgeOutcome::InvalidInput);
+                }
+                let max_w = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                let max_h = u32::from_le_bytes(payload[4..8].try_into().unwrap());
+                let encoded = &payload[8..];
+                let Some(bridge) = self.media.as_deref_mut() else {
+                    return Some(AbiBridgeOutcome::Unavailable);
+                };
+                match bridge.decode_image(owner, encoded, max_w, max_h) {
+                    Ok((w, h, rgba)) => {
+                        let mut out = Vec::with_capacity(13 + rgba.len());
+                        out.push(1);
+                        out.extend_from_slice(&w.to_le_bytes());
+                        out.extend_from_slice(&h.to_le_bytes());
+                        out.extend_from_slice(&(rgba.len() as u32).to_le_bytes());
+                        out.extend_from_slice(&rgba);
                         AbiBridgeOutcome::Ok(out)
                     }
                     Err(err) => AbiBridgeOutcome::Ok(vec![2, encode_media_error(err)]),

@@ -4,7 +4,7 @@ use wasos_display::{
     SCANCODE_ESCAPE, SCANCODE_I, SCANCODE_RETURN, SCANCODE_TAB, SecurityPopoverHit,
     SecurityPopoverSpec, TabMeta, ToastHit, ToastSeverity, ToastSpec, clear_glyph_cache,
     compute_ui_scale, contrast_ratio, draw_text_weighted_aa, glyph_cache_bytes, hit_test_chrome,
-    hit_test_confirm_modal, hit_test_security_popover, hit_test_toast,
+    hit_test_confirm_modal, hit_test_loading_modal, hit_test_security_popover, hit_test_toast,
     map_confirm_scancode_with_mods, map_shortcut_scancode_with_mods, measure_text,
     measure_text_weighted, render_chrome_rgba_with_theme, render_chrome_rgba_with_ui,
     render_confirm_modal_rgba_focused, render_loading_modal_rgba,
@@ -723,6 +723,20 @@ fn ux12_unified_modals_keyboard_focus_and_parity() {
         false,
     );
     assert_eq!(loading.len(), 800 * 532 * 4);
+    assert_eq!(
+        loading[3], 0,
+        "el aviso compacto de carga no debe pintar backdrop gris sobre la app"
+    );
+    assert_eq!(
+        hit_test_loading_modal(800, 600, 68, 40.0, 120.0),
+        None,
+        "fuera del aviso compacto el clic debe pasar a la app actual"
+    );
+    assert_eq!(
+        hit_test_loading_modal(800, 600, 68, 740.0, 550.0),
+        Some(ModalHit::Deny),
+        "el boton Cancelar del aviso compacto debe ser clickable"
+    );
 }
 
 #[test]

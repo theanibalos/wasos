@@ -6,6 +6,7 @@ mod commands;
 mod dmabuf;
 mod pipeline;
 mod present;
+pub mod preview;
 mod process;
 mod readback;
 mod sandbox;

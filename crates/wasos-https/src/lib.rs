@@ -1,6 +1,9 @@
 //! Cliente HTTP/1.1 sobre TLS real (`rustls` + `aws-lc-rs`) para WasOS.
 mod ranges;
-pub use ranges::{OwnedRangeTransport, PinnedRangeTransport};
+pub use ranges::{
+    CachedRangeReader, OwnedRangeTransport, PinnedRangeTransport, RANGE_CACHE_BLOCK_BYTES,
+    RANGE_CACHE_MAX_BLOCKS,
+};
 pub mod ws;
 pub use ws::OwnedWsTransport;
 
@@ -465,7 +468,19 @@ impl HttpsService {
         }
     }
 
-    pub fn download_with_socket(
+    pub fn download_cancellable(
+        &self,
+        addr: SocketAddr,
+        url: &NetUrl,
+        cancel: &DownloadCancel,
+    ) -> Result<DownloadResult, HttpsError> {
+        cancel.check()?;
+        let result = self.download_with_socket(addr, url, |tcp| cancel.attach_socket(tcp))?;
+        cancel.check()?;
+        Ok(result)
+    }
+
+    fn download_with_socket(
         &self,
         addr: SocketAddr,
         url: &NetUrl,
@@ -516,6 +531,21 @@ impl HttpsService {
         OwnedRangeTransport::new(Some(client.config), limits, addr, url, total)
     }
 
+    pub fn probe_open_range_transport(
+        &self,
+        addr: SocketAddr,
+        url: NetUrl,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(OwnedRangeTransport, u64), BlockError> {
+        if url.is_plain_loopback() {
+            return ranges::probe_open_range_with_config(None, self.limits, addr, url, cancel);
+        }
+        let refs: Vec<&[u8]> = self.trusted_cas.iter().map(Vec::as_slice).collect();
+        let client =
+            HttpsClient::new(&refs, self.limits).map_err(|_| BlockError::TransportFailed)?;
+        client.probe_open_range_transport(addr, url, cancel)
+    }
+
     pub fn fetch_transport(&self) -> OwnedFetchTransport {
         OwnedFetchTransport {
             trusted_cas: self.trusted_cas.clone(),
@@ -558,6 +588,45 @@ impl HttpsService {
         self.trusted_cas.clear();
         self.ok_by_session.clear();
         self.rejected_by_session.clear();
+    }
+}
+
+#[derive(Default)]
+pub struct DownloadCancel {
+    cancelled: std::sync::atomic::AtomicBool,
+    socket: std::sync::OnceLock<TcpStream>,
+}
+
+impl DownloadCancel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn check(&self) -> Result<(), HttpsError> {
+        if self.is_cancelled() {
+            Err(HttpsError::Unavailable)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+        if let Some(socket) = self.socket.get() {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    fn attach_socket(&self, tcp: &TcpStream) -> Result<(), HttpsError> {
+        self.socket
+            .set(tcp.try_clone().map_err(|_| HttpsError::TransportFailed)?)
+            .map_err(|_| HttpsError::Unavailable)?;
+        self.check()
     }
 }
 
@@ -753,4 +822,86 @@ fn exchange_fetch_stream<S: Read + Write>(
         fetch_limits,
     )?;
     Ok((parsed.status, parsed.content_type, body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    #[test]
+    fn download_cancel_before_connect() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = NetUrl::parse_https_or_loopback_http(&format!(
+            "http://localhost:{}/a.wasm",
+            addr.port()
+        ))
+        .unwrap();
+        let service = HttpsService::new();
+        let cancel = DownloadCancel::new();
+        cancel.cancel();
+
+        let err = service
+            .download_cancellable(addr, &url, &cancel)
+            .unwrap_err();
+        assert_eq!(err, HttpsError::Unavailable);
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn download_cancel_blocked_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = NetUrl::parse_https_or_loopback_http(&format!(
+            "http://localhost:{}/slow.wasm",
+            addr.port()
+        ))
+        .unwrap();
+        let (connected_tx, connected_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut req = Vec::new();
+            while !req.ends_with(b"\r\n\r\n") {
+                let mut byte = [0u8; 1];
+                if socket.read_exact(&mut byte).is_err() {
+                    return;
+                }
+                req.push(byte[0]);
+            }
+            let _ = connected_tx.send(());
+            let _ = release_rx.recv();
+            let _ = socket.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/wasm\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+            );
+        });
+
+        let limits = HttpsLimits::new(1024 * 1024, 16 * 1024, 5_000).unwrap();
+        let service = HttpsService::with_limits(limits).unwrap();
+        let cancel = Arc::new(DownloadCancel::new());
+        let client_cancel = Arc::clone(&cancel);
+
+        let client =
+            std::thread::spawn(move || service.download_cancellable(addr, &url, &client_cancel));
+
+        connected_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let started = Instant::now();
+        cancel.cancel();
+        let outcome = client.join().unwrap();
+        let elapsed = started.elapsed();
+
+        let _ = release_tx.send(());
+        let _ = server.join();
+
+        assert!(outcome.is_err(), "expected Err after cancel, got Ok");
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "expected blocked socket read to abort within 1s, took {elapsed:?}"
+        );
+    }
 }

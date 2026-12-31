@@ -2,10 +2,11 @@
 
 use crate::protocol::{
     AudioFramePoll, AudioStreamInfo, DecodedAudioFrame, DecodedVideoFrame, HELPER_HEADER_BYTES,
-    HELPER_PROTOCOL_VERSION, HelperHeader, MEDIA_HELPER_DEFAULT_MAX_CHUNK_BYTES,
-    MEDIA_HELPER_MAX_SOURCE_READS, MEDIA_HELPER_MAX_TOTAL_SOURCE_BYTES, Mp4ProbeResult,
-    TAG_AUDIO_EOF, TAG_AUDIO_FRAME_OK, TAG_AUDIO_OPEN_OK, TAG_BYE, TAG_BYE_OK, TAG_ERR, TAG_HELLO,
-    TAG_HELLO_OK, TAG_NEXT_AUDIO_FRAME, TAG_NEXT_VIDEO_FRAME, TAG_OPEN_AUDIO, TAG_OPEN_MP4,
+    HELPER_PROTOCOL_VERSION, HelperHeader, IMAGE_DECODE_HEADER_BYTES,
+    MEDIA_HELPER_DEFAULT_MAX_CHUNK_BYTES, MEDIA_HELPER_MAX_SOURCE_READS,
+    MEDIA_HELPER_MAX_TOTAL_SOURCE_BYTES, Mp4ProbeResult, TAG_AUDIO_EOF, TAG_AUDIO_FRAME_OK,
+    TAG_AUDIO_OPEN_OK, TAG_BYE, TAG_BYE_OK, TAG_DECODE_IMAGE, TAG_ERR, TAG_HELLO, TAG_HELLO_OK,
+    TAG_IMAGE_OK, TAG_NEXT_AUDIO_FRAME, TAG_NEXT_VIDEO_FRAME, TAG_OPEN_AUDIO, TAG_OPEN_MP4,
     TAG_OPEN_VIDEO, TAG_RANGE_OK, TAG_RANGE_REQ, TAG_RELEASE_AUDIO_FRAME, TAG_RELEASE_OK,
     TAG_RELEASE_VIDEO_FRAME, TAG_SEEK, TAG_SEEK_OK, TAG_SOURCE_READ_REQ, TAG_SOURCE_READ_RES,
     TAG_TRACKS_OK, TAG_VIDEO_EOF, TAG_VIDEO_FRAME_OK, TAG_VIDEO_FRAME_SHM_OK, TAG_VIDEO_OPEN_OK,
@@ -531,6 +532,58 @@ impl HelperProcess {
                 TAG_ERR => return Err(TransportError::protocol(decode_helper_err(&payload))),
                 _ => return Err(TransportError::protocol(MediaError::InvalidPacket)),
             }
+        }
+    }
+
+    pub(crate) fn decode_image(
+        &mut self,
+        encoded: &[u8],
+        max_width: u32,
+        max_height: u32,
+    ) -> Result<(u32, u32, Vec<u8>), TransportError> {
+        if encoded.is_empty()
+            || encoded.len().saturating_add(IMAGE_DECODE_HEADER_BYTES) > self.max_payload_bytes
+        {
+            return Err(TransportError::protocol(MediaError::InvalidConfig));
+        }
+        let mut req = Vec::with_capacity(IMAGE_DECODE_HEADER_BYTES + encoded.len());
+        req.extend_from_slice(&max_width.to_le_bytes());
+        req.extend_from_slice(&max_height.to_le_bytes());
+        req.extend_from_slice(&(encoded.len() as u32).to_le_bytes());
+        req.extend_from_slice(encoded);
+        let deadline = Instant::now() + self.io_timeout;
+        let corr = self.next_corr();
+        self.write_frame(TAG_DECODE_IMAGE, corr, &req, deadline)?;
+        let (hdr, payload) = self.read_frame(deadline)?;
+        if hdr.correlation != corr {
+            return Err(TransportError::protocol(MediaError::InvalidPacket));
+        }
+        match hdr.tag {
+            TAG_IMAGE_OK => {
+                if payload.len() < IMAGE_DECODE_HEADER_BYTES {
+                    return Err(TransportError::protocol(MediaError::InvalidPacket));
+                }
+                let w = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                let h = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
+                let rgba_len =
+                    u32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]) as usize;
+                let expected = (w as usize)
+                    .checked_mul(h as usize)
+                    .and_then(|p| p.checked_mul(4))
+                    .ok_or_else(|| TransportError::protocol(MediaError::InvalidDimensions))?;
+                if w == 0
+                    || h == 0
+                    || w > max_width
+                    || h > max_height
+                    || rgba_len != expected
+                    || payload.len() != IMAGE_DECODE_HEADER_BYTES + rgba_len
+                {
+                    return Err(TransportError::protocol(MediaError::InvalidPacket));
+                }
+                Ok((w, h, payload[IMAGE_DECODE_HEADER_BYTES..].to_vec()))
+            }
+            TAG_ERR => Err(TransportError::protocol(decode_helper_err(&payload))),
+            _ => Err(TransportError::protocol(MediaError::InvalidPacket)),
         }
     }
 

@@ -19,12 +19,14 @@ from pathlib import Path
 
 MOD_TESTS_RE = re.compile(r"\n#\[cfg\(test\)\]\s*\n\s*mod\s+tests\b")
 CONST_ID_RE = re.compile(
-    r"\bconst\s+([A-Z0-9_]*PROVIDER_ID)\s*:\s*u64\s*=\s*(\d+)\s*;"
+    r"\bconst\s+([A-Z0-9_]*PROVIDER_ID[A-Z0-9_]*)\s*:\s*u64\s*=\s*([A-Za-z0-9_:]+)\s*;"
 )
 IMPL_PROVIDER_RE = re.compile(
     r"impl(?:\s*<[^>]*>)?\s+(?:wasos_protocol::)?Provider\s+for\s+([A-Za-z0-9_]+)\s*\{"
 )
-FN_ID_RE = re.compile(r"fn\s+id\s*\(\s*&self\s*\)\s*->\s*u64\s*\{\s*([A-Za-z0-9_]+)\s*\}")
+FN_ID_RE = re.compile(
+    r"fn\s+id\s*\(\s*&self\s*\)\s*->\s*u64\s*\{\s*([A-Za-z0-9_:]+)\s*\}"
+)
 PUB_TYPE_RE = re.compile(
     r"^\s*pub\s+(?:struct|enum|trait)\s+([A-Za-z0-9_]+)\b", re.MULTILINE
 )
@@ -35,6 +37,150 @@ PUB_HOST_FN_RE = re.compile(r"^\s*pub\s+fn\s+([A-Za-z0-9_]+)\b", re.MULTILINE)
 PUB_CRATE_TRAIT_RE = re.compile(
     r"^\s*pub\(crate\)\s+trait\s+([A-Za-z0-9_]+)\b", re.MULTILINE
 )
+EXPECTED_THIRD_PARTY_IDS: tuple[int, ...] = (
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    16,
+    18,
+    19,
+    20,
+    21,
+    22,
+)
+THIRD_PARTY_FN_RE = re.compile(r"\bfn\s+boot_third_party_with_gpu_adapter\b")
+THIRD_PARTY_IDS_RE = re.compile(r"\bif\s+ids\s*!=\s*\[([^\]]*)\]")
+
+FORBIDDEN_PROTOCOL_PROVIDER_CRATES: tuple[str, ...] = (
+    "wasos_net",
+    "wasos_https",
+    "wasos_media",
+    "wasos_fs",
+    "wasos_gpu",
+    "wasos_audio",
+    "wasos_blocks",
+    "wasos_cache",
+    "wasos_nav",
+    "wasos_shell",
+    "wasos_surface",
+    "wasos_input",
+    "wasos_display",
+    "wasos_storage",
+    "wasos_data",
+    "wasos_worker",
+)
+ARCH005_RE = re.compile(
+    r"\b(?:" + "|".join(FORBIDDEN_PROTOCOL_PROVIDER_CRATES) + r")\b"
+)
+
+ARCH002_TARGET_PATHS: tuple[str, ...] = (
+    "crates/wasos-app/src/host/media/",
+    "crates/wasos-app/src/host/https.rs",
+)
+# host/https.rs (RH09) y host/media/ (RH04) ya no manipulan sockets ni DNS directamente.
+ACTIVE_ARCH002_PATHS: tuple[str, ...] = (
+    "crates/wasos-app/src/host/media/",
+    "crates/wasos-app/src/host/https.rs",
+)
+ARCH002_RE = re.compile(
+    r"\b(?:ToSocketAddrs|lookup_host|TcpStream|TcpListener|UdpSocket|Shutdown)\b|std::net::(?:TcpStream|TcpListener|UdpSocket|ToSocketAddrs|Shutdown)"
+)
+
+ARCH004_TARGET_PATHS: tuple[str, ...] = (
+    "crates/wasos-app/src/host/media/",
+    "crates/wasos-app/src/wiring/",
+)
+# RH07 activó WAS-ARCH004 en los módulos de streaming/fuente/puente de host/media/.
+# RH22 completa la activación en images.rs, playback.rs y wiring/audio.rs.
+ACTIVE_ARCH004_PATHS: tuple[str, ...] = (
+    "crates/wasos-app/src/host/media/streaming.rs",
+    "crates/wasos-app/src/host/media/fixture.rs",
+    "crates/wasos-app/src/host/media/http_range.rs",
+    "crates/wasos-app/src/host/media/source.rs",
+    "crates/wasos-app/src/host/media/bridge.rs",
+    "crates/wasos-app/src/host/media/mod.rs",
+    "crates/wasos-app/src/host/media/images.rs",
+    "crates/wasos-app/src/host/media/playback.rs",
+    "crates/wasos-app/src/wiring/audio.rs",
+)
+ARCH004_RE = re.compile(
+    r"\bthread::(?:spawn|Builder)\b|@(?:vertex|fragment|compute)\b"
+)
+
+FUNCTIONAL_CONTRACTS: tuple[dict[str, object], ...] = (
+    {
+        "operation": "media.local",
+        "domain": "media",
+        "offers": ("media.decode.local", "media.playback.local"),
+        "required": ("fs",),
+        "optional": ("audio", "gpu"),
+        "when_absent": "sin https sigue reproduciendo archivos autorizados; sin audio/gpu degrada salida según contrato",
+    },
+    {
+        "operation": "media.remote",
+        "domain": "media",
+        "offers": ("media.stream.remote",),
+        "required": ("media",),
+        "optional": ("https", "audio", "gpu"),
+        "when_absent": "sin https deniega fuentes remotas; las fuentes locales siguen operando",
+    },
+    {
+        "operation": "media.images",
+        "domain": "media",
+        "offers": ("media.image.decode",),
+        "required": ("media",),
+        "optional": ("gpu",),
+        "when_absent": "sin gpu mantiene decodificación acotada y omite presentación acelerada",
+    },
+    {
+        "operation": "browser.manifest",
+        "domain": "browser",
+        "offers": ("browser.manifest.read",),
+        "required": ("manifest",),
+        "optional": ("https",),
+        "when_absent": "usa un lector mínimo autorizado sin acoplarse a https",
+    },
+    {
+        "operation": "https.client",
+        "domain": "https",
+        "offers": ("https", "https.fetch"),
+        "required": ("net",),
+        "optional": ("ws",),
+        "when_absent": "sin ws opera solo solicitudes HTTP/TLS; sin net falla el arranque de red",
+    },
+    {
+        "operation": "audio.output",
+        "domain": "audio",
+        "offers": ("audio", "audio.playback"),
+        "required": (),
+        "optional": (),
+        "when_absent": "sin proveedor audio omite salida sonora sin bloquear la decodificación",
+    },
+    {
+        "operation": "gpu.render",
+        "domain": "gpu",
+        "offers": ("gpu", "gpu.surface"),
+        "required": (),
+        "optional": ("display",),
+        "when_absent": "sin display opera en modo headless sin ventana física",
+    },
+    {
+        "operation": "worker.exec",
+        "domain": "worker",
+        "offers": ("worker", "abi.host"),
+        "required": ("abi",),
+        "optional": ("fs", "net", "https", "media", "gpu", "audio"),
+        "when_absent": "los proveedores opcionales ausentes devuelven ausencia o denegación explícita al guest",
+    },
+)
+
 VAL_TYPE_MAP = {
     "ValType::I32": "i32",
     "ValType::I64": "i64",
@@ -153,38 +299,85 @@ def format_dep_spec(spec: object) -> str:
     return "local"
 
 
+def _normalize_const_token(token: str) -> str:
+    """Quita prefijos de módulo y devuelve el identificador final tras `::`."""
+    cur = token.strip()
+    for prefix in ("crate::", "self::", "super::"):
+        while cur.startswith(prefix):
+            cur = cur[len(prefix) :]
+    return cur.rsplit("::", 1)[-1]
+
+
+def _resolve_const_id(
+    token: str, local_consts: dict[str, str], protocol_consts: dict[str, str]
+) -> int | None:
+    """Resuelve un ID numérico o cadena de alias de constantes sin ciclos."""
+    visited: set[str] = set()
+    cur = token.strip()
+    while True:
+        if cur.isdigit():
+            return int(cur)
+        name = _normalize_const_token(cur)
+        if name in visited:
+            return None
+        visited.add(name)
+        if name in local_consts:
+            cur = local_consts[name]
+        elif name in protocol_consts:
+            cur = protocol_consts[name]
+        else:
+            return None
+
+
 def scan_providers(members: list[dict]) -> tuple[list[dict], list[str]]:
-    """Extrae proveedores reales (`impl Provider`) y detecta IDs duplicados."""
+    """Extrae proveedores reales (`impl Provider`) y detecta IDs desconocidos o duplicados."""
     providers: list[dict] = []
     violations: list[str] = []
     seen_ids: dict[int, str] = {}
+
+    member_sources: list[tuple[dict, list[tuple[Path, str]], dict[str, str]]] = []
+    protocol_consts: dict[str, str] = {}
 
     for m in members:
         src_dir = m["path"] / "src"
         if not src_dir.is_dir():
             continue
         rs_files = sorted(src_dir.rglob("*.rs"))
-        const_ids: dict[str, int] = {}
+        local_consts: dict[str, str] = {}
         sources: list[tuple[Path, str]] = []
         for rs in rs_files:
             text = strip_mod_tests(rs.read_text(encoding="utf-8"))
             sources.append((rs, text))
             for cname, cval in CONST_ID_RE.findall(text):
-                const_ids[cname] = int(cval)
+                if m["name"] == "wasos-protocol":
+                    prev = protocol_consts.get(cname)
+                    if prev is not None and prev != cval:
+                        violations.append(
+                            f"Constante de proveedor en conflicto en wasos-protocol: `{cname}` = `{prev}` vs `{cval}`"
+                        )
+                    protocol_consts[cname] = cval
+                local_consts[cname] = cval
+        member_sources.append((m, sources, local_consts))
 
+    for m, sources, local_consts in member_sources:
+        if m["name"] == "wasos-app":
+            continue
         for rs, text in sources:
             for match in IMPL_PROVIDER_RE.finditer(text):
                 struct_name = match.group(1)
                 block = text[match.end() : match.end() + 400]
                 id_match = FN_ID_RE.search(block)
                 if not id_match:
+                    violations.append(
+                        f"No se pudo determinar el ID del proveedor `{m['name']}::{struct_name}` en `{rs.name}`"
+                    )
                     continue
                 token = id_match.group(1)
-                if token.isdigit():
-                    pid = int(token)
-                elif token in const_ids:
-                    pid = const_ids[token]
-                else:
+                pid = _resolve_const_id(token, local_consts, protocol_consts)
+                if pid is None:
+                    violations.append(
+                        f"ID de proveedor desconocido o no resuelto `{token}` en `{m['name']}::{struct_name}`"
+                    )
                     continue
                 if pid in seen_ids:
                     violations.append(
@@ -206,8 +399,62 @@ def scan_providers(members: list[dict]) -> tuple[list[dict], list[str]]:
     return providers, violations
 
 
-def check_boundaries(root: Path, members: list[dict]) -> list[str]:
+def check_profile_inventory(root: Path, providers: list[dict]) -> list[str]:
+    """Verifica el inventario de proveedores del perfil de terceros (RH21)."""
+    wiring_mod = root / "crates/wasos-app/src/wiring/mod.rs"
+    if not wiring_mod.is_file():
+        return []
+    text = strip_mod_tests(wiring_mod.read_text(encoding="utf-8"))
+    fn_match = THIRD_PARTY_FN_RE.search(text)
+    if not fn_match:
+        return [
+            "RH21: falta `boot_third_party_with_gpu_adapter` en `crates/wasos-app/src/wiring/mod.rs`"
+        ]
+    # Buscar el bloque `if ids != [...]` dentro del cuerpo de la función.
+    block = text[fn_match.end() : fn_match.end() + 1200]
+    ids_match = THIRD_PARTY_IDS_RE.search(block)
+    if not ids_match:
+        return [
+            "RH21: no se pudo extraer la lista de IDs de `boot_third_party_with_gpu_adapter` en `crates/wasos-app/src/wiring/mod.rs`"
+        ]
+    raw_items = [item.strip() for item in ids_match.group(1).split(",") if item.strip()]
+    if not all(item.isdigit() for item in raw_items):
+        return [
+            f"RH21: lista de IDs no numérica en `boot_third_party_with_gpu_adapter`: {raw_items}"
+        ]
+    actual_ids = tuple(int(item) for item in raw_items)
+    violations: list[str] = []
+    if actual_ids != EXPECTED_THIRD_PARTY_IDS:
+        violations.append(
+            f"RH21: perfil de terceros inesperado en `crates/wasos-app/src/wiring/mod.rs`: "
+            f"encontrado {list(actual_ids)}, esperado {list(EXPECTED_THIRD_PARTY_IDS)}"
+        )
+    provider_ids = {p["id"] for p in providers}
+    missing = [pid for pid in actual_ids if pid not in provider_ids]
+    if missing:
+        violations.append(
+            f"RH21: IDs del perfil de terceros sin proveedor registrado: {missing}"
+        )
+    return violations
+
+
+def _iter_target_rs_files(root: Path, rel_paths: tuple[str, ...]) -> list[Path]:
+    files: list[Path] = []
+    for rel in rel_paths:
+        target = root / rel
+        if rel.endswith("/"):
+            if target.is_dir():
+                files.extend(sorted(target.rglob("*.rs")))
+        elif target.is_file():
+            files.append(target)
+    return files
+
+
+def check_boundaries(
+    root: Path, members: list[dict], enforce_rules: set[str] | None = None
+) -> list[str]:
     """Verifica las fronteras arquitectónicas del microkernel WasOS."""
+    enforced = enforce_rules or set()
     violations: list[str] = []
     ws_names = {m["name"] for m in members}
 
@@ -230,9 +477,14 @@ def check_boundaries(root: Path, members: list[dict]) -> list[str]:
             if proto_src.is_dir():
                 for rs in sorted(proto_src.rglob("*.rs")):
                     body = strip_line_comments(rs.read_text(encoding="utf-8"))
+                    rel_rs = rs.relative_to(root).as_posix()
                     if re.search(r"\bunsafe\b", body):
-                        rel_rs = rs.relative_to(root).as_posix()
                         violations.append(f"wasos-protocol contiene `unsafe`: {rel_rs}")
+                    proto_ref = ARCH005_RE.search(strip_mod_tests(body))
+                    if proto_ref:
+                        violations.append(
+                            f"[WAS-ARCH005] referencia a crate proveedor `{proto_ref.group(0)}` en {rel_rs}"
+                        )
 
         elif name == "wasos-kernel":
             for dep in sorted(deps):
@@ -251,7 +503,7 @@ def check_boundaries(root: Path, members: list[dict]) -> list[str]:
                 for dep in sorted(table):
                     if dep in ws_names and dep != "wasos-protocol":
                         violations.append(
-                            f"acoplamiento prohibido: `{name}` -> `{dep}` en [{section_name}]"
+                            f"[WAS-ARCH001] acoplamiento prohibido: `{name}` -> `{dep}` en [{section_name}]"
                         )
 
     wiring_prefix = "crates/wasos-app/src/wiring/"
@@ -269,8 +521,32 @@ def check_boundaries(root: Path, members: list[dict]) -> list[str]:
             content = rs.read_text(encoding="utf-8")
             if contains_feature_cfg(content):
                 violations.append(
-                    f"cfg de feature fuera de `{wiring_prefix}`: {rel}"
+                    f"[WAS-ARCH003] cfg de feature fuera de `{wiring_prefix}`: {rel}"
                 )
+
+    arch002_paths = (
+        ARCH002_TARGET_PATHS if "WAS-ARCH002" in enforced else ACTIVE_ARCH002_PATHS
+    )
+    for rs in _iter_target_rs_files(root, arch002_paths):
+        body = strip_line_comments(strip_mod_tests(rs.read_text(encoding="utf-8")))
+        hit = ARCH002_RE.search(body)
+        if hit:
+            rel_rs = rs.relative_to(root).as_posix()
+            violations.append(
+                f"[WAS-ARCH002] acceso directo de red/DNS (`{hit.group(0)}`) prohibido en {rel_rs}"
+            )
+
+    arch004_paths = (
+        ARCH004_TARGET_PATHS if "WAS-ARCH004" in enforced else ACTIVE_ARCH004_PATHS
+    )
+    for rs in _iter_target_rs_files(root, arch004_paths):
+        body = strip_line_comments(strip_mod_tests(rs.read_text(encoding="utf-8")))
+        hit = ARCH004_RE.search(body)
+        if hit:
+            rel_rs = rs.relative_to(root).as_posix()
+            violations.append(
+                f"[WAS-ARCH004] hilo o shader WGSL (`{hit.group(0)}`) prohibido en {rel_rs}"
+            )
 
     return violations
 
@@ -390,6 +666,110 @@ def domain_test_paths(root: Path, providers: list[dict], domains: set[str]) -> d
     return found
 
 
+def check_required_contracts(
+    contracts: tuple[dict[str, object], ...] | list[dict[str, object]],
+    available_contracts: set[str] | frozenset[str] | tuple[str, ...] | list[str],
+) -> list[str]:
+    """Devuelve errores explícitos si una operación tiene requisitos obligatorios sin proveedor compatible."""
+    available = set(available_contracts)
+    errors: list[str] = []
+    for entry in contracts:
+        operation = str(entry.get("operation", "<sin-operacion>"))
+        required = entry.get("required", ())
+        for req in required:
+            if req not in available:
+                errors.append(
+                    f"RH22: la operación `{operation}` requiere el contrato obligatorio `{req}` sin proveedor compatible"
+                )
+    return errors
+
+
+def _format_contract_list(items: object) -> str:
+    if not items:
+        return "—"
+    return ", ".join(f"`{item}`" for item in items)
+
+
+def render_functional_contracts_section(
+    contracts: tuple[dict[str, object], ...] | list[dict[str, object]] = FUNCTIONAL_CONTRACTS,
+) -> list[str]:
+    lines: list[str] = []
+    lines.append("## Dependencias funcionales")
+    lines.append("")
+    lines.append(
+        "Relación explícita de contratos ofrecidos, obligatorios, opcionales y comportamiento en ausencia del proveedor opcional."
+    )
+    lines.append("")
+    lines.append("| Operación | Dominio | Ofrece | Obligatorios | Opcionales | Sin proveedor opcional |")
+    lines.append("| --- | --- | --- | --- | --- | --- |")
+    for entry in contracts:
+        lines.append(
+            f"| `{entry['operation']}` | `{entry['domain']}` | "
+            f"{_format_contract_list(entry['offers'])} | "
+            f"{_format_contract_list(entry['required'])} | "
+            f"{_format_contract_list(entry['optional'])} | "
+            f"{entry['when_absent']} |"
+        )
+    lines.append("")
+    return lines
+
+
+def render_domain_view(
+    root: Path,
+    members: list[dict],
+    providers: list[dict],
+    domain: str,
+) -> str:
+    """Devuelve una vista acotada por dominio con fronteras y dependencias funcionales."""
+    dom = domain.strip()
+    dom_providers = [
+        p
+        for p in providers
+        if infer_domain(p["crate"], p["struct"], p["is_fixture"]) == dom
+    ]
+    dom_contracts = [c for c in FUNCTIONAL_CONTRACTS if c.get("domain") == dom]
+    lines: list[str] = []
+    lines.append(f"# Dominio `{dom}`")
+    lines.append("")
+    lines.append("## Fronteras")
+    lines.append("")
+    lines.append("- `wasos-protocol`: 0 dependencias externas o del workspace y 0 `unsafe`.")
+    lines.append("- `wasos-kernel`: solo depende de `wasos-protocol`.")
+    lines.append("- `#[cfg(feature = ...)]` y `cfg!(feature = ...)` confinados a `crates/wasos-app/src/wiring/`.")
+    if dom in ("media", "https"):
+        lines.append("- `WAS-ARCH002`: sin acceso directo a sockets/DNS en `host/https.rs` ni `host/media/`.")
+    if dom in ("media", "audio"):
+        lines.append("- `WAS-ARCH004`: sin hilos (`thread::spawn`/`thread::Builder`) ni shaders WGSL (`@vertex`/`@fragment`/`@compute`) en `host/media/` y `wiring/audio.rs`.")
+    lines.append("")
+    if dom_providers:
+        lines.append("## Proveedores")
+        lines.append("")
+        for p in dom_providers:
+            lines.append(f"- ID `{p['id']}`: `{p['crate']}::{p['struct']}`")
+        lines.append("")
+    lines.append("## Contratos funcionales")
+    lines.append("")
+    if not dom_contracts:
+        lines.append(f"- Sin entradas funcionales declaradas para `{dom}`.")
+    else:
+        for entry in dom_contracts:
+            lines.append(f"### `{entry['operation']}`")
+            lines.append(f"- Ofrece: {_format_contract_list(entry['offers'])}")
+            lines.append(f"- Obligatorios: {_format_contract_list(entry['required'])}")
+            lines.append(f"- Opcionales: {_format_contract_list(entry['optional'])}")
+            lines.append(f"- Sin proveedor opcional: {entry['when_absent']}")
+            lines.append("")
+    tests_map = domain_test_paths(root, providers, {dom})
+    dom_tests = tests_map.get(dom, [])
+    if dom_tests:
+        lines.append("## Pruebas")
+        lines.append("")
+        for t in dom_tests:
+            lines.append(f"- `{t}`")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def render_context(root: Path, members: list[dict], providers: list[dict]) -> str:
     member_by_name = {m["name"]: m for m in members}
     ws_names = set(member_by_name)
@@ -456,6 +836,9 @@ def render_context(root: Path, members: list[dict], providers: list[dict]) -> st
             f"| `{p['id']}` | `{cname}` | `{sname}` | {feat_str} | {proto_cell} | {wiring_cell} | {host_cell} | {ext_str} |"
         )
     lines.append("")
+
+    # Dependencias funcionales
+    lines.extend(render_functional_contracts_section())
 
     # Binarios auxiliares (fuente única en scripts/release-profile.json)
     profile_path = root / "scripts/release-profile.json"
@@ -642,14 +1025,36 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Ruta de salida (por defecto, <root>/AI_CONTEXT.md).",
     )
+    parser.add_argument(
+        "--enforce-rule",
+        action="append",
+        default=[],
+        help="Activa una regla arquitectónica opcional (p. ej. WAS-ARCH002 o WAS-ARCH004).",
+    )
+    parser.add_argument(
+        "--domain",
+        type=str,
+        default=None,
+        help="Imprime una vista acotada por dominio (fronteras, contratos ofrecidos, obligatorios/opcionales y ausencia).",
+    )
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
     output = args.output.resolve() if args.output else (root / "AI_CONTEXT.md")
+    enforce_rules = {r.strip().upper() for r in args.enforce_rule if r.strip()}
 
     members = load_members(root)
     providers, id_violations = scan_providers(members)
-    violations = check_boundaries(root, members) + id_violations
+
+    if args.domain is not None:
+        print(render_domain_view(root, members, providers, args.domain), end="")
+        return 0
+
+    violations = (
+        check_boundaries(root, members, enforce_rules=enforce_rules)
+        + id_violations
+        + check_profile_inventory(root, providers)
+    )
 
     if violations:
         print("Violaciones de frontera detectadas:", file=sys.stderr)

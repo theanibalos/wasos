@@ -1,21 +1,20 @@
+use super::SharedProvider;
 use crate::Host;
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 use wasos_protocol::{DuplicateProvider, StorageError, StorageLimits, VerifiedOrigin};
 
 impl Host {
     pub fn install_storage(&self) -> Result<(), DuplicateProvider> {
-        self.install_storage_backend(
-            Box::new(StorageAdapter {
-                inner: wasos_storage::StorageService::default(),
-            }),
-            wasos_storage::StorageService::default(),
-        )
+        let (inner, provider) = SharedProvider::new(wasos_storage::StorageService::default());
+        self.install_storage_backend(Box::new(StorageAdapter { inner }), provider)
     }
 
     pub fn install_storage_with_limits(&self, limits: StorageLimits) -> Result<(), StorageError> {
-        let svc = wasos_storage::StorageService::with_limits(limits)?;
-        let provider = wasos_storage::StorageService::with_limits(limits)?;
-        self.install_storage_backend(Box::new(StorageAdapter { inner: svc }), provider)
+        let (inner, provider) =
+            SharedProvider::new(wasos_storage::StorageService::with_limits(limits)?);
+        self.install_storage_backend(Box::new(StorageAdapter { inner }), provider)
             .map_err(|_| StorageError::Unavailable)
     }
 
@@ -24,9 +23,9 @@ impl Host {
         root: impl AsRef<Path>,
         limits: StorageLimits,
     ) -> Result<(), StorageError> {
-        let svc = wasos_storage::StorageService::open_dir(root, limits)?;
-        let provider = wasos_storage::StorageService::with_limits(limits)?;
-        self.install_storage_backend(Box::new(StorageAdapter { inner: svc }), provider)
+        let (inner, provider) =
+            SharedProvider::new(wasos_storage::StorageService::open_dir(root, limits)?);
+        self.install_storage_backend(Box::new(StorageAdapter { inner }), provider)
             .map_err(|_| StorageError::Unavailable)
     }
 
@@ -37,21 +36,21 @@ impl Host {
         root: impl AsRef<Path>,
         limits: StorageLimits,
     ) -> Result<(), StorageError> {
-        let svc = wasos_storage::StorageService::open_dir(root, limits)?;
-        let provider = wasos_storage::StorageService::with_limits(limits)?;
+        let (inner, provider) =
+            SharedProvider::new(wasos_storage::StorageService::open_dir(root, limits)?);
         let _ = self.remove_storage();
-        self.install_storage_backend(Box::new(StorageAdapter { inner: svc }), provider)
+        self.install_storage_backend(Box::new(StorageAdapter { inner }), provider)
             .map_err(|_| StorageError::Unavailable)
     }
 }
 
 struct StorageAdapter {
-    inner: wasos_storage::StorageService,
+    inner: Rc<RefCell<wasos_storage::StorageService>>,
 }
 
 impl wasos_protocol::StorageBridge for StorageAdapter {
     fn get(&self, origin: &VerifiedOrigin, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        self.inner.get(origin, key)
+        self.inner.borrow().get(origin, key)
     }
 
     fn set(
@@ -60,36 +59,36 @@ impl wasos_protocol::StorageBridge for StorageAdapter {
         key: &str,
         value: &[u8],
     ) -> Result<(), StorageError> {
-        self.inner.set(origin, key, value)
+        self.inner.borrow_mut().set(origin, key, value)
     }
 
     fn delete(&mut self, origin: &VerifiedOrigin, key: &str) -> Result<bool, StorageError> {
-        self.inner.delete(origin, key)
+        self.inner.borrow_mut().delete(origin, key)
     }
 
     fn list_keys(&self, origin: &VerifiedOrigin) -> Result<Vec<String>, StorageError> {
-        self.inner.list_keys(origin)
+        self.inner.borrow().list_keys(origin)
     }
 
     fn clear_origin(&mut self, origin: &VerifiedOrigin) -> Result<(), StorageError> {
-        self.inner.clear_origin(origin)
+        self.inner.borrow_mut().clear_origin(origin)
     }
 
     fn origin_bytes(&self, origin: &VerifiedOrigin) -> Result<u64, StorageError> {
-        self.inner.origin_bytes(origin)
+        self.inner.borrow().origin_bytes(origin)
     }
 }
 
 impl crate::StorageBackend for StorageAdapter {
     fn stats(&self) -> crate::StorageStats {
-        self.inner.stats()
+        self.inner.borrow().stats()
     }
 
     fn clear_runtime(&mut self) {
-        self.inner.clear_runtime();
+        self.inner.borrow_mut().clear_runtime();
     }
 
     fn wipe_all(&mut self) -> Result<(), StorageError> {
-        self.inner.wipe_all()
+        self.inner.borrow_mut().wipe_all()
     }
 }

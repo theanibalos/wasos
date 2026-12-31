@@ -9,6 +9,7 @@ use wasos_protocol::{
 };
 
 pub(in crate::host) struct HostMediaAbiBridge<'a> {
+    pub(in crate::host) host: &'a crate::Host,
     pub(in crate::host) binding: Result<(VerifiedOrigin, NavGeneration), BlockError>,
     pub(in crate::host) playback: &'a mut MediaPlaybackState,
 }
@@ -117,6 +118,7 @@ impl MediaAbiBridge for HostMediaAbiBridge<'_> {
                 guest_lease: None,
                 last_leased_pts_ms: None,
                 next_guest_lease_id: 1,
+                remote: None,
                 source_file: Some(file),
             },
         );
@@ -125,6 +127,93 @@ impl MediaAbiBridge for HostMediaAbiBridge<'_> {
             .dirty_opens
             .push((pb_id, session, nav_gen, file));
         Ok(open_id)
+    }
+
+    fn open_url(&mut self, session: SessionId, url: &str) -> Result<u64, MediaError> {
+        const MAX_OPEN_MEDIA_SLOTS_PER_SESSION: usize = 4;
+        const MAX_OPEN_MEDIA_SLOTS_TOTAL: usize = 16;
+
+        let (origin, nav_gen) = self
+            .binding
+            .as_ref()
+            .map_err(|_| MediaError::StaleGeneration)?;
+        let nav_gen = *nav_gen;
+        super::streaming::authorize(origin, self.host.session_egress_mode(session), url)?;
+        if self.host.net.borrow().is_none() || self.host.https.borrow().is_none() {
+            return Err(MediaError::Unavailable);
+        }
+        if self.playback.dirty_url_opens.len() >= 16 {
+            return Err(MediaError::QuotaExceeded);
+        }
+        let session_count = self
+            .playback
+            .slots
+            .values()
+            .filter(|s| s.owner == session)
+            .count();
+        if session_count >= MAX_OPEN_MEDIA_SLOTS_PER_SESSION
+            || self.playback.slots.len() >= MAX_OPEN_MEDIA_SLOTS_TOTAL
+        {
+            return Err(MediaError::QuotaExceeded);
+        }
+        let pb_id = self.playback.next_id;
+        self.playback.next_id = self.playback.next_id.checked_add(1).unwrap_or(1);
+        let open_id = self.playback.next_open_token;
+        self.playback.next_open_token = self.playback.next_open_token.checked_add(1).unwrap_or(1);
+        self.playback.slots.insert(
+            pb_id,
+            MediaPlaybackSlot {
+                owner: session,
+                state: MediaStreamState::Opening,
+                generation: MediaGeneration(1),
+                nav_generation: nav_gen,
+                position_ms: 0,
+                clock_ms: 0,
+                paused: false,
+                volume_pct: 100,
+                width: 0,
+                height: 0,
+                duration_ms: None,
+                audio_format: None,
+                audio_stream: None,
+                plane_handles: None,
+                preview_handles: None,
+                guest_renders_video: false,
+                fixture: None,
+                last_presented_pts_ms: None,
+                pending_video: VecDeque::new(),
+                pending_video_bytes: 0,
+                pending_audio: VecDeque::new(),
+                pending_audio_bytes: 0,
+                frames_presented: 0,
+                frames_dropped_late: 0,
+                stale_outputs_rejected: 0,
+                video_bytes_copied: 0,
+                audio_bytes_copied: 0,
+                guest_lease: None,
+                last_leased_pts_ms: None,
+                next_guest_lease_id: 1,
+                remote: None,
+                source_file: None,
+            },
+        );
+        self.playback.open_handles.insert(open_id, (session, pb_id));
+        self.playback
+            .dirty_url_opens
+            .push((pb_id, session, nav_gen, url.to_owned()));
+        Ok(open_id)
+    }
+
+    fn decode_image(
+        &mut self,
+        session: SessionId,
+        encoded: &[u8],
+        w: u32,
+        h: u32,
+    ) -> Result<(u32, u32, Vec<u8>), MediaError> {
+        let media = self.host.media.borrow();
+        let decoder = media.as_ref().ok_or(MediaError::Unavailable)?.1.as_ref();
+        super::images::decode(&mut self.playback.images, session, decoder, encoded, w, h)
     }
 
     fn info(&self, session: SessionId, handle: u64) -> Result<MediaAbiInfo, MediaError> {
@@ -172,6 +261,10 @@ impl MediaAbiBridge for HostMediaAbiBridge<'_> {
             .ok_or(MediaError::DecoderNotFound)?;
         if slot.owner != session {
             return Err(MediaError::WrongOwner);
+        }
+        if slot.state == MediaStreamState::Opening {
+            slot.paused = paused;
+            return Ok(());
         }
         if slot.paused != paused {
             slot.position_ms = slot.clock_ms;
@@ -257,6 +350,9 @@ impl MediaAbiBridge for HostMediaAbiBridge<'_> {
             .ok_or(MediaError::DecoderNotFound)?;
         if slot.owner != session {
             return Err(MediaError::WrongOwner);
+        }
+        if slot.state == MediaStreamState::Opening {
+            return Err(MediaError::InvalidState);
         }
         slot.generation = slot.generation.next();
         slot.position_ms = position_ms;

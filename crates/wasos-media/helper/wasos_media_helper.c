@@ -23,6 +23,10 @@
 #include <libavutil/mem.h>
 #include <libavutil/opt.h>
 #include <libswresample/swresample.h>
+#include <libswscale/swscale.h>
+#include <jpeglib.h>
+#include <setjmp.h>
+#include <webp/decode.h>
 
 #if LIBAVUTIL_VERSION_MAJOR >= 58
 #define WASOS_FRAME_DURATION(f) ((f)->duration)
@@ -72,6 +76,8 @@
 #define TAG_VIDEO_FRAME_SHM_OK 25u
 #define TAG_SEEK 26u
 #define TAG_SEEK_OK 27u
+#define TAG_DECODE_IMAGE 28u
+#define TAG_IMAGE_OK 29u
 #define MEDIA_SHM_FD 3
 #define SEEK_PAYLOAD_BYTES 8u
 
@@ -662,6 +668,8 @@ typedef struct {
     AVPacket *pkt;
     AVFrame *frame;
     AVFrame *sw_frame;
+    struct SwsContext *sws_ctx;
+    enum AVPixelFormat sws_src_fmt;
     uint8_t *out_buf;
     size_t out_buf_cap;
     uint8_t *shm_ptr;
@@ -740,6 +748,9 @@ static void video_session_close(VideoSession *vs) {
     if (vs->sw_frame) {
         av_frame_free(&vs->sw_frame);
     }
+    if (vs->sws_ctx) {
+        sws_freeContext(vs->sws_ctx);
+    }
     if (vs->frame) {
         av_frame_free(&vs->frame);
     }
@@ -761,6 +772,7 @@ static void video_session_close(VideoSession *vs) {
     }
     memset(vs, 0, sizeof(*vs));
     vs->hw_pix_fmt = AV_PIX_FMT_NONE;
+    vs->sws_src_fmt = AV_PIX_FMT_NONE;
 }
 
 static int yuv420p_frame_bytes(uint32_t w, uint32_t h, uint32_t *out_bytes) {
@@ -1036,13 +1048,6 @@ static int handle_next_video_frame(VideoSession *vs, uint64_t corr, uint32_t ple
                 WASOS_FRAME_DURATION(vs->sw_frame) = WASOS_FRAME_DURATION(raw);
                 f = vs->sw_frame;
             }
-            if (f->format != AV_PIX_FMT_YUV420P
-                && f->format != AV_PIX_FMT_YUVJ420P
-                && f->format != AV_PIX_FMT_NV12) {
-                av_frame_unref(raw);
-                if (f == vs->sw_frame) av_frame_unref(vs->sw_frame);
-                return send_err(corr, HELPER_ERR_UNSUPPORTED);
-            }
             if (f->width <= 0 || f->height <= 0
                 || (uint32_t)f->width != vs->width
                 || (uint32_t)f->height != vs->height
@@ -1085,7 +1090,7 @@ static int handle_next_video_frame(VideoSession *vs, uint64_t corr, uint32_t ple
                         v_row[c] = uv_row[c * 2u + 1u];
                     }
                 }
-            } else {
+            } else if (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P) {
                 if (!f->data[0] || !f->data[1] || !f->data[2]
                     || f->linesize[0] < (int)w
                     || f->linesize[1] < (int)cw
@@ -1102,6 +1107,40 @@ static int handle_next_video_frame(VideoSession *vs, uint64_t corr, uint32_t ple
                 }
                 for (uint32_t r = 0; r < ch; r++) {
                     memcpy(dst + v_off + (size_t)r * cw, f->data[2] + (size_t)r * (size_t)f->linesize[2], cw);
+                }
+            } else {
+                enum AVPixelFormat src_fmt = (enum AVPixelFormat)f->format;
+                if (!vs->sws_ctx || vs->sws_src_fmt != src_fmt) {
+                    vs->sws_ctx = sws_getCachedContext(
+                        vs->sws_ctx,
+                        (int)w, (int)h, src_fmt,
+                        (int)w, (int)h, AV_PIX_FMT_YUV420P,
+                        SWS_BILINEAR, NULL, NULL, NULL
+                    );
+                    vs->sws_src_fmt = src_fmt;
+                }
+                if (!vs->sws_ctx) {
+                    av_frame_unref(raw);
+                    if (f == vs->sw_frame) av_frame_unref(vs->sw_frame);
+                    return send_err(corr, HELPER_ERR_UNSUPPORTED);
+                }
+                uint8_t *dst_planes[4] = {
+                    dst + y_off,
+                    dst + u_off,
+                    dst + v_off,
+                    NULL,
+                };
+                int dst_stride[4] = { (int)w, (int)cw, (int)cw, 0 };
+                int scaled = sws_scale(
+                    vs->sws_ctx,
+                    (const uint8_t *const *)f->data, f->linesize,
+                    0, (int)h,
+                    dst_planes, dst_stride
+                );
+                if (scaled <= 0) {
+                    av_frame_unref(raw);
+                    if (f == vs->sw_frame) av_frame_unref(vs->sw_frame);
+                    return send_err(corr, HELPER_ERR_IO);
                 }
             }
 
@@ -1734,6 +1773,200 @@ static int handle_release_audio_frame(
     return send_frame(TAG_RELEASE_OK, corr, NULL, 0);
 }
 
+typedef struct {
+    struct jpeg_error_mgr pub;
+    jmp_buf env;
+} WasosJpegErrorMgr;
+
+static void wasos_jpeg_error_exit(j_common_ptr cinfo) {
+    WasosJpegErrorMgr *err = (WasosJpegErrorMgr *)cinfo->err;
+    longjmp(err->env, 1);
+}
+
+static int decode_jpeg_rgba(
+    const uint8_t *src,
+    size_t src_len,
+    uint32_t max_w,
+    uint32_t max_h,
+    uint32_t max_out_bytes,
+    uint32_t *out_w,
+    uint32_t *out_h,
+    uint8_t **out_rgba,
+    uint32_t *out_rgba_len
+) {
+    struct jpeg_decompress_struct cinfo;
+    WasosJpegErrorMgr jerr;
+    uint8_t *volatile rgba = NULL;
+    uint8_t *volatile row_buf = NULL;
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = wasos_jpeg_error_exit;
+    if (setjmp(jerr.env)) {
+        free(row_buf);
+        free(rgba);
+        jpeg_destroy_decompress(&cinfo);
+        return HELPER_ERR_FORMAT;
+    }
+    jpeg_create_decompress(&cinfo);
+    jpeg_mem_src(&cinfo, src, (unsigned long)src_len);
+    if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK) {
+        jpeg_destroy_decompress(&cinfo);
+        return HELPER_ERR_FORMAT;
+    }
+    cinfo.out_color_space = JCS_RGB;
+    jpeg_calc_output_dimensions(&cinfo);
+    uint32_t w = (uint32_t)cinfo.output_width;
+    uint32_t h = (uint32_t)cinfo.output_height;
+    if (w == 0 || h == 0 || w > max_w || h > max_h) {
+        jpeg_destroy_decompress(&cinfo);
+        return HELPER_ERR_DIMENSIONS;
+    }
+    uint64_t total = (uint64_t)w * (uint64_t)h * 4u;
+    if (total == 0 || total > max_out_bytes) {
+        jpeg_destroy_decompress(&cinfo);
+        return HELPER_ERR_QUOTA;
+    }
+    if (!jpeg_start_decompress(&cinfo) || cinfo.output_width != w ||
+        cinfo.output_height != h || cinfo.output_components != 3) {
+        jpeg_destroy_decompress(&cinfo);
+        return HELPER_ERR_FORMAT;
+    }
+    rgba = (uint8_t *)malloc((size_t)total);
+    row_buf = (uint8_t *)malloc((size_t)w * 3u);
+    if (!rgba || !row_buf) {
+        free(row_buf);
+        free(rgba);
+        jpeg_destroy_decompress(&cinfo);
+        return HELPER_ERR_QUOTA;
+    }
+    for (uint32_t y = 0; y < h; y++) {
+        JSAMPROW row_ptr = row_buf;
+        if (jpeg_read_scanlines(&cinfo, &row_ptr, 1) != 1) {
+            free(row_buf);
+            free(rgba);
+            jpeg_destroy_decompress(&cinfo);
+            return HELPER_ERR_FORMAT;
+        }
+        uint8_t *dst = rgba + (size_t)y * (size_t)w * 4u;
+        for (uint32_t x = 0; x < w; x++) {
+            dst[x * 4u + 0u] = row_buf[x * 3u + 0u];
+            dst[x * 4u + 1u] = row_buf[x * 3u + 1u];
+            dst[x * 4u + 2u] = row_buf[x * 3u + 2u];
+            dst[x * 4u + 3u] = 255u;
+        }
+    }
+    (void)jpeg_finish_decompress(&cinfo);
+    jpeg_destroy_decompress(&cinfo);
+    free(row_buf);
+    *out_w = w;
+    *out_h = h;
+    *out_rgba = rgba;
+    *out_rgba_len = (uint32_t)total;
+    return 0;
+}
+
+static int decode_webp_rgba(
+    const uint8_t *src,
+    size_t src_len,
+    uint32_t max_w,
+    uint32_t max_h,
+    uint32_t max_out_bytes,
+    uint32_t *out_w,
+    uint32_t *out_h,
+    uint8_t **out_rgba,
+    uint32_t *out_rgba_len
+) {
+    int iw = 0, ih = 0;
+    if (!WebPGetInfo(src, src_len, &iw, &ih) || iw <= 0 || ih <= 0) {
+        return HELPER_ERR_FORMAT;
+    }
+    uint32_t w = (uint32_t)iw;
+    uint32_t h = (uint32_t)ih;
+    if (w > max_w || h > max_h) {
+        return HELPER_ERR_DIMENSIONS;
+    }
+    uint64_t total = (uint64_t)w * (uint64_t)h * 4u;
+    if (total == 0 || total > max_out_bytes) {
+        return HELPER_ERR_QUOTA;
+    }
+    uint8_t *rgba = (uint8_t *)malloc((size_t)total);
+    if (!rgba) {
+        return HELPER_ERR_QUOTA;
+    }
+    if (!WebPDecodeRGBAInto(src, src_len, rgba, (size_t)total, (int)(w * 4u))) {
+        free(rgba);
+        return HELPER_ERR_FORMAT;
+    }
+    *out_w = w;
+    *out_h = h;
+    *out_rgba = rgba;
+    *out_rgba_len = (uint32_t)total;
+    return 0;
+}
+
+/*
+ * Payload de entrada (`TAG_DECODE_IMAGE`):
+ *   [0..4)  max_width (u32 LE)
+ *   [4..8)  max_height (u32 LE)
+ *   [8..12) encoded_len (u32 LE)
+ *   [12..)  bytes JPEG o WebP
+ *
+ * Payload de salida (`TAG_IMAGE_OK`):
+ *   [0..4)  width (u32 LE)
+ *   [4..8)  height (u32 LE)
+ *   [8..12) rgba_len (u32 LE)
+ *   [12..)  píxeles RGBA8 (width * height * 4)
+ */
+static int handle_decode_image(uint64_t corr, const uint8_t *payload, uint32_t plen, uint32_t max_payload) {
+    const uint32_t hdr_bytes = 12u;
+    if (plen < hdr_bytes) {
+        return send_err(corr, HELPER_ERR_INVALID);
+    }
+    uint32_t max_w = get_u32_le(payload + 0);
+    uint32_t max_h = get_u32_le(payload + 4);
+    uint32_t enc_len = get_u32_le(payload + 8);
+    if (max_w == 0 || max_h == 0 || max_w > 4096u || max_h > 4096u) {
+        return send_err(corr, HELPER_ERR_DIMENSIONS);
+    }
+    if (enc_len == 0 || enc_len > plen - hdr_bytes) {
+        return send_err(corr, HELPER_ERR_INVALID);
+    }
+    if (max_payload <= hdr_bytes) {
+        return send_err(corr, HELPER_ERR_QUOTA);
+    }
+    const uint8_t *enc = payload + hdr_bytes;
+    uint32_t max_out_bytes = max_payload - hdr_bytes;
+    uint32_t w = 0, h = 0, rgba_len = 0;
+    uint8_t *rgba = NULL;
+    int err = HELPER_ERR_UNSUPPORTED;
+
+    if (enc_len >= 3u && enc[0] == 0xFFu && enc[1] == 0xD8u && enc[2] == 0xFFu) {
+        err = decode_jpeg_rgba(enc, (size_t)enc_len, max_w, max_h, max_out_bytes, &w, &h, &rgba, &rgba_len);
+    } else if (enc_len >= 12u
+        && memcmp(enc, "RIFF", 4) == 0
+        && memcmp(enc + 8, "WEBP", 4) == 0) {
+        err = decode_webp_rgba(enc, (size_t)enc_len, max_w, max_h, max_out_bytes, &w, &h, &rgba, &rgba_len);
+    }
+    if (err != 0) {
+        free(rgba);
+        return send_err(corr, (uint32_t)err);
+    }
+
+    uint32_t out_len = hdr_bytes + rgba_len;
+    uint8_t *reply = (uint8_t *)malloc((size_t)out_len);
+    if (!reply) {
+        free(rgba);
+        return send_err(corr, HELPER_ERR_QUOTA);
+    }
+    put_u32_le(reply + 0, w);
+    put_u32_le(reply + 4, h);
+    put_u32_le(reply + 8, rgba_len);
+    memcpy(reply + hdr_bytes, rgba, (size_t)rgba_len);
+    free(rgba);
+    int rc = send_frame(TAG_IMAGE_OK, corr, reply, out_len);
+    free(reply);
+    return rc;
+}
+
 int main(void) {
     av_log_set_level(AV_LOG_QUIET);
 
@@ -1824,6 +2057,12 @@ int main(void) {
             }
         } else if (hdr.tag == TAG_SEEK && greeted) {
             int rc = handle_seek(&vs, &as, hdr.correlation, payload, hdr.payload_len);
+            free(payload);
+            if (rc != 0) {
+                break;
+            }
+        } else if (hdr.tag == TAG_DECODE_IMAGE && greeted) {
+            int rc = handle_decode_image(hdr.correlation, payload, hdr.payload_len, max_payload);
             free(payload);
             if (rc != 0) {
                 break;

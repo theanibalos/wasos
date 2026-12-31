@@ -3,7 +3,11 @@ mod gpu_dispatch;
 mod media_dispatch;
 mod net_dispatch;
 
+use super::SharedProvider;
 use crate::Host;
+use crate::host::abi_cleanup::ProcessInstanceResources;
+use std::cell::RefCell;
+use std::rc::Rc;
 use wasos_protocol::DuplicateProvider;
 
 // Observación local de la frontera del worker. No viaja por la ABI.
@@ -22,31 +26,26 @@ impl Host {
 
 impl Host {
     pub fn install_abi(&self) -> Result<(), DuplicateProvider> {
-        self.install_abi_backend(
-            Box::new(AbiAdapter {
-                inner: wasos_worker::AbiManager::default(),
-            }),
-            wasos_worker::AbiManager::default(),
-        )
+        let (inner, provider) = SharedProvider::new(wasos_worker::AbiManager::default());
+        self.install_abi_backend(Box::new(AbiAdapter { inner }), provider)
     }
 
     pub fn install_abi_with_limits(
         &self,
         limits: wasos_protocol::AbiLimits,
     ) -> Result<(), wasos_protocol::AbiError> {
-        let mgr = wasos_worker::AbiManager::with_limits(limits)?;
-        let provider = wasos_worker::AbiManager::with_limits(limits)?;
-        self.install_abi_backend(Box::new(AbiAdapter { inner: mgr }), provider)
+        let (inner, provider) = SharedProvider::new(wasos_worker::AbiManager::with_limits(limits)?);
+        self.install_abi_backend(Box::new(AbiAdapter { inner }), provider)
             .map_err(|_| wasos_protocol::AbiError::Unavailable)
     }
 
     pub fn install_abi_process(&self) -> Result<(), DuplicateProvider> {
         let bin = abi_child_binary();
-        let mgr = wasos_worker::ProcessAbiManager::new(bin.clone(), ["--abi-child"]);
-        let provider = wasos_worker::ProcessAbiManager::new(bin, ["--abi-child"]);
+        let (inner, provider) =
+            SharedProvider::new(wasos_worker::ProcessAbiManager::new(bin, ["--abi-child"]));
         self.install_abi_backend(
             Box::new(ProcessAbiAdapter {
-                inner: mgr,
+                inner,
                 owned: std::collections::BTreeMap::new(),
             }),
             provider,
@@ -58,11 +57,11 @@ impl Host {
         let bin = resolve_abi_child_binary_for_third_party(&exe)?;
         wasos_worker::check_abi_child_protocol_version(&bin)
             .map_err(|_| "wasos-abi-child incompatible")?;
-        let mgr = wasos_worker::ProcessAbiManager::new(bin.clone(), ["--abi-child"]);
-        let provider = wasos_worker::ProcessAbiManager::new(bin, ["--abi-child"]);
+        let (inner, provider) =
+            SharedProvider::new(wasos_worker::ProcessAbiManager::new(bin, ["--abi-child"]));
         self.install_abi_backend(
             Box::new(ProcessAbiAdapter {
-                inner: mgr,
+                inner,
                 owned: std::collections::BTreeMap::new(),
             }),
             provider,
@@ -75,12 +74,14 @@ impl Host {
         limits: wasos_protocol::AbiLimits,
     ) -> Result<(), wasos_protocol::AbiError> {
         let bin = abi_child_binary();
-        let mgr =
-            wasos_worker::ProcessAbiManager::with_limits(bin.clone(), ["--abi-child"], limits)?;
-        let provider = wasos_worker::ProcessAbiManager::with_limits(bin, ["--abi-child"], limits)?;
+        let (inner, provider) = SharedProvider::new(wasos_worker::ProcessAbiManager::with_limits(
+            bin,
+            ["--abi-child"],
+            limits,
+        )?);
         self.install_abi_backend(
             Box::new(ProcessAbiAdapter {
-                inner: mgr,
+                inner,
                 owned: std::collections::BTreeMap::new(),
             }),
             provider,
@@ -187,110 +188,6 @@ fn format_ws_url(url: &wasos_protocol::WsUrl) -> String {
         format!("{scheme}://{host}{}", url.path_and_query())
     } else {
         format!("{scheme}://{host}:{}{}", url.port(), url.path_and_query())
-    }
-}
-
-struct ProcessInstanceResources {
-    owner: wasos_protocol::SessionId,
-    gpu_handles: Vec<wasos_protocol::GpuHandle>,
-    video_planes: std::collections::BTreeMap<u64, [wasos_protocol::GpuHandle; 3]>,
-    reads: Vec<wasos_protocol::ReadRequestId>,
-    audio_streams: Vec<wasos_protocol::AudioStreamId>,
-    fetches: Vec<wasos_protocol::FetchRequestId>,
-    ws_channels: Vec<wasos_protocol::WsChannelId>,
-    local_listeners: Vec<wasos_protocol::LocalListenerId>,
-    local_conns: Vec<wasos_protocol::LocalConnId>,
-    file_handles: Vec<wasos_protocol::FileHandle>,
-    dir_handles: Vec<wasos_protocol::DirHandle>,
-    had_pending_pick: bool,
-    had_pending_dir_pick: bool,
-    media_handles: Vec<u64>,
-}
-
-impl ProcessInstanceResources {
-    fn new(owner: wasos_protocol::SessionId) -> Self {
-        Self {
-            owner,
-            gpu_handles: Vec::new(),
-            video_planes: Default::default(),
-            reads: Vec::new(),
-            audio_streams: Vec::new(),
-            fetches: Vec::new(),
-            ws_channels: Vec::new(),
-            local_listeners: Vec::new(),
-            local_conns: Vec::new(),
-            file_handles: Vec::new(),
-            dir_handles: Vec::new(),
-            had_pending_pick: false,
-            had_pending_dir_pick: false,
-            media_handles: Vec::new(),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn cleanup(
-        self,
-        gpu: Option<&mut dyn wasos_protocol::GpuBridge>,
-        resources: Option<&mut dyn wasos_protocol::ResourceBridge>,
-        audio: Option<&mut dyn wasos_protocol::AudioBridge>,
-        fetch: Option<&mut dyn wasos_protocol::FetchBridge>,
-        ws: Option<&mut dyn wasos_protocol::WsBridge>,
-        fs: Option<&mut dyn wasos_protocol::FsBridge>,
-        media: Option<&mut dyn wasos_protocol::MediaAbiBridge>,
-        local_server: Option<&mut dyn wasos_protocol::LocalServerBridge>,
-    ) {
-        if let Some(bridge) = local_server {
-            for c in self.local_conns.into_iter().rev() {
-                let _ = bridge.close_conn(self.owner, c);
-            }
-            for l in self.local_listeners.into_iter().rev() {
-                let _ = bridge.close_listener(self.owner, l);
-            }
-        }
-        if let Some(bridge) = media {
-            for h in self.media_handles.into_iter().rev() {
-                let _ = bridge.close(self.owner, h);
-            }
-        }
-        if let Some(bridge) = gpu {
-            for h in self.gpu_handles.into_iter().rev() {
-                let _ = bridge.destroy_handle(self.owner, h);
-            }
-        }
-        if let Some(bridge) = resources {
-            for req in self.reads.into_iter().rev() {
-                let _ = bridge.cancel_read(self.owner, req);
-            }
-        }
-        if let Some(bridge) = audio {
-            for s in self.audio_streams.into_iter().rev() {
-                let _ = bridge.close_stream(self.owner, s);
-            }
-        }
-        if let Some(bridge) = fetch {
-            for f in self.fetches.into_iter().rev() {
-                let _ = bridge.cancel_fetch(self.owner, f);
-            }
-        }
-        if let Some(bridge) = ws {
-            for c in self.ws_channels.into_iter().rev() {
-                let _ = bridge.close_ws(self.owner, c);
-            }
-        }
-        if let Some(bridge) = fs {
-            if self.had_pending_pick {
-                let _ = bridge.cancel_pick_file(self.owner);
-            }
-            if self.had_pending_dir_pick {
-                let _ = bridge.cancel_pick_dir(self.owner);
-            }
-            for d in self.dir_handles.into_iter().rev() {
-                let _ = bridge.revoke_dir(self.owner, d);
-            }
-            for h in self.file_handles.into_iter().rev() {
-                let _ = bridge.revoke_file(self.owner, h);
-            }
-        }
     }
 }
 
@@ -681,7 +578,7 @@ impl wasos_worker::abi_ipc::AbiRpcDispatcher
 }
 
 struct ProcessAbiAdapter {
-    inner: wasos_worker::ProcessAbiManager,
+    inner: Rc<RefCell<wasos_worker::ProcessAbiManager>>,
     owned: std::collections::BTreeMap<u64, ProcessInstanceResources>,
 }
 
@@ -690,7 +587,7 @@ impl crate::AbiBackend for ProcessAbiAdapter {
         &self,
         limits_override: Option<wasos_protocol::AbiLimits>,
     ) -> Result<[u8; 32], wasos_protocol::AbiError> {
-        let effective = limits_override.unwrap_or_else(|| self.inner.limits());
+        let effective = limits_override.unwrap_or_else(|| self.inner.borrow().limits());
         wasos_worker::aot_engine_fingerprint(&effective)
     }
 
@@ -730,16 +627,18 @@ impl crate::AbiBackend for ProcessAbiAdapter {
                 local_server: None,
                 tracked: &mut tracked,
             };
-            self.inner.spawn_with_limits_aot_and_dispatcher(
-                owner,
-                bytes,
-                width,
-                height,
-                limits_override,
-                precompiled,
-                capture_aot,
-                Some(&mut dispatcher),
-            )
+            self.inner
+                .borrow_mut()
+                .spawn_with_limits_aot_and_dispatcher(
+                    owner,
+                    bytes,
+                    width,
+                    height,
+                    limits_override,
+                    precompiled,
+                    capture_aot,
+                    Some(&mut dispatcher),
+                )
         };
         match res {
             Ok((id, artifact, aot_used)) => {
@@ -798,7 +697,7 @@ impl crate::AbiBackend for ProcessAbiAdapter {
                 local_server: local_server.as_deref_mut(),
                 tracked: &mut tracked,
             };
-            self.inner.step_frame_with_dispatcher(
+            self.inner.borrow_mut().step_frame_with_dispatcher(
                 caller,
                 id,
                 dt_ms,
@@ -807,7 +706,7 @@ impl crate::AbiBackend for ProcessAbiAdapter {
                 Some(&mut dispatcher),
             )
         };
-        if self.inner.child_pid(caller, id).is_some() {
+        if self.inner.borrow().child_pid(caller, id).is_some() {
             if owns_entry {
                 self.owned.insert(id.0, tracked);
             }
@@ -830,7 +729,7 @@ impl crate::AbiBackend for ProcessAbiAdapter {
         media: Option<&mut dyn wasos_protocol::MediaAbiBridge>,
         local_server: Option<&mut dyn wasos_protocol::LocalServerBridge>,
     ) -> Result<(), wasos_protocol::AbiError> {
-        let res = self.inner.destroy(caller, id);
+        let res = self.inner.borrow_mut().destroy(caller, id);
         let owns_entry = self
             .owned
             .get(&id.0)
@@ -845,19 +744,19 @@ impl crate::AbiBackend for ProcessAbiAdapter {
     }
 
     fn limits(&self) -> wasos_protocol::AbiLimits {
-        self.inner.limits()
+        self.inner.borrow().limits()
     }
 
     fn set_gamepad_states(&mut self, states: [wasos_protocol::GamepadSnapshot; 4]) {
-        self.inner.set_gamepad_states(states);
+        self.inner.borrow_mut().set_gamepad_states(states);
     }
 
     fn active_instances(&self) -> usize {
-        self.inner.active_instances()
+        self.inner.borrow().active_instances()
     }
 
     fn session_instances(&self, owner: wasos_protocol::SessionId) -> usize {
-        self.inner.session_instances(owner)
+        self.inner.borrow().session_instances(owner)
     }
 
     fn child_pid(
@@ -865,7 +764,7 @@ impl crate::AbiBackend for ProcessAbiAdapter {
         caller: wasos_protocol::SessionId,
         id: wasos_protocol::AbiInstanceId,
     ) -> Option<u32> {
-        self.inner.child_pid(caller, id)
+        self.inner.borrow().child_pid(caller, id)
     }
 
     fn reclaim_shared_slots(
@@ -873,22 +772,24 @@ impl crate::AbiBackend for ProcessAbiAdapter {
         caller: wasos_protocol::SessionId,
         id: wasos_protocol::AbiInstanceId,
     ) -> bool {
-        self.inner.reclaim_instance_shared_slots(caller, id)
+        self.inner
+            .borrow()
+            .reclaim_instance_shared_slots(caller, id)
     }
 
     fn close_session(&mut self, session: wasos_protocol::SessionId) {
         self.owned.retain(|_, entry| entry.owner != session);
-        self.inner.close_session(session);
+        self.inner.borrow_mut().close_session(session);
     }
 
     fn clear_all(&mut self) {
         self.owned.clear();
-        self.inner.clear_all();
+        self.inner.borrow_mut().clear_all();
     }
 }
 
 struct AbiAdapter {
-    inner: wasos_worker::AbiManager,
+    inner: Rc<RefCell<wasos_worker::AbiManager>>,
 }
 
 impl crate::AbiBackend for AbiAdapter {
@@ -896,7 +797,7 @@ impl crate::AbiBackend for AbiAdapter {
         &self,
         limits_override: Option<wasos_protocol::AbiLimits>,
     ) -> Result<[u8; 32], wasos_protocol::AbiError> {
-        let effective = limits_override.unwrap_or_else(|| self.inner.limits());
+        let effective = limits_override.unwrap_or_else(|| self.inner.borrow().limits());
         wasos_worker::aot_engine_fingerprint(&effective)
     }
 
@@ -920,24 +821,26 @@ impl crate::AbiBackend for AbiAdapter {
         storage: Option<&mut dyn wasos_protocol::StorageAbiBridge>,
     ) -> Result<(wasos_protocol::AbiInstanceId, Option<Vec<u8>>, bool), wasos_protocol::AbiError>
     {
-        self.inner.spawn_with_limits_aot_and_storage_bridge(
-            owner,
-            bytes,
-            width,
-            height,
-            limits_override,
-            precompiled,
-            capture_aot,
-            gpu,
-            resources,
-            audio,
-            fetch,
-            ws,
-            fs,
-            clipboard,
-            media,
-            storage,
-        )
+        self.inner
+            .borrow_mut()
+            .spawn_with_limits_aot_and_storage_bridge(
+                owner,
+                bytes,
+                width,
+                height,
+                limits_override,
+                precompiled,
+                capture_aot,
+                gpu,
+                resources,
+                audio,
+                fetch,
+                ws,
+                fs,
+                clipboard,
+                media,
+                storage,
+            )
     }
 
     fn step_frame(
@@ -959,7 +862,7 @@ impl crate::AbiBackend for AbiAdapter {
         local_server: Option<&mut dyn wasos_protocol::LocalServerBridge>,
         _activation: &std::cell::RefCell<crate::host::TurnActivation>,
     ) -> Result<wasos_protocol::AbiFrameReport, wasos_protocol::AbiError> {
-        self.inner.step_frame_with_local_server_bridge(
+        self.inner.borrow_mut().step_frame_with_local_server_bridge(
             caller,
             id,
             dt_ms,
@@ -991,7 +894,7 @@ impl crate::AbiBackend for AbiAdapter {
         media: Option<&mut dyn wasos_protocol::MediaAbiBridge>,
         local_server: Option<&mut dyn wasos_protocol::LocalServerBridge>,
     ) -> Result<(), wasos_protocol::AbiError> {
-        self.inner.destroy_with_local_server_bridge(
+        self.inner.borrow_mut().destroy_with_local_server_bridge(
             caller,
             id,
             gpu,
@@ -1006,27 +909,27 @@ impl crate::AbiBackend for AbiAdapter {
     }
 
     fn limits(&self) -> wasos_protocol::AbiLimits {
-        self.inner.limits()
+        self.inner.borrow().limits()
     }
 
     fn set_gamepad_states(&mut self, states: [wasos_protocol::GamepadSnapshot; 4]) {
-        self.inner.set_gamepad_states(states);
+        self.inner.borrow_mut().set_gamepad_states(states);
     }
 
     fn active_instances(&self) -> usize {
-        self.inner.active_instances()
+        self.inner.borrow().active_instances()
     }
 
     fn session_instances(&self, owner: wasos_protocol::SessionId) -> usize {
-        self.inner.session_instances(owner)
+        self.inner.borrow().session_instances(owner)
     }
 
     fn close_session(&mut self, session: wasos_protocol::SessionId) {
-        self.inner.close_session(session);
+        self.inner.borrow_mut().close_session(session);
     }
 
     fn clear_all(&mut self) {
-        self.inner.clear_all();
+        self.inner.borrow_mut().clear_all();
     }
 }
 

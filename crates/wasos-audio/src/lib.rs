@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod pump;
+pub use pump::AudioPump;
+
 mod system;
 pub use system::SystemAudioSink;
 
