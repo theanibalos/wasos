@@ -100,7 +100,7 @@ No dependas de estos atajos dentro de la app porque el host los intercepta:
 - `Ctrl+L` (barra de URL), `Ctrl+R` (recargar), `Ctrl+H` (diálogo del host)
 - `Ctrl+T` (nueva pestaña), `Ctrl+D` (duplicar pestaña), `Ctrl+W` (cerrar pestaña), `Ctrl+1`/`2`/`3` (cambiar pestaña)
 - `Ctrl+E` (selector de red), `Ctrl+B` (política de segundo plano)
-- `Ctrl+Shift+U` (toggle `wasi-lite` por pestaña), `Ctrl+Shift+X` (purgar caché AOT con modal de confirmación), `Ctrl+Shift+G` (toggle `Perfil GPU Compute (16 GiB)` por pestaña)
+- `Ctrl+Shift+U` (toggle `wasi-lite` por pestaña), `Ctrl+Shift+X` (purgar caché AOT con modal de confirmación), `Ctrl+Shift+G` (toggle `Perfil GPU Compute` dinámico por pestaña)
 - `F11` (pantalla completa), `Esc` (cerrar ventana)
 
 ## 5. Códigos de retorno y error frecuentes
@@ -158,7 +158,8 @@ Si tu aplicación carga recursos progresivamente mediante `.wasman`, abre la URL
 - **Shaders WGSL y Naga:** inicializa siempre variables locales, evita conversiones implícitas y comprueba que todos los handles (`shader`, `buffer`, `bind_group`, `pipeline`) sean `> 0`. `--gpu-child` valida con Naga y no emite error visible en pantalla si falla.
 - **No doble gamma:** en swapchains sRGB evita aplicar `pow(col, 1/2.2)` completo tras tone mapping ACES (lava negros y neón). Usa lineal o `~1.0/1.12`.
 - **Responsive obligatorio:** actualiza tamaño, aspecto de cámara/vídeo y hit-testing en `Event::Resize` (`kind = 8`). Para distinguir clic izquierdo/medio/derecho usa `input::poll_raw()` y lee `c` (`0`/`1`/`2`).
-- **Compute + Storage (`GP07` / `CMP01`–`CMP03`):** una grilla `64×48×64` con workgroups `4×4×4` equivale a `3 072` workgroups (cabe en el límite por defecto de `4 096`/frame). En niebla volumétrica dentro de un AABB usa decaimiento radial suave para ocultar los bordes de la caja. Con **`Ctrl+Shift+G`** (o desde el popover `Ctrl+I`) el usuario activa el **Perfil GPU Compute** (`16 GiB`/sesión, `24 GiB` global en 64-bit, `256 MiB`/buffer, `256` dispatches/frame). Mantén cada buffer `storage` en `<= 120 MiB` para respetar `max_storage_buffer_binding_size = 128 MiB` de `wgpu::Limits::default()`.
+- **Evitar `.data` llena de ceros (`.bss` vs `.data`):** `export_app!` guarda todo el `struct` de la app en un único `static`. Si mezclas un buffer grande inicializado a `0` (`fb: [0; W * H]`) con cualquier campo no-cero en `const fn new()`, LLVM vuelca **todo** el array en la sección `.data` del `.wasm` (p. ej. `1.2 MiB` de ceros para `640×480` en vez de `~8 KiB`). Inicializa `new()` **todo a cero** y asigna los valores iniciales en `App::init` (o usa `use_default_allocator!()` + `Vec` como en `sdk/template-alloc/`).
+- **Compute + Storage (`GP07` / `CMP01`–`CMP04`):** una grilla `64×48×64` con workgroups `4×4×4` equivale a `3 072` workgroups (cabe en el límite por defecto de `4 096`/frame). En niebla volumétrica dentro de un AABB usa decaimiento radial suave para ocultar los bordes de la caja. Con **`Ctrl+Shift+G`** (o desde el popover `Ctrl+I`) el usuario activa el **Perfil GPU Compute** dinámico (`85%` de la VRAM física detectada, mínimo `512 MiB`/sesión, respaldo estático `16 GiB`/sesión y `24 GiB` global en 64-bit si no se detecta VRAM, `256 MiB`/buffer, `256` dispatches/frame). Mantén cada buffer `storage` en `<= 120 MiB` para respetar `max_storage_buffer_binding_size = 128 MiB` de `wgpu::Limits::default()`.
 - **Carga cooperativa (`< 250 ms/frame`):** nunca reserves decenas de buffers grandes ni compiles 10+ pipelines WGSL dentro de un mismo `wasos_frame` ni en `wasos_init`. Divide la inicialización en una máquina de estados (p. ej. 1 slab/frame, 1 pipeline/frame, subida `gpu_upload_from_file` por bloques de `16 MiB`/frame).
 - **Formato GPU `0x82` e instancing (`GW06`):** si empaquetas lotes GPU a mano (sin `wasos_sdk::gpu::CommandBuffer`), usa cabecera `[0x82, payload_len_lo, payload_len_hi]` y codifica `count | (instances << 24)` en `Draw` (`6`) / `DrawIndexed` (`7`).
 - **`fs_pick_open` puede ser síncrono o asíncrono:** si devuelve `> 0`, ya es un `FileHandle` listo para usar; solo si devuelve `0` debes sondear `fs_pick_poll()`.
@@ -172,4 +173,5 @@ Si tu aplicación carga recursos progresivamente mediante `.wasman`, abre la URL
 - [ ] Maneja `Event::Resize` para aspecto, layout y hit-testing del puntero.
 - [ ] Si usa GPU/WGSL, comprueba handles `> 0`, divide cargas grandes en varios frames y ha sido verificada con `wasos-desktop --check app.wasm`.
 - [ ] Compila limpio con `cargo build --manifest-path sdk/Cargo.toml --target wasm32-unknown-unknown --release`.
+- [ ] `const fn new()` queda todo en ceros (o los buffers grandes viven en `Vec`) para no inflar la sección `.data` del `.wasm`.
 - [ ] Tamaño `.wasm <= 8 MiB` y memoria lineal `<= 64 MiB` (para funcionar con `AbiLimits::default()`; o documentar si requiere perfil pesado consentido).

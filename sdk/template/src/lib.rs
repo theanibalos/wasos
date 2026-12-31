@@ -21,11 +21,13 @@ struct TemplateApp {
 
 impl TemplateApp {
     const fn new() -> Self {
+        // Mantener `new()` todo en ceros para que LLVM coloque `fb` en `.bss`
+        // (0 bytes en el `.wasm` en lugar de ~256 KiB de ceros en `.data`).
         Self {
             fb: [0; W * H],
-            x: 120,
-            y: 70,
-            accent: rgba(64, 180, 255, 255),
+            x: 0,
+            y: 0,
+            accent: 0,
             clicks: 0,
         }
     }
@@ -33,6 +35,9 @@ impl TemplateApp {
 
 impl App for TemplateApp {
     fn init(&mut self, _width: u32, _height: u32) {
+        self.x = 120;
+        self.y = 70;
+        self.accent = rgba(64, 180, 255, 255);
         let _ = log("wasos-template iniciada con wasos-sdk");
         let mut saved = [0u8; 1];
         if storage::get("clicks", &mut saved) == 1 {
