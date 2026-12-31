@@ -257,8 +257,99 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Dibuja texto ASCII con una fuente bitmap compacta 3×5 sin heap ni dependencias.
+    ///
+    /// Las minúsculas se renderizan en mayúsculas. Caracteres no soportados se dibujan
+    /// como espacio. Si `scale == 0` no dibuja nada.
+    pub fn draw_text(&mut self, x: u32, y: u32, text: &str, scale: u32, color: u32) {
+        if scale == 0 {
+            return;
+        }
+        let step = scale.saturating_mul(4);
+        let mut cursor_x = x;
+        for byte in text.bytes() {
+            let ch = byte.to_ascii_uppercase();
+            if ch == b'\n' {
+                break;
+            }
+            let bits = glyph_3x5(ch);
+            if bits != 0 {
+                for row in 0..5u32 {
+                    let row_bits = (bits >> ((4 - row) * 3)) & 0b111;
+                    for col in 0..3u32 {
+                        if (row_bits >> (2 - col)) & 1 == 1 {
+                            self.fill_rect(
+                                cursor_x.saturating_add(col.saturating_mul(scale)),
+                                y.saturating_add(row.saturating_mul(scale)),
+                                scale,
+                                scale,
+                                color,
+                            );
+                        }
+                    }
+                }
+            }
+            cursor_x = cursor_x.saturating_add(step);
+            if cursor_x >= self.width {
+                break;
+            }
+        }
+    }
+
     pub fn present(&self) -> i32 {
         surface_present(self.pixels, self.width, self.height)
+    }
+}
+
+/// Mapa compacto 3×5 (15 bits por glifo, fila 0 en bits 14..12) para ASCII básico.
+const fn glyph_3x5(ch: u8) -> u16 {
+    match ch {
+        b'0' => 0b111_101_101_101_111,
+        b'1' => 0b010_110_010_010_111,
+        b'2' => 0b111_001_111_100_111,
+        b'3' => 0b111_001_111_001_111,
+        b'4' => 0b101_101_111_001_001,
+        b'5' => 0b111_100_111_001_111,
+        b'6' => 0b111_100_111_101_111,
+        b'7' => 0b111_001_001_010_010,
+        b'8' => 0b111_101_111_101_111,
+        b'9' => 0b111_101_111_001_111,
+        b'A' => 0b010_101_111_101_101,
+        b'B' => 0b110_101_110_101_110,
+        b'C' => 0b111_100_100_100_111,
+        b'D' => 0b110_101_101_101_110,
+        b'E' => 0b111_100_110_100_111,
+        b'F' => 0b111_100_110_100_100,
+        b'G' => 0b111_100_101_101_111,
+        b'H' => 0b101_101_111_101_101,
+        b'I' => 0b111_010_010_010_111,
+        b'J' => 0b001_001_001_101_111,
+        b'K' => 0b101_101_110_101_101,
+        b'L' => 0b100_100_100_100_111,
+        b'M' => 0b101_111_111_101_101,
+        b'N' => 0b111_101_101_101_101,
+        b'O' => 0b111_101_101_101_111,
+        b'P' => 0b111_101_111_100_100,
+        b'Q' => 0b111_101_101_111_001,
+        b'R' => 0b110_101_110_101_101,
+        b'S' => 0b111_100_111_001_111,
+        b'T' => 0b111_010_010_010_010,
+        b'U' => 0b101_101_101_101_111,
+        b'V' => 0b101_101_101_101_010,
+        b'W' => 0b101_101_111_111_101,
+        b'X' => 0b101_101_010_101_101,
+        b'Y' => 0b101_101_010_010_010,
+        b'Z' => 0b111_001_010_100_111,
+        b':' => 0b000_010_000_010_000,
+        b'-' => 0b000_000_111_000_000,
+        b'+' => 0b000_010_111_010_000,
+        b'.' => 0b000_000_000_000_010,
+        b'!' => 0b010_010_010_000_010,
+        b'/' => 0b001_001_010_100_100,
+        b'_' => 0b000_000_000_000_111,
+        b'%' => 0b101_001_010_100_101,
+        b'?' => 0b110_001_010_000_010,
+        _ => 0,
     }
 }
 
