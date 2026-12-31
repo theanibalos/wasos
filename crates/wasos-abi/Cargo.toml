@@ -1,0 +1,8 @@
+[package]
+name = "wasos-abi"
+version = "0.1.0"
+edition = "2024"
+description = "Contrato ABI compartido (#![no_std], 0 deps, 0 unsafe) para wasos_v1"
+license = "MIT OR Apache-2.0"
+
+[dependencies]

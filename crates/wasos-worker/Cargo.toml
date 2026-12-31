@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+wasos-abi = { path = "../wasos-abi" }
 wasos-protocol = { path = "../wasos-protocol", version = "0.2" }
 wasmtime = { version = "51", default-features = false, features = ["runtime", "std", "cranelift", "threads"] }
 wasmparser = { version = "0.264", default-features = false, features = ["std", "validate", "simd"] }

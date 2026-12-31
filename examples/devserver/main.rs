@@ -10,18 +10,12 @@ fn panic(_: &PanicInfo) -> ! {
 
 // Imports mínimos de wasos_v0: solo superficie 2D, entrada, log y servicio local 127.0.0.1.
 // Cero imports de fs_*, storage_*, fetch_*, ws_* o nav_request.
-#[link(wasm_import_module = "wasos_v0")]
-unsafe extern "C" {
-    fn surface_present(ptr: i32, width: i32, height: i32) -> i32;
-    fn input_poll(out_ptr: i32) -> i32;
-    fn log(ptr: i32, len: i32) -> i32;
-    fn local_listen(host_ptr: i32, host_len: i32, port: i32) -> i64;
-    fn local_accept(listener_id: i64) -> i64;
-    fn local_recv(conn_id: i64, out_ptr: i32, out_cap: i32) -> i32;
-    fn local_send(conn_id: i64, ptr: i32, len: i32) -> i32;
-    fn local_close_conn(conn_id: i64) -> i32;
-    fn local_close_listener(listener_id: i64) -> i32;
-}
+#[path = "../abi_v1.rs"]
+mod abi_v1;
+use abi_v1::{
+    input_poll, local_accept, local_close_conn, local_close_listener, local_listen, local_recv,
+    local_send, log, surface_present,
+};
 
 const BIND_HOST: &[u8] = b"127.0.0.1";
 const DEFAULT_PORT: i32 = 7788;

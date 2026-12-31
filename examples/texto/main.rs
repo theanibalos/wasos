@@ -8,21 +8,12 @@ fn panic(_: &PanicInfo) -> ! {
     loop {}
 }
 
-#[link(wasm_import_module = "wasos_v0")]
-unsafe extern "C" {
-    fn surface_present(ptr: i32, width: i32, height: i32) -> i32;
-    fn input_poll(out_ptr: i32) -> i32;
-    fn log(ptr: i32, len: i32) -> i32;
-    fn fs_pick_open(rights: i32) -> i64;
-    fn fs_pick_poll() -> i64;
-    fn fs_read(handle: i64, offset: i64, out_ptr: i32, out_cap: i32) -> i32;
-    fn fs_write(handle: i64, ptr: i32, len: i32) -> i32;
-    fn fs_close(handle: i64) -> i32;
-    fn clipboard_read(out_ptr: i32, out_cap: i32) -> i32;
-    fn clipboard_write(ptr: i32, len: i32) -> i32;
-    fn storage_get(key_ptr: i32, key_len: i32, out_ptr: i32, out_cap: i32) -> i32;
-    fn storage_set(key_ptr: i32, key_len: i32, val_ptr: i32, val_len: i32) -> i32;
-}
+#[path = "../abi_v1.rs"]
+mod abi_v1;
+use abi_v1::{
+    clipboard_read, clipboard_write, fs_close, fs_pick_open, fs_pick_poll, fs_read, fs_write,
+    input_poll, log, storage_get, storage_set, surface_present,
+};
 
 const MAX_W: usize = 1024;
 const MAX_H: usize = 768;

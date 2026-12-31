@@ -8,7 +8,7 @@ fn panic(_: &PanicInfo) -> ! {
     loop {}
 }
 
-#[link(wasm_import_module = "wasos_v0")]
+#[link(wasm_import_module = "wasos_v1")]
 unsafe extern "C" {
     fn surface_present(ptr: i32, width: i32, height: i32) -> i32;
     fn input_poll(out_ptr: i32) -> i32;

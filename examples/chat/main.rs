@@ -8,37 +8,14 @@ fn panic(_: &PanicInfo) -> ! {
     loop {}
 }
 
-#[link(wasm_import_module = "wasos_v0")]
-unsafe extern "C" {
-    fn surface_present(ptr: i32, width: i32, height: i32) -> i32;
-    fn input_poll(out_ptr: i32) -> i32;
-    fn log(ptr: i32, len: i32) -> i32;
-    fn fs_pick_open(rights: i32) -> i64;
-    fn fs_pick_poll() -> i64;
-    fn fs_read(handle: i64, offset: i64, out_ptr: i32, out_cap: i32) -> i32;
-    fn fs_close(handle: i64) -> i32;
-    fn gpu_create_buffer(usage: i32, size: i32) -> i32;
-    fn gpu_write_buffer(handle: i32, offset: i32, ptr: i32, len: i32) -> i32;
-    fn gpu_upload_from_file(
-        file_handle: i64,
-        file_offset: i64,
-        gpu_buffer: i32,
-        gpu_offset: i32,
-        len: i32,
-    ) -> i32;
-    fn gpu_read_buffer(handle: i32, offset: i32, out_ptr: i32, len: i32) -> i32;
-    fn gpu_create_bind_group(entries_ptr: i32, entry_count: i32) -> i32;
-    fn gpu_create_shader(ptr: i32, len: i32) -> i32;
-    fn gpu_create_compute_pipeline(
-        shader: i32,
-        entry_ptr: i32,
-        entry_len: i32,
-        bind_groups_ptr: i32,
-        bind_group_count: i32,
-    ) -> i32;
-    fn gpu_submit(ptr: i32, len: i32) -> i32;
-    fn gpu_destroy(handle: i32) -> i32;
-}
+#[path = "../abi_v1.rs"]
+mod abi_v1;
+use abi_v1::{
+    fs_close, fs_pick_open, fs_pick_poll, fs_read, gpu_create_bind_group, gpu_create_buffer,
+    gpu_create_compute_pipeline, gpu_create_shader, gpu_destroy, gpu_read_buffer,
+    gpu_submit_v0 as gpu_submit, gpu_upload_from_file, gpu_write_buffer, input_poll, log,
+    surface_present,
+};
 
 const FB_W: usize = 1024;
 const FB_H: usize = 768;

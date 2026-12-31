@@ -69,7 +69,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
 
 | Dominio | Pruebas |
 | --- | --- |
-| `abi` | `crates/wasos-app/tests/abi.rs`, `crates/wasos-app/tests/abi_cleanup_rh16.rs`, `crates/wasos-app/tests/abi_process.rs`, `crates/wasos-app/tests/abi_process/`, `crates/wasos-protocol/tests/abi.rs`, `crates/wasos-worker/src/abi/tests.rs`, `crates/wasos-worker/tests/` |
+| `abi` | `crates/wasos-app/tests/abi.rs`, `crates/wasos-app/tests/abi_cleanup_rh16.rs`, `crates/wasos-app/tests/abi_process.rs`, `crates/wasos-app/tests/abi_process/`, `crates/wasos-protocol/tests/abi.rs`, `crates/wasos-worker/src/abi/tests.rs`, `crates/wasos-worker/src/abi/v1/tests.rs`, `crates/wasos-worker/tests/` |
 | `audio` | `crates/wasos-app/tests/audio.rs`, `crates/wasos-audio/tests/`, `crates/wasos-protocol/tests/audio.rs` |
 | `blocks` | `crates/wasos-app/tests/blocks.rs`, `crates/wasos-blocks/tests/`, `crates/wasos-protocol/tests/blocks.rs` |
 | `cache` | `crates/wasos-app/tests/cache.rs`, `crates/wasos-cache/tests/`, `crates/wasos-protocol/tests/cache.rs` |

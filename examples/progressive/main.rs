@@ -8,16 +8,9 @@ fn panic(_: &PanicInfo) -> ! {
     loop {}
 }
 
-#[link(wasm_import_module = "wasos_v0")]
-unsafe extern "C" {
-    fn surface_present(ptr: i32, width: i32, height: i32) -> i32;
-    fn input_poll(out_ptr: i32) -> i32;
-    fn resource_info(index: i32, out_ptr: i32) -> i32;
-    fn resource_read_start(res_id: i64, offset: i64, len: i32) -> i64;
-    fn resource_read_poll(req_id: i64, out_ptr: i32, out_cap: i32) -> i32;
-    #[allow(dead_code)]
-    fn resource_read_cancel(req_id: i64) -> i32;
-}
+#[path = "../abi_v1.rs"]
+mod abi_v1;
+use abi_v1::{input_poll, resource_info, resource_read_poll, resource_read_start, surface_present};
 
 const WIDTH: usize = 160;
 const HEIGHT: usize = 100;

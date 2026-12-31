@@ -563,8 +563,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasos-abi"
+version = "0.1.0"
+
+[[package]]
 name = "wasos-sdk"
 version = "0.2.7-beta"
+dependencies = [
+ "wasos-abi",
+]
 
 [[package]]
 name = "web-sys"

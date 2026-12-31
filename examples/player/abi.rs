@@ -1,57 +1,18 @@
-//! Imports `wasos_v0`, constantes y utilidades binarias de bajo nivel.
+//! Imports `wasos_v1`, constantes y utilidades binarias de bajo nivel.
 
 use core::cell::UnsafeCell;
 
-#[link(wasm_import_module = "wasos_v0")]
-unsafe extern "C" {
-    pub fn surface_present(ptr: i32, width: i32, height: i32) -> i32;
-    pub fn input_poll(out_ptr: i32) -> i32;
-    pub fn log(ptr: i32, len: i32) -> i32;
-    pub fn gpu_create_buffer(usage: i32, size: i32) -> i32;
-    pub fn gpu_write_buffer(handle: i32, offset: i32, ptr: i32, len: i32) -> i32;
-    pub fn gpu_create_texture(width: i32, height: i32, format: i32) -> i32;
-    pub fn gpu_write_texture(handle: i32, bytes_per_row: i32, ptr: i32, len: i32) -> i32;
-    pub fn gpu_create_texture_pipeline(
-        shader: i32,
-        layout: i32,
-        flags: i32,
-        planes_ptr: i32,
-        plane_count: i32,
-    ) -> i32;
-    pub fn gpu_create_shader(ptr: i32, len: i32) -> i32;
-    pub fn gpu_submit(ptr: i32, len: i32) -> i32;
-    pub fn gpu_destroy(handle: i32) -> i32;
-    pub fn resource_info(index: i32, out_ptr: i32) -> i32;
-    pub fn resource_read_start(res_id: i64, offset: i64, len: i32) -> i64;
-    pub fn resource_read_poll(req_id: i64, out_ptr: i32, out_cap: i32) -> i32;
-    pub fn resource_read_cancel(req_id: i64) -> i32;
-    pub fn audio_open(
-        sample_rate_hz: i32,
-        channels: i32,
-        sample_format: i32,
-        ring_buffer_bytes: i32,
-    ) -> i32;
-    pub fn audio_write_pcm(stream_id: i32, ptr: i32, len: i32) -> i32;
-    pub fn audio_clock_ms(stream_id: i32) -> i64;
-    pub fn audio_close(stream_id: i32) -> i32;
-    pub fn fs_pick_open(rights: i32) -> i64;
-    pub fn fs_pick_poll() -> i64;
-    pub fn fs_close(handle: i64) -> i32;
-    pub fn fs_dir_pick_open(rights: i32) -> i64;
-    pub fn fs_dir_pick_poll() -> i64;
-    pub fn fs_dir_list(dir: i64, sub_ptr: i32, sub_len: i32, out_ptr: i32, out_cap: i32) -> i32;
-    pub fn fs_dir_open_file(dir: i64, path_ptr: i32, path_len: i32, rights: i32) -> i64;
-    pub fn fs_dir_close(dir: i64) -> i32;
-    pub fn media_open(source_handle: i64) -> i64;
-    pub fn media_info(handle: i64, out_ptr: i32, out_cap: i32) -> i32;
-    pub fn media_set_paused(handle: i64, paused: i32) -> i32;
-    pub fn media_set_volume(handle: i64, volume_pct: i32) -> i32;
-    pub fn media_video_planes(handle: i64, out_ptr: i32, out_cap: i32) -> i32;
-    pub fn media_seek(handle: i64, position_ms: i64) -> i32;
-    pub fn media_poll_frame(handle: i64, out_meta_ptr: i32, out_meta_cap: i32) -> i32;
-    pub fn media_release_frame(handle: i64, lease_id: i64, generation: i64) -> i32;
-    pub fn media_close(handle: i64) -> i32;
-}
+#[path = "../abi_v1.rs"]
+mod abi_v1;
+pub use abi_v1::{
+    audio_clock_ms, audio_close, audio_open, audio_write_pcm, fs_close, fs_dir_close, fs_dir_list,
+    fs_dir_open_file, fs_dir_pick_open, fs_dir_pick_poll, fs_pick_open, fs_pick_poll,
+    gpu_create_buffer, gpu_create_shader, gpu_create_texture, gpu_create_texture_pipeline,
+    gpu_destroy, gpu_submit_v0 as gpu_submit, gpu_write_buffer, gpu_write_texture, input_poll,
+    log, media_close, media_info, media_open, media_poll_frame, media_release_frame, media_seek,
+    media_set_paused, media_set_volume, media_video_planes, resource_info, resource_read_cancel,
+    resource_read_poll, resource_read_start, surface_present,
+};
 
 pub const HDR_LEN: usize = 16;
 pub const MAGIC: &[u8; 8] = b"WASAV01\0";

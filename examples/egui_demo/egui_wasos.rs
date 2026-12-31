@@ -7,7 +7,7 @@
 #![allow(dead_code)]
 
 pub mod abi {
-    #[link(wasm_import_module = "wasos_v0")]
+    #[link(wasm_import_module = "wasos_v1")]
     unsafe extern "C" {
         pub fn input_poll(out_ptr: i32) -> i32;
         pub fn time_now_ms() -> i64;

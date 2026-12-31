@@ -2120,6 +2120,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasos-abi"
+version = "0.1.0"
+
+[[package]]
 name = "wasos-alpha"
 version = "0.2.2"
 dependencies = [
@@ -2298,6 +2302,7 @@ dependencies = [
  "libc",
  "wasmparser 0.264.0",
  "wasmtime",
+ "wasos-abi",
  "wasos-protocol",
  "wat",
 ]

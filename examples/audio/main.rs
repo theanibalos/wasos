@@ -8,21 +8,9 @@ fn panic(_: &PanicInfo) -> ! {
     loop {}
 }
 
-#[link(wasm_import_module = "wasos_v0")]
-unsafe extern "C" {
-    fn surface_present(ptr: i32, width: i32, height: i32) -> i32;
-    fn input_poll(out_ptr: i32) -> i32;
-    fn time_now_ms() -> i64;
-    fn audio_open(
-        sample_rate_hz: i32,
-        channels: i32,
-        sample_format: i32,
-        ring_buffer_bytes: i32,
-    ) -> i32;
-    fn audio_write_pcm(stream_id: i32, ptr: i32, len: i32) -> i32;
-    fn audio_clock_ms(stream_id: i32) -> i64;
-    fn audio_close(stream_id: i32) -> i32;
-}
+#[path = "../abi_v1.rs"]
+mod abi_v1;
+use abi_v1::{audio_clock_ms, audio_close, audio_open, audio_write_pcm, input_poll, surface_present, time_now_ms};
 
 const WIDTH: usize = 160;
 const HEIGHT: usize = 100;
@@ -39,7 +27,7 @@ unsafe impl<T> Sync for Cell<T> {}
 struct State {
     width: i32,
     height: i32,
-    stream_id: i32,
+    stream_id: i64,
     high_tone: bool,
     phase: u32,
     pcm: [i16; MAX_CHUNK_FRAMES * 2],

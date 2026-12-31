@@ -463,15 +463,15 @@ def check_boundaries(
         deps = m["deps"]
         dev_deps = m["dev_deps"]
 
-        if name == "wasos-protocol":
+        if name in ("wasos-protocol", "wasos-abi"):
             for dep in sorted(deps):
                 violations.append(
-                    f"wasos-protocol no puede tener dependencias: `{dep}` en {m['rel']}/Cargo.toml"
+                    f"{name} no puede tener dependencias: `{dep}` en {m['rel']}/Cargo.toml"
                 )
             for dep in sorted(dev_deps):
                 if dep in ws_names:
                     violations.append(
-                        f"wasos-protocol no puede tener dev-dependencia del workspace: `{dep}`"
+                        f"{name} no puede tener dev-dependencia del workspace: `{dep}`"
                     )
             proto_src = m["path"] / "src"
             if proto_src.is_dir():
@@ -479,7 +479,7 @@ def check_boundaries(
                     body = strip_line_comments(rs.read_text(encoding="utf-8"))
                     rel_rs = rs.relative_to(root).as_posix()
                     if re.search(r"\bunsafe\b", body):
-                        violations.append(f"wasos-protocol contiene `unsafe`: {rel_rs}")
+                        violations.append(f"{name} contiene `unsafe`: {rel_rs}")
                     proto_ref = ARCH005_RE.search(strip_mod_tests(body))
                     if proto_ref:
                         violations.append(
@@ -501,7 +501,7 @@ def check_boundaries(
         elif name != "wasos-app":
             for section_name, table in (("dependencies", deps), ("dev-dependencies", dev_deps)):
                 for dep in sorted(table):
-                    if dep in ws_names and dep != "wasos-protocol":
+                    if dep in ws_names and dep not in ("wasos-protocol", "wasos-abi"):
                         violations.append(
                             f"[WAS-ARCH001] acoplamiento prohibido: `{name}` -> `{dep}` en [{section_name}]"
                         )

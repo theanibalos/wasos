@@ -21,7 +21,7 @@
     }
   },
   "coverage": {
-    "cargo_lock_sha256": "34ac202e8b23d6d5e1d59bda4b3703987326a3ac530d970095e51f2716a96ce6",
+    "cargo_lock_sha256": "23bc449eb84b0a3bd003bbfe65b144a0d895e55687e6d4e10270e748f7accca5",
     "rust_packages_queried": [
       {
         "name": "ab_glyph_rasterizer",

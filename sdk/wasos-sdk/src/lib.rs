@@ -1,4 +1,4 @@
-//! SDK seguro (`#![no_std]`, cero dependencias) para aplicaciones `.wasm` de WasOS (`wasos_v0`).
+//! SDK seguro (`#![no_std]`, cero dependencias externas) para aplicaciones `.wasm` de WasOS (`wasos_v1`).
 
 #![no_std]
 
@@ -8,10 +8,152 @@ compile_error!("wasos-sdk requiere wasm32 monohilo sin shared-memory atomics");
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+pub use wasos_abi::{
+    self as abi, AbiStatus, CQ_ENTRY_BYTES, CqEntry, GpuCreateKind, Handle, IoOp, MAX_IO_BATCH,
+    MAX_IO_IN_FLIGHT, MediaCtrlOp, SQ_ENTRY_BYTES, SqEntry,
+};
+
 #[cfg(target_arch = "wasm32")]
 mod raw;
 
 pub mod heap;
+
+/// Cola asíncrona unificada de `wasos_v1` (`io_submit` / `io_poll` / `io_cancel` / `handle_close`).
+pub mod io {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    use wasos_abi::{AbiStatus, CqEntry, MAX_IO_BATCH, SqEntry};
+    #[cfg(target_arch = "wasm32")]
+    use wasos_abi::{CQ_ENTRY_BYTES, SQ_ENTRY_BYTES};
+
+    static NEXT_REQ_ID: AtomicU32 = AtomicU32::new(1);
+
+    /// Asigna un identificador de petición `req_id` único (> 0) para una entrada `SqEntry`.
+    pub fn next_req_id() -> u64 {
+        NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed) as u64
+    }
+
+    /// Crea un `SqEntry` con campos no usados inicializados a cero (`reserved = 0`).
+    pub fn entry(op: wasos_abi::IoOp) -> SqEntry {
+        SqEntry {
+            req_id: next_req_id(),
+            op: op.as_u16(),
+            flags: 0,
+            reserved: 0,
+            handle: 0,
+            offset: 0,
+            arg0: 0,
+            arg1: 0,
+            ptr: 0,
+            len: 0,
+            out_ptr: 0,
+            out_cap: 0,
+        }
+    }
+
+    /// Envía hasta `MAX_IO_BATCH` entradas a la cola de envío (SQ) mediante copia en pila.
+    pub fn submit(entries: &[SqEntry]) -> i32 {
+        if entries.is_empty() || entries.len() > MAX_IO_BATCH {
+            return AbiStatus::InvalidArg.as_i32();
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut buf = [0u8; MAX_IO_BATCH * SQ_ENTRY_BYTES];
+            for (i, e) in entries.iter().enumerate() {
+                let off = i * SQ_ENTRY_BYTES;
+                buf[off..off + SQ_ENTRY_BYTES].copy_from_slice(&e.to_le_bytes());
+            }
+            unsafe { super::raw::io_submit(buf.as_ptr() as i32, entries.len() as i32) }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            AbiStatus::Unavailable.as_i32()
+        }
+    }
+
+    /// Recoge hasta `out.len()` resultados de la cola de completación (CQ).
+    pub fn poll(out: &mut [CqEntry]) -> i32 {
+        let max_count = out.len().min(MAX_IO_BATCH);
+        if max_count == 0 {
+            return 0;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut buf = [0u8; MAX_IO_BATCH * CQ_ENTRY_BYTES];
+            let got = unsafe { super::raw::io_poll(buf.as_mut_ptr() as i32, max_count as i32) };
+            if got <= 0 {
+                return got;
+            }
+            let n = (got as usize).min(max_count);
+            for i in 0..n {
+                let off = i * CQ_ENTRY_BYTES;
+                let Ok(raw_entry) = buf[off..off + CQ_ENTRY_BYTES].try_into() else {
+                    return AbiStatus::ProtocolError.as_i32();
+                };
+                match CqEntry::from_le_bytes(&raw_entry) {
+                    Ok(cq) => out[i] = cq,
+                    Err(e) => return e.as_i32(),
+                }
+            }
+            n as i32
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = out;
+            AbiStatus::Unavailable.as_i32()
+        }
+    }
+
+    /// Cancela una operación en vuelo identificada por `req_id`.
+    pub fn cancel(req_id: u64) -> i32 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe { super::raw::io_cancel(req_id as i64) }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = req_id;
+            AbiStatus::Unavailable.as_i32()
+        }
+    }
+
+    /// Envía una única operación síncrona y devuelve su `CqEntry` inmediato.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn exec_sync(e: SqEntry) -> Result<CqEntry, i32> {
+        let rc = submit(&[e]);
+        if rc < 0 {
+            return Err(rc);
+        }
+        let mut cq = [CqEntry {
+            req_id: 0,
+            status: 0,
+            flags: 0,
+            value: 0,
+            aux: 0,
+        }; 1];
+        let got = poll(&mut cq);
+        if got <= 0 {
+            return Err(if got == 0 {
+                AbiStatus::Busy.as_i32()
+            } else {
+                got
+            });
+        }
+        Ok(cq[0])
+    }
+
+    /// Cierra cualquier recurso del host identificado por su `Handle(i64)`.
+    pub fn handle_close(handle: i64) -> i32 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            unsafe { super::raw::handle_close(handle) }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = handle;
+            AbiStatus::Unavailable.as_i32()
+        }
+    }
+}
 
 /// Registra el asignador lineal opcional (`WasmLinearAllocator`) en `wasm32` para habilitar `alloc`.
 #[macro_export]
@@ -675,22 +817,47 @@ pub mod fs {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn decode_pick(code: i64) -> PickStatus {
-        if code == 0 {
-            PickStatus::Pending
-        } else if code > 0 {
-            PickStatus::Ready(FileHandle(code))
-        } else if code == -8 {
+    static PENDING_FILE_PICK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    #[cfg(target_arch = "wasm32")]
+    static PENDING_DIR_PICK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+    #[cfg(target_arch = "wasm32")]
+    fn decode_pick_cq(cq: crate::CqEntry) -> PickStatus {
+        if cq.status == crate::AbiStatus::Ok.as_i32() && cq.value > 0 {
+            PickStatus::Ready(FileHandle(cq.value))
+        } else if cq.status == crate::AbiStatus::Canceled.as_i32() {
             PickStatus::Cancelled
         } else {
-            PickStatus::Error(code)
+            PickStatus::Error(cq.status as i64)
         }
     }
 
     pub fn pick_open(rights: FileRights) -> PickStatus {
         #[cfg(target_arch = "wasm32")]
         {
-            decode_pick(unsafe { super::raw::fs_pick_open(rights as i32) })
+            let mut e = crate::io::entry(crate::IoOp::FsPickFile);
+            e.arg0 = rights as u32 as u64;
+            let req = e.req_id;
+            let rc = crate::io::submit(&[e]);
+            if rc < 0 {
+                return PickStatus::Error(rc as i64);
+            }
+            let mut cq = [crate::CqEntry {
+                req_id: 0,
+                status: 0,
+                flags: 0,
+                value: 0,
+                aux: 0,
+            }; 1];
+            let got = crate::io::poll(&mut cq);
+            if got == 0 {
+                PENDING_FILE_PICK.store(req as u32, core::sync::atomic::Ordering::Relaxed);
+                PickStatus::Pending
+            } else if got > 0 {
+                decode_pick_cq(cq[0])
+            } else {
+                PickStatus::Error(got as i64)
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -702,7 +869,22 @@ pub mod fs {
     pub fn pick_poll() -> PickStatus {
         #[cfg(target_arch = "wasm32")]
         {
-            decode_pick(unsafe { super::raw::fs_pick_poll() })
+            let mut cq = [crate::CqEntry {
+                req_id: 0,
+                status: 0,
+                flags: 0,
+                value: 0,
+                aux: 0,
+            }; 1];
+            let got = crate::io::poll(&mut cq);
+            if got == 0 {
+                PickStatus::Pending
+            } else if got > 0 {
+                PENDING_FILE_PICK.store(0, core::sync::atomic::Ordering::Relaxed);
+                decode_pick_cq(cq[0])
+            } else {
+                PickStatus::Error(got as i64)
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -713,7 +895,11 @@ pub mod fs {
     pub fn pick_cancel() -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::fs_pick_cancel() }
+            let req = PENDING_FILE_PICK.swap(0, core::sync::atomic::Ordering::Relaxed) as u64;
+            if req == 0 {
+                return 0;
+            }
+            crate::io::cancel(req)
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -724,13 +910,15 @@ pub mod fs {
     pub fn read(handle: FileHandle, offset: u64, out: &mut [u8]) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe {
-                super::raw::fs_read(
-                    handle.0,
-                    offset as i64,
-                    out.as_mut_ptr() as i32,
-                    out.len() as i32,
-                )
+            let mut e = crate::io::entry(crate::IoOp::FsRead);
+            e.handle = handle.0;
+            e.offset = offset as i64;
+            e.out_ptr = out.as_mut_ptr() as u32;
+            e.out_cap = out.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value as i32,
+                Ok(cq) => cq.status,
+                Err(rc) => rc,
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -743,7 +931,15 @@ pub mod fs {
     pub fn write(handle: FileHandle, data: &[u8]) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::fs_write(handle.0, data.as_ptr() as i32, data.len() as i32) }
+            let mut e = crate::io::entry(crate::IoOp::FsWrite);
+            e.handle = handle.0;
+            e.ptr = data.as_ptr() as u32;
+            e.len = data.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value as i32,
+                Ok(cq) => cq.status,
+                Err(rc) => rc,
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -753,15 +949,7 @@ pub mod fs {
     }
 
     pub fn close(handle: FileHandle) -> i32 {
-        #[cfg(target_arch = "wasm32")]
-        {
-            unsafe { super::raw::fs_close(handle.0) }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = handle;
-            -1
-        }
+        crate::io::handle_close(handle.0)
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -776,22 +964,42 @@ pub mod fs {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn decode_dir_pick(code: i64) -> DirPickStatus {
-        if code == 0 {
-            DirPickStatus::Pending
-        } else if code > 0 {
-            DirPickStatus::Ready(DirHandle(code))
-        } else if code == -8 {
+    fn decode_dir_pick_cq(cq: crate::CqEntry) -> DirPickStatus {
+        if cq.status == crate::AbiStatus::Ok.as_i32() && cq.value > 0 {
+            DirPickStatus::Ready(DirHandle(cq.value))
+        } else if cq.status == crate::AbiStatus::Canceled.as_i32() {
             DirPickStatus::Cancelled
         } else {
-            DirPickStatus::Error(code)
+            DirPickStatus::Error(cq.status as i64)
         }
     }
 
     pub fn dir_pick_open(rights: FileRights) -> DirPickStatus {
         #[cfg(target_arch = "wasm32")]
         {
-            decode_dir_pick(unsafe { super::raw::fs_dir_pick_open(rights as i32) })
+            let mut e = crate::io::entry(crate::IoOp::FsPickDir);
+            e.arg0 = rights as u32 as u64;
+            let req = e.req_id;
+            let rc = crate::io::submit(&[e]);
+            if rc < 0 {
+                return DirPickStatus::Error(rc as i64);
+            }
+            let mut cq = [crate::CqEntry {
+                req_id: 0,
+                status: 0,
+                flags: 0,
+                value: 0,
+                aux: 0,
+            }; 1];
+            let got = crate::io::poll(&mut cq);
+            if got == 0 {
+                PENDING_DIR_PICK.store(req as u32, core::sync::atomic::Ordering::Relaxed);
+                DirPickStatus::Pending
+            } else if got > 0 {
+                decode_dir_pick_cq(cq[0])
+            } else {
+                DirPickStatus::Error(got as i64)
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -803,7 +1011,22 @@ pub mod fs {
     pub fn dir_pick_poll() -> DirPickStatus {
         #[cfg(target_arch = "wasm32")]
         {
-            decode_dir_pick(unsafe { super::raw::fs_dir_pick_poll() })
+            let mut cq = [crate::CqEntry {
+                req_id: 0,
+                status: 0,
+                flags: 0,
+                value: 0,
+                aux: 0,
+            }; 1];
+            let got = crate::io::poll(&mut cq);
+            if got == 0 {
+                DirPickStatus::Pending
+            } else if got > 0 {
+                PENDING_DIR_PICK.store(0, core::sync::atomic::Ordering::Relaxed);
+                decode_dir_pick_cq(cq[0])
+            } else {
+                DirPickStatus::Error(got as i64)
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -814,7 +1037,11 @@ pub mod fs {
     pub fn dir_pick_cancel() -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::fs_dir_pick_cancel() }
+            let req = PENDING_DIR_PICK.swap(0, core::sync::atomic::Ordering::Relaxed) as u64;
+            if req == 0 {
+                return 0;
+            }
+            crate::io::cancel(req)
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -826,14 +1053,16 @@ pub mod fs {
         let sub = subpath.as_bytes();
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe {
-                super::raw::fs_dir_list(
-                    dir.0,
-                    sub.as_ptr() as i32,
-                    sub.len() as i32,
-                    out.as_mut_ptr() as i32,
-                    out.len() as i32,
-                )
+            let mut e = crate::io::entry(crate::IoOp::FsDirList);
+            e.handle = dir.0;
+            e.ptr = sub.as_ptr() as u32;
+            e.len = sub.len() as u32;
+            e.out_ptr = out.as_mut_ptr() as u32;
+            e.out_cap = out.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value as i32,
+                Ok(cq) => cq.status,
+                Err(rc) => rc,
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -851,18 +1080,15 @@ pub mod fs {
         let path = rel_path.as_bytes();
         #[cfg(target_arch = "wasm32")]
         {
-            let code = unsafe {
-                super::raw::fs_dir_open_file(
-                    dir.0,
-                    path.as_ptr() as i32,
-                    path.len() as i32,
-                    rights as i32,
-                )
-            };
-            if code > 0 {
-                Ok(FileHandle(code))
-            } else {
-                Err(code)
+            let mut e = crate::io::entry(crate::IoOp::FsDirOpenFile);
+            e.handle = dir.0;
+            e.arg0 = rights as u32 as u64;
+            e.ptr = path.as_ptr() as u32;
+            e.len = path.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 && cq.value > 0 => Ok(FileHandle(cq.value)),
+                Ok(cq) => Err(cq.status as i64),
+                Err(rc) => Err(rc as i64),
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -873,24 +1099,23 @@ pub mod fs {
     }
 
     pub fn dir_close(dir: DirHandle) -> i32 {
-        #[cfg(target_arch = "wasm32")]
-        {
-            unsafe { super::raw::fs_dir_close(dir.0) }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = dir;
-            -1
-        }
+        crate::io::handle_close(dir.0)
     }
 }
 
-/// Portapapeles acotado con foco y gesto de usuario (`clipboard_*`).
+/// Portapapeles acotado con foco y gesto de usuario (`IoOp::Clipboard*`).
 pub mod clipboard {
     pub fn read(out: &mut [u8]) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::clipboard_read(out.as_mut_ptr() as i32, out.len() as i32) }
+            let mut e = crate::io::entry(crate::IoOp::ClipboardRead);
+            e.out_ptr = out.as_mut_ptr() as u32;
+            e.out_cap = out.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value as i32,
+                Ok(cq) => cq.status,
+                Err(rc) => rc,
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -903,7 +1128,14 @@ pub mod clipboard {
         let b = text.as_bytes();
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::clipboard_write(b.as_ptr() as i32, b.len() as i32) }
+            let mut e = crate::io::entry(crate::IoOp::ClipboardWrite);
+            e.ptr = b.as_ptr() as u32;
+            e.len = b.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value as i32,
+                Ok(cq) => cq.status,
+                Err(rc) => rc,
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -913,19 +1145,21 @@ pub mod clipboard {
     }
 }
 
-/// Almacenamiento clave-valor aislado por origen (`storage_*`).
+/// Almacenamiento clave-valor aislado por origen (`IoOp::Storage*`).
 pub mod storage {
     pub fn get(key: &str, out: &mut [u8]) -> i32 {
         let k = key.as_bytes();
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe {
-                super::raw::storage_get(
-                    k.as_ptr() as i32,
-                    k.len() as i32,
-                    out.as_mut_ptr() as i32,
-                    out.len() as i32,
-                )
+            let mut e = crate::io::entry(crate::IoOp::StorageGet);
+            e.ptr = k.as_ptr() as u32;
+            e.len = k.len() as u32;
+            e.out_ptr = out.as_mut_ptr() as u32;
+            e.out_cap = out.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value as i32,
+                Ok(cq) => cq.status,
+                Err(rc) => rc,
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -939,13 +1173,14 @@ pub mod storage {
         let k = key.as_bytes();
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe {
-                super::raw::storage_set(
-                    k.as_ptr() as i32,
-                    k.len() as i32,
-                    value.as_ptr() as i32,
-                    value.len() as i32,
-                )
+            let mut e = crate::io::entry(crate::IoOp::StorageSet);
+            e.ptr = k.as_ptr() as u32;
+            e.len = k.len() as u32;
+            e.out_ptr = value.as_ptr() as u32;
+            e.out_cap = value.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) => cq.status,
+                Err(rc) => rc,
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -959,7 +1194,14 @@ pub mod storage {
         let k = key.as_bytes();
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::storage_delete(k.as_ptr() as i32, k.len() as i32) }
+            let mut e = crate::io::entry(crate::IoOp::StorageDelete);
+            e.ptr = k.as_ptr() as u32;
+            e.len = k.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value as i32,
+                Ok(cq) => cq.status,
+                Err(rc) => rc,
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -969,12 +1211,24 @@ pub mod storage {
     }
 }
 
-/// Salida de audio PCM aislada por sesión (`audio_*`).
+/// Salida de audio PCM aislada por sesión (`IoOp::AudioOpen` + `audio_write_pcm` / `audio_clock_ms`).
 pub mod audio {
-    pub fn open(sample_rate: i32, channels: i32, format: i32, ring_bytes: i32) -> i32 {
+    pub fn open(sample_rate: i32, channels: i32, format: i32, ring_bytes: i32) -> i64 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::audio_open(sample_rate, channels, format, ring_bytes) }
+            let mut cfg = [0u8; 16];
+            cfg[0..4].copy_from_slice(&(sample_rate as u32).to_le_bytes());
+            cfg[4..8].copy_from_slice(&(channels as u32).to_le_bytes());
+            cfg[8..12].copy_from_slice(&(format as u32).to_le_bytes());
+            cfg[12..16].copy_from_slice(&(ring_bytes as u32).to_le_bytes());
+            let mut e = crate::io::entry(crate::IoOp::AudioOpen);
+            e.ptr = cfg.as_ptr() as u32;
+            e.len = cfg.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value,
+                Ok(cq) => cq.status as i64,
+                Err(rc) => rc as i64,
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -983,7 +1237,7 @@ pub mod audio {
         }
     }
 
-    pub fn write_pcm(id: i32, data: &[u8]) -> i32 {
+    pub fn write_pcm(id: i64, data: &[u8]) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
             unsafe { super::raw::audio_write_pcm(id, data.as_ptr() as i32, data.len() as i32) }
@@ -995,7 +1249,7 @@ pub mod audio {
         }
     }
 
-    pub fn clock_ms(id: i32) -> i64 {
+    pub fn clock_ms(id: i64) -> i64 {
         #[cfg(target_arch = "wasm32")]
         {
             unsafe { super::raw::audio_clock_ms(id) }
@@ -1007,71 +1261,79 @@ pub mod audio {
         }
     }
 
-    pub fn close(id: i32) -> i32 {
-        #[cfg(target_arch = "wasm32")]
-        {
-            unsafe { super::raw::audio_close(id) }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = id;
-            -1
-        }
+    pub fn close(id: i64) -> i32 {
+        crate::io::handle_close(id)
     }
 }
 
-/// Red autorizada por el host (`fetch_*` y `ws_*`).
+/// Red autorizada por el host (`IoOp::Fetch` y `IoOp::Ws*`).
 pub mod net {
     pub fn fetch_start(method: i32, url: &str, body: &[u8]) -> i64 {
         let u = url.as_bytes();
+        let _ = body;
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe {
-                super::raw::fetch_start(
-                    method,
-                    u.as_ptr() as i32,
-                    u.len() as i32,
-                    body.as_ptr() as i32,
-                    body.len() as i32,
-                )
+            let mut e = crate::io::entry(crate::IoOp::Fetch);
+            e.arg0 = method as u32 as u64;
+            e.ptr = u.as_ptr() as u32;
+            e.len = u.len() as u32;
+            let req_id = e.req_id;
+            let rc = crate::io::submit(&[e]);
+            if rc < 0 {
+                return rc as i64;
             }
+            req_id as i64
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (method, u, body);
+            let _ = (method, u);
             -1
         }
     }
 
     pub fn fetch_poll(req_id: i64, out: &mut [u8]) -> i32 {
+        let _ = (req_id, out);
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::fetch_poll(req_id, out.as_mut_ptr() as i32, out.len() as i32) }
+            let mut cq = [crate::CqEntry {
+                req_id: 0,
+                status: 0,
+                flags: 0,
+                value: 0,
+                aux: 0,
+            }; 1];
+            let got = crate::io::poll(&mut cq);
+            if got <= 0 {
+                return got;
+            }
+            if cq[0].status == 0 {
+                cq[0].value as i32
+            } else {
+                cq[0].status
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (req_id, out);
             -1
         }
     }
 
     pub fn fetch_cancel(req_id: i64) -> i32 {
-        #[cfg(target_arch = "wasm32")]
-        {
-            unsafe { super::raw::fetch_cancel(req_id) }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = req_id;
-            -1
-        }
+        crate::io::cancel(req_id as u64)
     }
 
     pub fn ws_open(url: &str) -> i64 {
         let u = url.as_bytes();
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::ws_open(u.as_ptr() as i32, u.len() as i32) }
+            let mut e = crate::io::entry(crate::IoOp::WsOpen);
+            e.ptr = u.as_ptr() as u32;
+            e.len = u.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value,
+                Ok(cq) => cq.status as i64,
+                Err(rc) => rc as i64,
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1083,7 +1345,15 @@ pub mod net {
     pub fn ws_send(id: i64, kind: i32, payload: &[u8]) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::ws_send(id, kind, payload.as_ptr() as i32, payload.len() as i32) }
+            let mut e = crate::io::entry(crate::IoOp::WsSend);
+            e.handle = id;
+            e.arg0 = kind as u32 as u64;
+            e.ptr = payload.as_ptr() as u32;
+            e.len = payload.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) => cq.status,
+                Err(rc) => rc,
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1095,7 +1365,15 @@ pub mod net {
     pub fn ws_recv(id: i64, out: &mut [u8]) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::ws_recv(id, out.as_mut_ptr() as i32, out.len() as i32) }
+            let mut e = crate::io::entry(crate::IoOp::WsRecv);
+            e.handle = id;
+            e.out_ptr = out.as_mut_ptr() as u32;
+            e.out_cap = out.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value as i32,
+                Ok(cq) => cq.status,
+                Err(rc) => rc,
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1105,28 +1383,27 @@ pub mod net {
     }
 
     pub fn ws_close(id: i64) -> i32 {
-        #[cfg(target_arch = "wasm32")]
-        {
-            unsafe { super::raw::ws_close(id) }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = id;
-            -1
-        }
+        crate::io::handle_close(id)
     }
 }
 
-/// Recursos verificados empaquetados con `.wasman` (`resource_*`).
+/// Recursos verificados empaquetados con `.wasman` (`IoOp::Resource*`).
 pub mod resources {
     pub fn info(index: i32, out: &mut [u8]) -> i32 {
-        // resource_info escribe dos u64 y su firma no incluye la capacidad.
         if out.len() < 16 {
             return -2;
         }
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::resource_info(index, out.as_mut_ptr() as i32) }
+            let mut e = crate::io::entry(crate::IoOp::ResourceInfo);
+            e.arg0 = index as u32 as u64;
+            e.out_ptr = out.as_mut_ptr() as u32;
+            e.out_cap = out.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value as i32,
+                Ok(cq) => cq.status,
+                Err(rc) => rc,
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1138,7 +1415,16 @@ pub mod resources {
     pub fn read_start(res_id: i64, offset: i64, len: i32) -> i64 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::resource_read_start(res_id, offset, len) }
+            let mut e = crate::io::entry(crate::IoOp::ResourceRead);
+            e.handle = res_id;
+            e.offset = offset;
+            e.arg0 = len as u32 as u64;
+            let req_id = e.req_id;
+            let rc = crate::io::submit(&[e]);
+            if rc < 0 {
+                return rc as i64;
+            }
+            req_id as i64
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1148,38 +1434,49 @@ pub mod resources {
     }
 
     pub fn read_poll(req_id: i64, out: &mut [u8]) -> i32 {
+        let _ = (req_id, out);
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe {
-                super::raw::resource_read_poll(req_id, out.as_mut_ptr() as i32, out.len() as i32)
+            let mut cq = [crate::CqEntry {
+                req_id: 0,
+                status: 0,
+                flags: 0,
+                value: 0,
+                aux: 0,
+            }; 1];
+            let got = crate::io::poll(&mut cq);
+            if got <= 0 {
+                return got;
+            }
+            if cq[0].status == 0 {
+                cq[0].value as i32
+            } else {
+                cq[0].status
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (req_id, out);
             -1
         }
     }
 
     pub fn read_cancel(req_id: i64) -> i32 {
-        #[cfg(target_arch = "wasm32")]
-        {
-            unsafe { super::raw::resource_read_cancel(req_id) }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = req_id;
-            -1
-        }
+        crate::io::cancel(req_id as u64)
     }
 }
 
-/// Reproducción multimedia aislada (`media_*`).
+/// Reproducción multimedia aislada (`IoOp::Media*` + `media_ctrl`).
 pub mod media {
     pub fn open(source_handle: i64) -> i64 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::media_open(source_handle) }
+            let mut e = crate::io::entry(crate::IoOp::MediaOpenFile);
+            e.handle = source_handle;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value,
+                Ok(cq) => cq.status as i64,
+                Err(rc) => rc as i64,
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1192,7 +1489,14 @@ pub mod media {
         let bytes = url.as_bytes();
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::media_open_url(bytes.as_ptr() as i32, bytes.len() as i32) }
+            let mut e = crate::io::entry(crate::IoOp::MediaOpenUrl);
+            e.ptr = bytes.as_ptr() as u32;
+            e.len = bytes.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value,
+                Ok(cq) => cq.status as i64,
+                Err(rc) => rc as i64,
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1202,48 +1506,50 @@ pub mod media {
     }
 
     /// Decodifica una imagen JPEG o WebP a `RGBA8` en `dst_rgba` usando el auxiliar aislado.
-    /// Si devuelve `Ok((0,0,0))`, repetir con la misma entrada el próximo frame.
-    /// Al terminar devuelve `Ok((width, height, bytes_written))` o `Err(abi_code)`.
     pub fn decode_image(
         encoded: &[u8],
         max_width: u32,
         max_height: u32,
         dst_rgba: &mut [u8],
     ) -> Result<(u32, u32, usize), i32> {
-        let mut meta = [0u8; 12];
-        let rc = {
-            #[cfg(target_arch = "wasm32")]
-            {
-                unsafe {
-                    super::raw::media_decode_image(
-                        encoded.as_ptr() as i32,
-                        encoded.len() as i32,
-                        max_width as i32,
-                        max_height as i32,
-                        dst_rgba.as_mut_ptr() as i32,
-                        dst_rgba.len() as i32,
-                        meta.as_mut_ptr() as i32,
-                    )
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut e = crate::io::entry(crate::IoOp::MediaDecodeImage);
+            e.ptr = encoded.as_ptr() as u32;
+            e.len = encoded.len() as u32;
+            e.arg0 = max_width as u64;
+            e.arg1 = max_height as u64;
+            e.out_ptr = dst_rgba.as_mut_ptr() as u32;
+            e.out_cap = dst_rgba.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => {
+                    let w = cq.aux as u32;
+                    let h = (cq.aux >> 32) as u32;
+                    Ok((w, h, cq.value as usize))
                 }
+                Ok(cq) => Err(cq.status),
+                Err(rc) => Err(rc),
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let _ = (encoded, max_width, max_height, dst_rgba, &mut meta);
-                -1
-            }
-        };
-        if rc < 0 {
-            return Err(rc);
         }
-        let w = u32::from_le_bytes([meta[0], meta[1], meta[2], meta[3]]);
-        let h = u32::from_le_bytes([meta[4], meta[5], meta[6], meta[7]]);
-        Ok((w, h, rc as usize))
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (encoded, max_width, max_height, dst_rgba);
+            Err(-1)
+        }
     }
 
     pub fn info(handle: i64, out: &mut [u8]) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::media_info(handle, out.as_mut_ptr() as i32, out.len() as i32) }
+            unsafe {
+                super::raw::media_ctrl(
+                    handle,
+                    crate::MediaCtrlOp::Info as i32,
+                    0,
+                    out.as_mut_ptr() as i32,
+                    out.len() as i32,
+                )
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1255,7 +1561,15 @@ pub mod media {
     pub fn set_paused(handle: i64, paused: bool) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::media_set_paused(handle, i32::from(paused)) }
+            unsafe {
+                super::raw::media_ctrl(
+                    handle,
+                    crate::MediaCtrlOp::SetPaused as i32,
+                    i64::from(paused),
+                    0,
+                    0,
+                )
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1264,14 +1578,22 @@ pub mod media {
         }
     }
 
-    pub fn set_volume(handle: i64, vol_permille: i32) -> i32 {
+    pub fn set_volume(handle: i64, vol_pct: i32) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::media_set_volume(handle, vol_permille) }
+            unsafe {
+                super::raw::media_ctrl(
+                    handle,
+                    crate::MediaCtrlOp::SetVolume as i32,
+                    vol_pct as i64,
+                    0,
+                    0,
+                )
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (handle, vol_permille);
+            let _ = (handle, vol_pct);
             -1
         }
     }
@@ -1280,7 +1602,13 @@ pub mod media {
         #[cfg(target_arch = "wasm32")]
         {
             unsafe {
-                super::raw::media_video_planes(handle, out.as_mut_ptr() as i32, out.len() as i32)
+                super::raw::media_ctrl(
+                    handle,
+                    crate::MediaCtrlOp::VideoPlanes as i32,
+                    0,
+                    out.as_mut_ptr() as i32,
+                    out.len() as i32,
+                )
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1293,7 +1621,14 @@ pub mod media {
     pub fn seek(handle: i64, position_ms: i64) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::media_seek(handle, position_ms) }
+            let mut e = crate::io::entry(crate::IoOp::MediaSeek);
+            e.handle = handle;
+            e.arg0 = position_ms as u64;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value as i32,
+                Ok(cq) => cq.status,
+                Err(rc) => rc,
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1306,7 +1641,13 @@ pub mod media {
         #[cfg(target_arch = "wasm32")]
         {
             unsafe {
-                super::raw::media_poll_frame(handle, out.as_mut_ptr() as i32, out.len() as i32)
+                super::raw::media_ctrl(
+                    handle,
+                    crate::MediaCtrlOp::PollFrame as i32,
+                    0,
+                    out.as_mut_ptr() as i32,
+                    out.len() as i32,
+                )
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1319,7 +1660,16 @@ pub mod media {
     pub fn release_frame(handle: i64, generation: i64, frame_id: i64) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::media_release_frame(handle, generation, frame_id) }
+            let gen_bytes = generation.to_le_bytes();
+            unsafe {
+                super::raw::media_ctrl(
+                    handle,
+                    crate::MediaCtrlOp::ReleaseFrame as i32,
+                    frame_id,
+                    gen_bytes.as_ptr() as i32,
+                    gen_bytes.len() as i32,
+                )
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1329,15 +1679,7 @@ pub mod media {
     }
 
     pub fn close(handle: i64) -> i32 {
-        #[cfg(target_arch = "wasm32")]
-        {
-            unsafe { super::raw::media_close(handle) }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = handle;
-            -1
-        }
+        crate::io::handle_close(handle)
     }
 }
 
@@ -1595,7 +1937,16 @@ pub mod gpu {
     pub fn create_buffer(usage: BufferUsage, size: i32) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::gpu_create_buffer(usage as i32, size) }
+            let mut desc = [0u8; 8];
+            desc[0..4].copy_from_slice(&(usage as u32).to_le_bytes());
+            desc[4..8].copy_from_slice(&(size as u32).to_le_bytes());
+            unsafe {
+                super::raw::gpu_create(
+                    crate::GpuCreateKind::Buffer as i32,
+                    desc.as_ptr() as i32,
+                    desc.len() as i32,
+                ) as i32
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1608,11 +1959,13 @@ pub mod gpu {
         #[cfg(target_arch = "wasm32")]
         {
             unsafe {
-                super::raw::gpu_write_buffer(
-                    handle,
-                    offset,
+                super::raw::gpu_write(
+                    handle as i64,
+                    offset as i64,
                     data.as_ptr() as i32,
                     data.len() as i32,
+                    0,
+                    0,
                 )
             }
         }
@@ -1626,13 +1979,15 @@ pub mod gpu {
     pub fn read_buffer(handle: u32, offset: u32, dst: &mut [u8]) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe {
-                super::raw::gpu_read_buffer(
-                    handle as i32,
-                    offset as i32,
-                    dst.as_mut_ptr() as i32,
-                    dst.len() as i32,
-                )
+            let mut e = crate::io::entry(crate::IoOp::GpuReadBuffer);
+            e.handle = handle as i64;
+            e.offset = offset as i64;
+            e.out_ptr = dst.as_mut_ptr() as u32;
+            e.out_cap = dst.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value as i32,
+                Ok(cq) => cq.status,
+                Err(rc) => rc,
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1651,26 +2006,16 @@ pub mod gpu {
     ) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            let Ok(offset_i64) = i64::try_from(file_offset) else {
-                return -1;
-            };
-            let Ok(gpu_buf_i32) = i32::try_from(gpu_buf) else {
-                return -1;
-            };
-            let Ok(gpu_offset_i32) = i32::try_from(gpu_offset) else {
-                return -1;
-            };
-            let Ok(len_i32) = i32::try_from(len) else {
-                return -1;
-            };
-            unsafe {
-                super::raw::gpu_upload_from_file(
-                    file_handle,
-                    offset_i64,
-                    gpu_buf_i32,
-                    gpu_offset_i32,
-                    len_i32,
-                )
+            let mut e = crate::io::entry(crate::IoOp::GpuUploadFromFile);
+            e.handle = file_handle;
+            e.offset = file_offset as i64;
+            e.arg0 = gpu_buf as u64;
+            e.arg1 = gpu_offset as u64;
+            e.len = len;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value as i32,
+                Ok(cq) => cq.status,
+                Err(rc) => rc,
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1681,18 +2026,17 @@ pub mod gpu {
     }
 
     /// Sube vértices o uniformes sin copiar a un buffer intermedio.
-    /// El desplazamiento está en bytes. El llamante respeta el layout WGSL.
     pub fn write_f32(handle: i32, offset_bytes: i32, values: &[f32]) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            // SAFETY: Wasm es little-endian. Los f32 contiguos no tienen padding
-            // y el host lee el rango durante la llamada sin retener el puntero.
             unsafe {
-                super::raw::gpu_write_buffer(
-                    handle,
-                    offset_bytes,
+                super::raw::gpu_write(
+                    handle as i64,
+                    offset_bytes as i64,
                     values.as_ptr() as i32,
                     core::mem::size_of_val(values) as i32,
+                    0,
+                    0,
                 )
             }
         }
@@ -1706,7 +2050,17 @@ pub mod gpu {
     pub fn create_texture(width: i32, height: i32, format: i32) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::gpu_create_texture(width, height, format) }
+            let mut desc = [0u8; 12];
+            desc[0..4].copy_from_slice(&(width as u32).to_le_bytes());
+            desc[4..8].copy_from_slice(&(height as u32).to_le_bytes());
+            desc[8..12].copy_from_slice(&(format as u32).to_le_bytes());
+            unsafe {
+                super::raw::gpu_create(
+                    crate::GpuCreateKind::Texture as i32,
+                    desc.as_ptr() as i32,
+                    desc.len() as i32,
+                ) as i32
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1718,12 +2072,15 @@ pub mod gpu {
     pub fn write_texture(handle: i32, bytes_per_row: i32, data: &[u8]) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
+            let meta = (bytes_per_row as u32).to_le_bytes();
             unsafe {
-                super::raw::gpu_write_texture(
-                    handle,
-                    bytes_per_row,
+                super::raw::gpu_write(
+                    handle as i64,
+                    0,
                     data.as_ptr() as i32,
                     data.len() as i32,
+                    meta.as_ptr() as i32,
+                    meta.len() as i32,
                 )
             }
         }
@@ -1745,16 +2102,20 @@ pub mod gpu {
     ) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
+            let mut meta = [0u8; 20];
+            meta[0..4].copy_from_slice(&(x as u32).to_le_bytes());
+            meta[4..8].copy_from_slice(&(y as u32).to_le_bytes());
+            meta[8..12].copy_from_slice(&(width as u32).to_le_bytes());
+            meta[12..16].copy_from_slice(&(height as u32).to_le_bytes());
+            meta[16..20].copy_from_slice(&(bytes_per_row as u32).to_le_bytes());
             unsafe {
-                super::raw::gpu_write_texture_region(
-                    handle,
-                    x,
-                    y,
-                    width,
-                    height,
-                    bytes_per_row,
+                super::raw::gpu_write(
+                    handle as i64,
+                    0,
                     data.as_ptr() as i32,
                     data.len() as i32,
+                    meta.as_ptr() as i32,
+                    meta.len() as i32,
                 )
             }
         }
@@ -1768,7 +2129,18 @@ pub mod gpu {
     pub fn copy_buffer(src: i32, src_offset: i32, dst: i32, dst_offset: i32, len: i32) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::gpu_copy_buffer(src, src_offset, dst, dst_offset, len) }
+            let mut desc = [0u8; 12];
+            desc[0..4].copy_from_slice(&(src_offset as u32).to_le_bytes());
+            desc[4..8].copy_from_slice(&(dst_offset as u32).to_le_bytes());
+            desc[8..12].copy_from_slice(&(len as u32).to_le_bytes());
+            unsafe {
+                super::raw::gpu_copy(
+                    src as i64,
+                    dst as i64,
+                    desc.as_ptr() as i32,
+                    desc.len() as i32,
+                )
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1790,8 +2162,20 @@ pub mod gpu {
     ) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
+            let mut desc = [0u8; 24];
+            desc[0..4].copy_from_slice(&(src_x as u32).to_le_bytes());
+            desc[4..8].copy_from_slice(&(src_y as u32).to_le_bytes());
+            desc[8..12].copy_from_slice(&(dst_x as u32).to_le_bytes());
+            desc[12..16].copy_from_slice(&(dst_y as u32).to_le_bytes());
+            desc[16..20].copy_from_slice(&(width as u32).to_le_bytes());
+            desc[20..24].copy_from_slice(&(height as u32).to_le_bytes());
             unsafe {
-                super::raw::gpu_copy_texture(src, src_x, src_y, dst, dst_x, dst_y, width, height)
+                super::raw::gpu_copy(
+                    src as i64,
+                    dst as i64,
+                    desc.as_ptr() as i32,
+                    desc.len() as i32,
+                )
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1816,9 +2200,7 @@ pub mod gpu {
     pub fn submit_tracked(commands: &[u8]) -> i64 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe {
-                super::raw::gpu_submit_tracked(commands.as_ptr() as i32, commands.len() as i32)
-            }
+            unsafe { super::raw::gpu_submit(commands.as_ptr() as i32, commands.len() as i32, 1) }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1830,7 +2212,14 @@ pub mod gpu {
     pub fn poll_ticket(ticket: i64) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::gpu_poll_ticket(ticket) }
+            let mut e = crate::io::entry(crate::IoOp::GpuWaitTicket);
+            e.arg0 = ticket as u64;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => 1,
+                Ok(cq) if cq.status == crate::AbiStatus::Busy.as_i32() => 0,
+                Ok(cq) => cq.status,
+                Err(rc) => rc,
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1842,7 +2231,16 @@ pub mod gpu {
     pub fn read_start(handle: i32, offset: i32, len: i32) -> i64 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::gpu_read_start(handle, offset, len) }
+            let mut e = crate::io::entry(crate::IoOp::GpuReadBuffer);
+            e.handle = handle as i64;
+            e.offset = offset as i64;
+            e.out_cap = len as u32;
+            let req_id = e.req_id;
+            let rc = crate::io::submit(&[e]);
+            if rc < 0 {
+                return rc as i64;
+            }
+            req_id as i64
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1854,7 +2252,16 @@ pub mod gpu {
     pub fn read_texture_start(handle: i32, x: i32, y: i32, width: i32, height: i32) -> i64 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::gpu_read_texture_start(handle, x, y, width, height) }
+            let mut e = crate::io::entry(crate::IoOp::GpuReadTexture);
+            e.handle = handle as i64;
+            e.arg0 = (x as u32 as u64) | ((y as u32 as u64) << 32);
+            e.arg1 = (width as u32 as u64) | ((height as u32 as u64) << 32);
+            let req_id = e.req_id;
+            let rc = crate::io::submit(&[e]);
+            if rc < 0 {
+                return rc as i64;
+            }
+            req_id as i64
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1864,46 +2271,48 @@ pub mod gpu {
     }
 
     pub fn read_poll(read_id: i64) -> i32 {
+        let _ = read_id;
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::gpu_read_poll(read_id) }
+            let mut cq = [crate::CqEntry {
+                req_id: 0,
+                status: 0,
+                flags: 0,
+                value: 0,
+                aux: 0,
+            }; 1];
+            let got = crate::io::poll(&mut cq);
+            if got <= 0 {
+                return got;
+            }
+            if cq[0].status == 0 { 1 } else { cq[0].status }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = read_id;
             -1
         }
     }
 
     pub fn read_take(read_id: i64, dst: &mut [u8]) -> i32 {
-        #[cfg(target_arch = "wasm32")]
-        {
-            unsafe { super::raw::gpu_read_take(read_id, dst.as_mut_ptr() as i32, dst.len() as i32) }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = (read_id, dst);
-            -1
-        }
+        let _ = (read_id, dst);
+        crate::AbiStatus::Unsupported.as_i32()
     }
 
     pub fn read_cancel(read_id: i64) -> i32 {
-        #[cfg(target_arch = "wasm32")]
-        {
-            unsafe { super::raw::gpu_read_cancel(read_id) }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = read_id;
-            -1
-        }
+        crate::io::cancel(read_id as u64)
     }
 
     pub fn create_shader(wgsl: &str) -> i32 {
         let b = wgsl.as_bytes();
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::gpu_create_shader(b.as_ptr() as i32, b.len() as i32) }
+            unsafe {
+                super::raw::gpu_create(
+                    crate::GpuCreateKind::Shader as i32,
+                    b.as_ptr() as i32,
+                    b.len() as i32,
+                ) as i32
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1915,7 +2324,17 @@ pub mod gpu {
     pub fn create_pipeline(shader: i32, layout: i32, flags: i32) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::gpu_create_pipeline(shader, layout, flags) }
+            let mut desc = [0u8; 12];
+            desc[0..4].copy_from_slice(&(shader as u32).to_le_bytes());
+            desc[4..8].copy_from_slice(&(layout as u32).to_le_bytes());
+            desc[8..12].copy_from_slice(&(flags as u32).to_le_bytes());
+            unsafe {
+                super::raw::gpu_create(
+                    crate::GpuCreateKind::RenderPipeline as i32,
+                    desc.as_ptr() as i32,
+                    desc.len() as i32,
+                ) as i32
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1927,14 +2346,25 @@ pub mod gpu {
     pub fn create_texture_pipeline(shader: i32, layout: i32, flags: i32, planes: &[i32]) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
+            if planes.len() != 1 && planes.len() != 3 {
+                return crate::AbiStatus::InvalidArg.as_i32();
+            }
+            let mut desc = [0u8; 16 + 3 * 4];
+            desc[0..4].copy_from_slice(&(shader as u32).to_le_bytes());
+            desc[4..8].copy_from_slice(&(layout as u32).to_le_bytes());
+            desc[8..12].copy_from_slice(&(flags as u32).to_le_bytes());
+            desc[12..16].copy_from_slice(&(planes.len() as u32).to_le_bytes());
+            for (i, &p) in planes.iter().enumerate() {
+                let off = 16 + i * 4;
+                desc[off..off + 4].copy_from_slice(&(p as u32).to_le_bytes());
+            }
+            let total = 16 + planes.len() * 4;
             unsafe {
-                super::raw::gpu_create_texture_pipeline(
-                    shader,
-                    layout,
-                    flags,
-                    planes.as_ptr() as i32,
-                    planes.len() as i32,
-                )
+                super::raw::gpu_create(
+                    crate::GpuCreateKind::TexturePipeline as i32,
+                    desc.as_ptr() as i32,
+                    total as i32,
+                ) as i32
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1947,7 +2377,17 @@ pub mod gpu {
     pub fn create_render_target(width: i32, height: i32, format: TextureFormat) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::gpu_create_render_target(width, height, format as i32) }
+            let mut desc = [0u8; 12];
+            desc[0..4].copy_from_slice(&(width as u32).to_le_bytes());
+            desc[4..8].copy_from_slice(&(height as u32).to_le_bytes());
+            desc[8..12].copy_from_slice(&(format as u32).to_le_bytes());
+            unsafe {
+                super::raw::gpu_create(
+                    crate::GpuCreateKind::RenderTarget as i32,
+                    desc.as_ptr() as i32,
+                    desc.len() as i32,
+                ) as i32
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1959,8 +2399,25 @@ pub mod gpu {
     pub fn create_bind_group(entries: &[BindGroupEntry]) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
+            const MAX_ENTRIES: usize = 16;
+            if entries.is_empty() || entries.len() > MAX_ENTRIES {
+                return crate::AbiStatus::InvalidArg.as_i32();
+            }
+            let mut desc = [0u8; 4 + MAX_ENTRIES * 20];
+            desc[0..4].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+            for (i, e) in entries.iter().enumerate() {
+                let base = 4 + i * 20;
+                desc[base..base + 4].copy_from_slice(&e.binding.to_le_bytes());
+                desc[base + 4..base + 8].copy_from_slice(&e.kind.to_le_bytes());
+                desc[base + 8..base + 12].copy_from_slice(&e.handle.to_le_bytes());
+            }
+            let total = 4 + entries.len() * 20;
             unsafe {
-                super::raw::gpu_create_bind_group(entries.as_ptr() as i32, entries.len() as i32)
+                super::raw::gpu_create(
+                    crate::GpuCreateKind::BindGroup as i32,
+                    desc.as_ptr() as i32,
+                    total as i32,
+                ) as i32
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1978,14 +2435,26 @@ pub mod gpu {
     ) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
+            const MAX_BG: usize = 4;
+            if bind_groups.len() > MAX_BG {
+                return crate::AbiStatus::InvalidArg.as_i32();
+            }
+            let mut desc = [0u8; 16 + MAX_BG * 4];
+            desc[0..4].copy_from_slice(&(shader as u32).to_le_bytes());
+            desc[4..8].copy_from_slice(&(layout as u32).to_le_bytes());
+            desc[8..12].copy_from_slice(&(flags as u32).to_le_bytes());
+            desc[12..16].copy_from_slice(&(bind_groups.len() as u32).to_le_bytes());
+            for (i, &bg) in bind_groups.iter().enumerate() {
+                let off = 16 + i * 4;
+                desc[off..off + 4].copy_from_slice(&(bg as u32).to_le_bytes());
+            }
+            let total = 16 + bind_groups.len() * 4;
             unsafe {
-                super::raw::gpu_create_bind_group_pipeline(
-                    shader,
-                    layout,
-                    flags,
-                    bind_groups.as_ptr() as i32,
-                    bind_groups.len() as i32,
-                )
+                super::raw::gpu_create(
+                    crate::GpuCreateKind::BindGroupPipeline as i32,
+                    desc.as_ptr() as i32,
+                    total as i32,
+                ) as i32
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1999,14 +2468,28 @@ pub mod gpu {
         let e = entry.as_bytes();
         #[cfg(target_arch = "wasm32")]
         {
+            const MAX_BG: usize = 4;
+            const MAX_ENTRY: usize = 128;
+            if bind_groups.len() > MAX_BG || e.is_empty() || e.len() > MAX_ENTRY {
+                return crate::AbiStatus::InvalidArg.as_i32();
+            }
+            let mut desc = [0u8; 12 + MAX_BG * 4 + MAX_ENTRY];
+            desc[0..4].copy_from_slice(&(shader as u32).to_le_bytes());
+            desc[4..8].copy_from_slice(&(e.len() as u32).to_le_bytes());
+            desc[8..12].copy_from_slice(&(bind_groups.len() as u32).to_le_bytes());
+            for (i, &bg) in bind_groups.iter().enumerate() {
+                let off = 12 + i * 4;
+                desc[off..off + 4].copy_from_slice(&(bg as u32).to_le_bytes());
+            }
+            let entry_start = 12 + bind_groups.len() * 4;
+            desc[entry_start..entry_start + e.len()].copy_from_slice(e);
+            let total = entry_start + e.len();
             unsafe {
-                super::raw::gpu_create_compute_pipeline(
-                    shader,
-                    e.as_ptr() as i32,
-                    e.len() as i32,
-                    bind_groups.as_ptr() as i32,
-                    bind_groups.len() as i32,
-                )
+                super::raw::gpu_create(
+                    crate::GpuCreateKind::ComputePipeline as i32,
+                    desc.as_ptr() as i32,
+                    total as i32,
+                ) as i32
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -2019,7 +2502,9 @@ pub mod gpu {
     pub fn submit(commands: &[u8]) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::gpu_submit(commands.as_ptr() as i32, commands.len() as i32) }
+            unsafe {
+                super::raw::gpu_submit(commands.as_ptr() as i32, commands.len() as i32, 0) as i32
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -2029,25 +2514,25 @@ pub mod gpu {
     }
 
     pub fn destroy(handle: i32) -> i32 {
-        #[cfg(target_arch = "wasm32")]
-        {
-            unsafe { super::raw::gpu_destroy(handle) }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = handle;
-            -1
-        }
+        crate::io::handle_close(handle as i64)
     }
 }
 
-/// Servidor TCP loopback (`127.0.0.1`) bajo consentimiento explícito del host (`local_*`).
+/// Servidor TCP loopback (`127.0.0.1`) bajo consentimiento explícito del host (`IoOp::Local*`).
 pub mod local {
     pub fn listen(host: &str, port: u16) -> i64 {
         let h = host.as_bytes();
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::local_listen(h.as_ptr() as i32, h.len() as i32, i32::from(port)) }
+            let mut e = crate::io::entry(crate::IoOp::LocalListen);
+            e.ptr = h.as_ptr() as u32;
+            e.len = h.len() as u32;
+            e.arg0 = port as u64;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value,
+                Ok(cq) => cq.status as i64,
+                Err(rc) => rc as i64,
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -2059,7 +2544,13 @@ pub mod local {
     pub fn accept(listener: i64) -> i64 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::local_accept(listener) }
+            let mut e = crate::io::entry(crate::IoOp::LocalAccept);
+            e.handle = listener;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value,
+                Ok(cq) => cq.status as i64,
+                Err(rc) => rc as i64,
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -2071,7 +2562,15 @@ pub mod local {
     pub fn recv(conn: i64, out: &mut [u8]) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::local_recv(conn, out.as_mut_ptr() as i32, out.len() as i32) }
+            let mut e = crate::io::entry(crate::IoOp::LocalRecv);
+            e.handle = conn;
+            e.out_ptr = out.as_mut_ptr() as u32;
+            e.out_cap = out.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value as i32,
+                Ok(cq) => cq.status,
+                Err(rc) => rc,
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -2083,7 +2582,15 @@ pub mod local {
     pub fn send(conn: i64, data: &[u8]) -> i32 {
         #[cfg(target_arch = "wasm32")]
         {
-            unsafe { super::raw::local_send(conn, data.as_ptr() as i32, data.len() as i32) }
+            let mut e = crate::io::entry(crate::IoOp::LocalSend);
+            e.handle = conn;
+            e.ptr = data.as_ptr() as u32;
+            e.len = data.len() as u32;
+            match crate::io::exec_sync(e) {
+                Ok(cq) if cq.status == 0 => cq.value as i32,
+                Ok(cq) => cq.status,
+                Err(rc) => rc,
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -2093,27 +2600,11 @@ pub mod local {
     }
 
     pub fn close_conn(conn: i64) -> i32 {
-        #[cfg(target_arch = "wasm32")]
-        {
-            unsafe { super::raw::local_close_conn(conn) }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = conn;
-            -1
-        }
+        crate::io::handle_close(conn)
     }
 
     pub fn close_listener(listener: i64) -> i32 {
-        #[cfg(target_arch = "wasm32")]
-        {
-            unsafe { super::raw::local_close_listener(listener) }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = listener;
-            -1
-        }
+        crate::io::handle_close(listener)
     }
 }
 
@@ -2212,14 +2703,41 @@ mod tests {
             fs::dir_open_file(fs::DirHandle(1), "a.txt", fs::FileRights::Read),
             Err(-1)
         );
-        assert_eq!(fs::dir_close(fs::DirHandle(1)), -1);
+        assert_eq!(
+            fs::dir_close(fs::DirHandle(1)),
+            super::AbiStatus::Unavailable.as_i32()
+        );
 
         assert_eq!(local::listen("127.0.0.1", 7788), -1);
         assert_eq!(local::accept(1), -1);
         assert_eq!(local::recv(1, &mut buf), -1);
         assert_eq!(local::send(1, b"ping"), -1);
-        assert_eq!(local::close_conn(1), -1);
-        assert_eq!(local::close_listener(1), -1);
+        assert_eq!(local::close_conn(1), super::AbiStatus::Unavailable.as_i32());
+        assert_eq!(
+            local::close_listener(1),
+            super::AbiStatus::Unavailable.as_i32()
+        );
+    }
+
+    #[test]
+    fn sdk_abi_v1_reexports_and_io_stubs() {
+        assert_eq!(super::abi::ABI_V1_MODULE, "wasos_v1");
+        assert_eq!(super::abi::STANDARD_V1_IMPORT_COUNT, 20);
+        let sq = super::io::entry(super::IoOp::StorageGet);
+        assert_eq!(sq.reserved, 0);
+        assert!(sq.req_id > 0);
+        assert_eq!(
+            super::io::submit(&[sq]),
+            super::AbiStatus::Unavailable.as_i32()
+        );
+        assert_eq!(
+            super::io::cancel(sq.req_id),
+            super::AbiStatus::Unavailable.as_i32()
+        );
+        assert_eq!(
+            super::io::handle_close(1),
+            super::AbiStatus::Unavailable.as_i32()
+        );
     }
 
     #[test]

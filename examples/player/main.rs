@@ -42,7 +42,7 @@ pub struct State {
     pub audio_written_bytes: usize,
     pub elapsed_ms: u64,
     pub inflight_req: i64,
-    pub stream_id: i32,
+    pub stream_id: i64,
     pub tex_y: i32,
     pub tex_u: i32,
     pub tex_v: i32,

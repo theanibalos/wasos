@@ -3,11 +3,19 @@
 use wasmparser::{Parser, ValType, Validator, types::EntityType};
 use wasos_protocol::{ABI_MODULE, AbiError, AbiLimits, WASI_LITE_MODULE};
 
-/// Módulo Wasm core validado conforme al contrato `wasos_v0`.
+/// Versión de ABI detectada en un módulo Wasm validado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbiVersion {
+    V0,
+    V1,
+}
+
+/// Módulo Wasm core validado conforme al contrato `wasos_v0` o `wasos_v1`.
 #[derive(Debug, Clone)]
 pub struct ValidatedAbiModule {
     bytes: Vec<u8>,
     pub(crate) on_demand: bool,
+    pub(crate) version: AbiVersion,
 }
 
 impl ValidatedAbiModule {
@@ -41,6 +49,7 @@ impl ValidatedAbiModule {
 
         let mut event_only = true;
         let mut has_memory = false;
+        let mut detected_version: Option<AbiVersion> = None;
         for (module, name, entity) in types.core_imports().ok_or(AbiError::InvalidModule)? {
             if module == WASI_LITE_MODULE {
                 if !wasi_lite_enabled {
@@ -57,9 +66,62 @@ impl ValidatedAbiModule {
                 event_only = false;
                 continue;
             }
+            if module == wasos_abi::ABI_V1_MODULE {
+                if detected_version == Some(AbiVersion::V0) {
+                    return Err(AbiError::ForbiddenImport);
+                }
+                detected_version = Some(AbiVersion::V1);
+                if name == "memory" {
+                    if !threads_enabled {
+                        return Err(AbiError::ForbiddenImport);
+                    }
+                    let EntityType::Memory(mem_ty) = entity else {
+                        return Err(AbiError::ForbiddenImport);
+                    };
+                    if !mem_ty.shared || mem_ty.memory64 {
+                        return Err(AbiError::InvalidModule);
+                    }
+                    let Some(max_pages) = mem_ty.maximum else {
+                        return Err(AbiError::InvalidModule);
+                    };
+                    let max_bytes_req = max_pages
+                        .checked_mul(65_536)
+                        .ok_or(AbiError::MemoryOutOfBounds)?;
+                    let init_bytes_req = mem_ty
+                        .initial
+                        .checked_mul(65_536)
+                        .ok_or(AbiError::MemoryOutOfBounds)?;
+                    if max_bytes_req > limits.max_memory_bytes as u64
+                        || init_bytes_req > limits.max_memory_bytes as u64
+                    {
+                        return Err(AbiError::MemoryOutOfBounds);
+                    }
+                    has_memory = true;
+                    event_only = false;
+                    continue;
+                }
+                let EntityType::Func(func_id) = entity else {
+                    return Err(AbiError::ForbiddenImport);
+                };
+                let sig = types[func_id].unwrap_func();
+                event_only &= super::v1::is_event_only_v1_import(name);
+                if !super::v1::validate_v1_import(
+                    name,
+                    sig.params(),
+                    sig.results(),
+                    threads_enabled,
+                ) {
+                    return Err(AbiError::ForbiddenImport);
+                }
+                continue;
+            }
             if module != ABI_MODULE {
                 return Err(AbiError::ForbiddenImport);
             }
+            if detected_version == Some(AbiVersion::V1) {
+                return Err(AbiError::ForbiddenImport);
+            }
+            detected_version = Some(AbiVersion::V0);
             if name == "memory" {
                 if !threads_enabled {
                     return Err(AbiError::ForbiddenImport);
@@ -495,7 +557,12 @@ impl ValidatedAbiModule {
         Ok(Self {
             bytes: bytes.to_vec(),
             on_demand,
+            version: detected_version.unwrap_or(AbiVersion::V0),
         })
+    }
+
+    pub fn abi_version(&self) -> AbiVersion {
+        self.version
     }
 
     pub fn as_bytes(&self) -> &[u8] {

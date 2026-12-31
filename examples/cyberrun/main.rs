@@ -8,23 +8,12 @@ fn panic(_: &PanicInfo) -> ! {
     loop {}
 }
 
-#[link(wasm_import_module = "wasos_v0")]
-unsafe extern "C" {
-    fn input_poll(out_ptr: i32) -> i32;
-    fn gpu_create_buffer(usage: i32, size: i32) -> i32;
-    fn gpu_write_buffer(handle: i32, offset: i32, ptr: i32, len: i32) -> i32;
-    fn gpu_create_shader(ptr: i32, len: i32) -> i32;
-    fn gpu_create_pipeline(shader: i32, layout: i32, flags: i32) -> i32;
-    fn gpu_submit(ptr: i32, len: i32) -> i32;
-    fn audio_open(
-        sample_rate_hz: i32,
-        channels: i32,
-        sample_format: i32,
-        ring_buffer_bytes: i32,
-    ) -> i32;
-    fn audio_write_pcm(stream_id: i32, ptr: i32, len: i32) -> i32;
-    fn audio_close(stream_id: i32) -> i32;
-}
+#[path = "../abi_v1.rs"]
+mod abi_v1;
+use abi_v1::{
+    audio_close, audio_open, audio_write_pcm, gpu_create_buffer, gpu_create_pipeline,
+    gpu_create_shader, gpu_submit_v0 as gpu_submit, gpu_write_buffer, input_poll,
+};
 
 const SAMPLE_RATE: i32 = 48_000;
 const CHANNELS: i32 = 2;
@@ -226,7 +215,7 @@ struct GameState {
     vbuf: i32,
     ubuf: i32,
     pipeline: i32,
-    stream_id: i32,
+    stream_id: i64,
     vp_w: f32,
     vp_h: f32,
     aspect: f32,
