@@ -74,12 +74,18 @@ impl GpuBridge for GpuService {
                     | wgpu::BufferUsages::INDEX
             }
         };
+        let scope = state
+            .device
+            .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let buffer = state.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: aligned as u64,
             usage: wgpu_usage,
             mapped_at_creation: false,
         });
+        if block_on(scope.pop()).is_some() {
+            return Err(GpuError::QuotaExceeded);
+        }
         let uniform_bind_group = if usage == GpuBufferUsage::Uniform {
             Some(state.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
@@ -1066,12 +1072,18 @@ impl GpuBridge for GpuService {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("wasos-read-buffer"),
             });
+        let scope = state
+            .device
+            .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let staging = state.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("wasos-readback-staging"),
             size: len as u64,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        if block_on(scope.pop()).is_some() {
+            return Err(GpuError::QuotaExceeded);
+        }
         encoder.copy_buffer_to_buffer(&res.buffer, offset as u64, &staging, 0, len as u64);
         let submission_index = state.queue.submit([encoder.finish()]);
         self.uploads.submitted(&state.queue);
