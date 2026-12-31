@@ -467,10 +467,11 @@ fn handle_child_op(
             if !p.is_empty() {
                 return Err(GpuError::InvalidArgument);
             }
-            let mut out = Vec::with_capacity(1 + wasos_protocol::GpuDeviceCaps::BYTES);
+            let mut out = Vec::with_capacity(1 + wasos_protocol::GpuDeviceCaps::BYTES + 8);
             if svc.host_vulkan_initialized() {
                 out.push(1);
                 out.extend_from_slice(&svc.device_caps().encode());
+                out.extend_from_slice(&svc.physical_vram_bytes().to_le_bytes());
             } else {
                 out.push(0);
             }

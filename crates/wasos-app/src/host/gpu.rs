@@ -103,6 +103,9 @@ pub(crate) trait GpuBackend: GpuBridge {
         Err(GpuError::Unavailable)
     }
     fn clear_session_limits(&mut self, _session: SessionId) {}
+    fn physical_vram_bytes(&self) -> u64 {
+        0
+    }
     fn clear_all(&mut self);
 }
 
@@ -288,12 +291,28 @@ impl Host {
         Ok(validated)
     }
 
-    /// Aplica el perfil de cómputo WGSL consentido (`CMP01`) a una sesión.
+    /// VRAM física detectada en el adaptador Vulkan (solo host, nunca expuesta al guest).
+    pub fn gpu_physical_vram_bytes(&self) -> u64 {
+        self.gpu
+            .borrow()
+            .as_ref()
+            .map_or(0, |(_, backend)| backend.physical_vram_bytes())
+    }
+
+    /// Techo de VRAM por sesión del perfil GPU Compute para la GPU actual (CMP04).
+    pub fn compute_gpu_session_vram_bytes(&self) -> u64 {
+        wasos_protocol::GpuLimits::compute_profile_for_vram(self.gpu_physical_vram_bytes())
+            .max_session_vram_bytes as u64
+    }
+
+    /// Aplica el perfil de cómputo WGSL consentido (`CMP01`/`CMP04`) a una sesión.
     pub fn enable_session_compute_gpu_profile(
         &self,
         session: SessionId,
     ) -> Result<wasos_protocol::GpuLimits, GpuError> {
-        self.grant_session_gpu_limits(session, wasos_protocol::GpuLimits::compute_profile())
+        let profile =
+            wasos_protocol::GpuLimits::compute_profile_for_vram(self.gpu_physical_vram_bytes());
+        self.grant_session_gpu_limits(session, profile)
     }
 
     pub fn revoke_session_gpu_limits(&self, session: SessionId) {

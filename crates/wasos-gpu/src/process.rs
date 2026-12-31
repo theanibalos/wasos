@@ -413,6 +413,7 @@ pub struct ProcessGpuService {
     total_inflight_work: usize,
     last_submission: u64,
     device_caps: Option<wasos_protocol::GpuDeviceCaps>,
+    physical_vram_bytes: u64,
     caps_revision: u64,
     child_gen: u64,
     pending_tickets: crate::Tickets<ProcPendingTicket>,
@@ -514,6 +515,7 @@ impl ProcessGpuService {
             total_inflight_work: 0,
             last_submission: 0,
             device_caps: None,
+            physical_vram_bytes: 0,
             caps_revision: 1,
             child_gen: 1,
             pending_tickets: crate::Tickets::new(),
@@ -611,6 +613,10 @@ impl ProcessGpuService {
         )
     }
 
+    pub fn physical_vram_bytes(&self) -> u64 {
+        self.physical_vram_bytes
+    }
+
     pub fn refresh_effective_caps(
         &mut self,
         session: SessionId,
@@ -619,12 +625,20 @@ impl ProcessGpuService {
             && !self.failed
             && self.device_caps.is_none()
             && let Ok(resp) = self.call(OP_QUERY_CAPS, &[])
-            && resp.len() == 1 + wasos_protocol::GpuDeviceCaps::BYTES
-            && resp[0] == 1
-            && let Some(caps) = wasos_protocol::GpuDeviceCaps::decode(&resp[1..])
+            && resp.first() == Some(&1)
         {
-            self.device_caps = Some(caps);
-            self.caps_revision = self.caps_revision.wrapping_add(1).max(1);
+            let caps_end = 1 + wasos_protocol::GpuDeviceCaps::BYTES;
+            if (resp.len() == caps_end || resp.len() == caps_end + 8)
+                && let Some(caps) = wasos_protocol::GpuDeviceCaps::decode(&resp[1..caps_end])
+            {
+                self.device_caps = Some(caps);
+                if resp.len() == caps_end + 8 {
+                    let mut raw = [0u8; 8];
+                    raw.copy_from_slice(&resp[caps_end..caps_end + 8]);
+                    self.physical_vram_bytes = u64::from_le_bytes(raw);
+                }
+                self.caps_revision = self.caps_revision.wrapping_add(1).max(1);
+            }
         }
         self.effective_caps(session)
     }
@@ -679,6 +693,7 @@ impl ProcessGpuService {
         self.pending_reads.clear();
         self.total_async_read_bytes = 0;
         self.device_caps = None;
+        self.physical_vram_bytes = 0;
         self.child_gen = self.child_gen.wrapping_add(1).max(1);
         self.total_vram_bytes = 0;
         self.active_buffers = 0;

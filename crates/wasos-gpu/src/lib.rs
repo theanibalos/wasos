@@ -307,6 +307,7 @@ pub(crate) struct GpuDeviceState {
     bind_groups: BTreeMap<u32, GpuBindGroupResource>,
     compute_pipelines: BTreeMap<u32, GpuComputePipelineResource>,
     device_caps: GpuDeviceCaps,
+    physical_vram_bytes: u64,
     offscreen_depth_cache: BTreeMap<(u32, u32), (wgpu::Texture, wgpu::TextureView)>,
     offscreen: Option<OffscreenTargets>,
     #[cfg(target_os = "linux")]
@@ -559,6 +560,10 @@ impl GpuService {
         self.state
             .as_ref()
             .map_or_else(GpuDeviceCaps::conservative_baseline, |s| s.device_caps)
+    }
+
+    pub fn physical_vram_bytes(&self) -> u64 {
+        self.state.as_ref().map_or(0, |s| s.physical_vram_bytes)
     }
 
     pub fn caps_revision(&self) -> u64 {
@@ -1562,6 +1567,7 @@ fn build_device_state(
         max_texture_dimension_2d: l.max_texture_dimension_2d,
         max_bind_groups: l.max_bind_groups,
     };
+    let physical_vram_bytes = query_vulkan_device_local_vram_bytes(&device);
     GpuDeviceState {
         _instance: instance,
         device,
@@ -1575,11 +1581,72 @@ fn build_device_state(
         bind_groups: BTreeMap::new(),
         compute_pipelines: BTreeMap::new(),
         device_caps,
+        physical_vram_bytes,
         offscreen_depth_cache: BTreeMap::new(),
         offscreen: None,
         #[cfg(target_os = "linux")]
         dmabuf: None,
     }
+}
+
+#[cfg(target_os = "linux")]
+fn query_vulkan_device_local_vram_bytes(device: &wgpu::Device) -> u64 {
+    // SAFETY: solo se consultan propiedades de memoria de solo lectura sobre el handle HAL activo.
+    unsafe {
+        let Some(hal_guard) = device.as_hal::<wgpu::hal::api::Vulkan>() else {
+            return 0;
+        };
+        let raw_inst = hal_guard.shared_instance().raw_instance();
+        let raw_phys = hal_guard.raw_physical_device();
+        let props = raw_inst.get_physical_device_properties(raw_phys);
+        if props.device_type == ash::vk::PhysicalDeviceType::CPU {
+            return 0;
+        }
+        let mem_props = raw_inst.get_physical_device_memory_properties(raw_phys);
+        let heap_count = (mem_props.memory_heap_count as usize).min(mem_props.memory_heaps.len());
+        let has_budget = raw_inst
+            .enumerate_device_extension_properties(raw_phys)
+            .ok()
+            .is_some_and(|exts| {
+                exts.iter().any(|e| {
+                    std::ffi::CStr::from_ptr(e.extension_name.as_ptr())
+                        == ash::ext::memory_budget::NAME
+                })
+            });
+        let mut total = 0u64;
+        if has_budget {
+            let mut budget_props = ash::vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+            let mut props2 =
+                ash::vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget_props);
+            raw_inst.get_physical_device_memory_properties2(raw_phys, &mut props2);
+            let mem_heaps = props2.memory_properties.memory_heaps;
+            let _ = props2;
+            for heap_idx in 0..heap_count {
+                let heap = mem_heaps[heap_idx];
+                if heap.flags.contains(ash::vk::MemoryHeapFlags::DEVICE_LOCAL) {
+                    let cap = if budget_props.heap_budget[heap_idx] > 0 {
+                        heap.size.min(budget_props.heap_budget[heap_idx])
+                    } else {
+                        heap.size
+                    };
+                    total = total.saturating_add(cap);
+                }
+            }
+        } else {
+            for i in 0..heap_count {
+                let heap = mem_props.memory_heaps[i];
+                if heap.flags.contains(ash::vk::MemoryHeapFlags::DEVICE_LOCAL) {
+                    total = total.saturating_add(heap.size);
+                }
+            }
+        }
+        total
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn query_vulkan_device_local_vram_bytes(_device: &wgpu::Device) -> u64 {
+    0
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]

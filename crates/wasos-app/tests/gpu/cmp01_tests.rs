@@ -360,9 +360,9 @@ fn cmp01_compute_oob_workgroup_timeout_and_crash_attack() {
             (if (i32.ne (call $rbuf (local.get $h) (i32.const 0) (i32.const 2147483647) (i32.const 4)) (i32.const -2)) (then unreachable))
             ;; > GPU_MAX_READBACK_BYTES -> -4
             (if (i32.ne (call $rbuf (local.get $h) (i32.const 0) (i32.const 0) (i32.const 4194308)) (i32.const -4)) (then unreachable))
-            ;; Destroyed handle -> -1
+            ;; Destroyed handle -> -5 (PermissionDenied from isolated host tracker)
             (if (call $del (local.get $h)) (then unreachable))
-            (if (i32.ne (call $rbuf (local.get $h) (i32.const 0) (i32.const 0) (i32.const 4)) (i32.const -1)) (then unreachable))
+            (if (i32.ne (call $rbuf (local.get $h) (i32.const 0) (i32.const 0) (i32.const 4)) (i32.const -5)) (then unreachable))
         )
         (func (export "wasos_frame") (param i32)))"#,
     )

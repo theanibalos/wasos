@@ -761,12 +761,14 @@ fn run_window_once(
                     let active_tab = &mut tabs[active_idx];
                     if !active_tab.compute_gpu_enabled {
                         match host.enable_session_compute_gpu_profile(active_tab.session) {
-                            Ok(_) => {
+                            Ok(applied) => {
                                 active_tab.compute_gpu_enabled = true;
-                                active_tab.alert = Some(
-                                    "GPU COMPUTE ACTIVO (256 MiB/buf, hasta 16 GiB VRAM, Ctrl+Shift+G)"
-                                        .to_owned(),
+                                let vram = wasos_display::format_compute_vram_bytes(
+                                    applied.max_session_vram_bytes as u64,
                                 );
+                                active_tab.alert = Some(format!(
+                                    "GPU COMPUTE ACTIVO (256 MiB/buf, hasta {vram} VRAM, Ctrl+Shift+G)"
+                                ));
                             }
                             Err(_) => {
                                 active_tab.alert = Some(

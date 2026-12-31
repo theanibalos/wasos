@@ -801,3 +801,7 @@ El ensayo físico de UX01 se cerró en [M30](docs/evidence/UX01.md).
 - [x] **Estable · [GQ11](docs/ENTREGAS.md#gq11) · Copias de textura.** Transferir regiones entre texturas compatibles sin descargar los píxeles al guest. [Evidencia](docs/evidence/GQ11.md).
 - [x] **[GQ12](docs/ENTREGAS.md#gq12) · Exportación de imagen.** Leer de forma asíncrona una región autorizada de textura con formato y filas definidos. (Estable · Ejecución y portabilidad GPU, [Evidencia](docs/evidence/GQ12.md))
 - [x] **[GQ13](docs/ENTREGAS.md#gq13) · Contrato portable.** Verificar que C directo y Rust producen los mismos resultados y errores a partir de una especificación común. (Estable · Ejecución y portabilidad GPU, [Evidencia](docs/evidence/GQ13.md))
+- [x] **Estable · GPH01 · Aislamiento y cuotas de transferencias GPU**. [Evidencia](docs/evidence/GPH01.md). Autoridad del host, retirada, límites por turno y continuidad con otra sesión saturada.
+- [x] **MEDQ01 · Validación previa a beta** Cuota de lecturas MP4 y continuidad de sesión en la puerta completa ([evidencia](docs/evidence/MEDQ01.md)).
+
+- [x] **CMP04 · Techo dinámico de VRAM en perfil GPU Compute** (M49 · Cómputo GPU genérico, [evidencia](docs/evidence/CMP04.md)).

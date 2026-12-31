@@ -50,6 +50,18 @@ pub const GPU_COMPUTE_MAX_DISPATCHES_PER_FRAME: usize = 256;
 pub const GPU_COMPUTE_MAX_WORKGROUPS_PER_DIM: u32 = 4096;
 pub const GPU_COMPUTE_MAX_TOTAL_WORKGROUPS_PER_FRAME: u64 = 262_144;
 
+/// Parámetros del techo dinámico de VRAM para el perfil GPU Compute (CMP04).
+pub const GPU_COMPUTE_VRAM_BUDGET_PERCENT: u64 = 85;
+pub const GPU_COMPUTE_MIN_SESSION_VRAM_BYTES: usize = 512 * 1024 * 1024;
+#[cfg(target_pointer_width = "64")]
+pub const GPU_COMPUTE_ABSOLUTE_MAX_SESSION_VRAM_BYTES: usize = 64 * 1024 * 1024 * 1024;
+#[cfg(not(target_pointer_width = "64"))]
+pub const GPU_COMPUTE_ABSOLUTE_MAX_SESSION_VRAM_BYTES: usize = 1024 * 1024 * 1024;
+#[cfg(target_pointer_width = "64")]
+pub const GPU_COMPUTE_ABSOLUTE_MAX_TOTAL_VRAM_BYTES: usize = 96 * 1024 * 1024 * 1024;
+#[cfg(not(target_pointer_width = "64"))]
+pub const GPU_COMPUTE_ABSOLUTE_MAX_TOTAL_VRAM_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
 /// Límites de subida directa `FileHandle -> GPU buffer` por bloques (CMP02).
 pub const GPU_MAX_FILE_UPLOAD_BYTES: usize = 16 * 1024 * 1024;
 pub const GPU_FILE_UPLOAD_CHUNK_BYTES: usize = 1024 * 1024;
@@ -173,6 +185,41 @@ impl GpuLimits {
             max_compute_dispatches_per_frame: GPU_COMPUTE_MAX_DISPATCHES_PER_FRAME,
             max_workgroups_per_dim: GPU_COMPUTE_MAX_WORKGROUPS_PER_DIM,
             max_total_workgroups_per_frame: GPU_COMPUTE_MAX_TOTAL_WORKGROUPS_PER_FRAME,
+        }
+    }
+
+    /// Calcula el perfil GPU Compute a partir de la VRAM física detectada (CMP04).
+    /// Reserva ~15 % para escritorio/compositor y usa `compute_profile()` como fallback si es 0.
+    pub fn compute_profile_for_vram(physical_vram_bytes: u64) -> Self {
+        if physical_vram_bytes == 0 {
+            return Self::compute_profile();
+        }
+        let raw_budget =
+            ((u128::from(physical_vram_bytes) * u128::from(GPU_COMPUTE_VRAM_BUDGET_PERCENT)) / 100)
+                .min(u128::from(usize::MAX as u64)) as usize;
+        let max_session_vram_bytes = raw_budget.clamp(
+            GPU_COMPUTE_MIN_SESSION_VRAM_BYTES,
+            GPU_COMPUTE_ABSOLUTE_MAX_SESSION_VRAM_BYTES,
+        );
+        let raw_total = physical_vram_bytes.min(usize::MAX as u64) as usize;
+        let max_total_vram_bytes = raw_total
+            .max(max_session_vram_bytes)
+            .min(GPU_COMPUTE_ABSOLUTE_MAX_TOTAL_VRAM_BYTES)
+            .max(max_session_vram_bytes);
+        let gib = 1024 * 1024 * 1024usize;
+        let max_buffers_per_session = if max_session_vram_bytes > 32 * gib {
+            2048
+        } else if max_session_vram_bytes > 16 * gib {
+            1024
+        } else {
+            512
+        };
+        Self {
+            max_buffer_bytes: GPU_COMPUTE_MAX_BUFFER_BYTES.min(max_session_vram_bytes),
+            max_session_vram_bytes,
+            max_total_vram_bytes,
+            max_buffers_per_session,
+            ..Self::compute_profile()
         }
     }
 

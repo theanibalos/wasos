@@ -408,3 +408,55 @@ fn cmp01_compute_profile_limits() {
         Err(GpuError::InvalidLimits)
     );
 }
+
+#[test]
+fn cmp04_dynamic_compute_profile_scales_to_vram() {
+    let gib = 1024u64 * 1024 * 1024;
+    // GPU de 32 GiB -> ~27.2 GiB por sesión y más slots de buffers (>16 GiB).
+    let p32 = GpuLimits::compute_profile_for_vram(32 * gib)
+        .validate()
+        .unwrap();
+    assert_eq!(p32.max_session_vram_bytes as u64, (32 * gib * 85) / 100);
+    assert!(p32.max_session_vram_bytes > 16 * gib as usize);
+    assert!(p32.max_total_vram_bytes >= p32.max_session_vram_bytes);
+    assert!(p32.max_buffers_per_session >= 1024);
+
+    // GPU de 4 GiB -> ~3.4 GiB por sesión.
+    let p4 = GpuLimits::compute_profile_for_vram(4 * gib)
+        .validate()
+        .unwrap();
+    assert_eq!(p4.max_session_vram_bytes as u64, (4 * gib * 85) / 100);
+    assert_eq!(p4.max_buffers_per_session, 512);
+}
+
+#[test]
+fn cmp04_dynamic_compute_profile_bounds_and_fallback_attack() {
+    // 0 => fallback conservador a compute_profile().
+    assert_eq!(
+        GpuLimits::compute_profile_for_vram(0),
+        GpuLimits::compute_profile()
+    );
+    // VRAM diminuta (1 MiB) => acotada al suelo mínimo seguro.
+    let tiny = GpuLimits::compute_profile_for_vram(1024 * 1024)
+        .validate()
+        .unwrap();
+    assert_eq!(
+        tiny.max_session_vram_bytes,
+        wasos_protocol::GPU_COMPUTE_MIN_SESSION_VRAM_BYTES
+    );
+    assert!(tiny.max_total_vram_bytes >= tiny.max_session_vram_bytes);
+    assert!(tiny.max_buffer_bytes <= tiny.max_session_vram_bytes);
+    // Valor hostil u64::MAX => sin overflow ni panic, acotado al techo absoluto.
+    let huge = GpuLimits::compute_profile_for_vram(u64::MAX)
+        .validate()
+        .unwrap();
+    assert_eq!(
+        huge.max_session_vram_bytes,
+        wasos_protocol::GPU_COMPUTE_ABSOLUTE_MAX_SESSION_VRAM_BYTES
+    );
+    assert_eq!(
+        huge.max_total_vram_bytes,
+        wasos_protocol::GPU_COMPUTE_ABSOLUTE_MAX_TOTAL_VRAM_BYTES
+    );
+    assert!(huge.max_total_vram_bytes >= huge.max_session_vram_bytes);
+}

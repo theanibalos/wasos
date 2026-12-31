@@ -509,6 +509,7 @@ fn ux11_security_popover_controls_and_dismiss() {
         fs_grants: 1,
         wasi_lite_enabled: false,
         compute_gpu_enabled: false,
+        compute_gpu_vram_bytes: 0,
         aot_cache_enabled: true,
         block_cache_enabled: true,
         tab_ram_used_bytes: 4 * 1024 * 1024,

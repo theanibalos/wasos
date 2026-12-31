@@ -801,6 +801,7 @@ mod tests {
             fs_grants: 0,
             wasi_lite_enabled: false,
             compute_gpu_enabled: false,
+            compute_gpu_vram_bytes: 0,
             aot_cache_enabled: false,
             block_cache_enabled: false,
             tab_ram_used_bytes: 0,

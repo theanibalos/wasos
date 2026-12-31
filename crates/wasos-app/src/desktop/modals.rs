@@ -299,6 +299,7 @@ pub(super) fn build_security_popover_spec(
         fs_grants,
         wasi_lite_enabled,
         compute_gpu_enabled: tab.compute_gpu_enabled,
+        compute_gpu_vram_bytes: host.compute_gpu_session_vram_bytes(),
         aot_cache_enabled,
         block_cache_enabled,
         tab_ram_used_bytes: tab.ram_used_bytes,

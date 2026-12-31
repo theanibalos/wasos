@@ -56,9 +56,7 @@ Entrega 1 (`GQ01`–`GQ02`), Entrega 2 (`GQ03`–`GQ05`), Entrega 3 (`GQ06`–`G
 
 ## M49 · Cómputo GPU genérico (WGSL) y carga directa desde FileHandle (IA y cómputo 100% en `.wasm`)
 
-Cerrado el 2026-12-29 (`CMP01`–`CMP03` verificados en Debian/Xeon; [CMP01](docs/evidence/CMP01.md), [CMP02](docs/evidence/CMP02.md), [CMP03](docs/evidence/CMP03.md)). CMP01–03 quedan fuera de los requisitos de publicación. El motor de inferencia o cómputo corre íntegro dentro del `.wasm` sandboxed, sin helpers nativos de LLM ni acoplamiento en WasOS.
-
-- [ ] **CMP04 · Techo dinámico de VRAM en perfil GPU Compute**. Consultar la VRAM física del adaptador al arrancar `--gpu-child` (en Vulkan `VK_MEMORY_HEAP_DEVICE_LOCAL_BIT` / `VK_EXT_memory_budget`) y calcular el techo del perfil Compute automáticamente (~85 % de la VRAM física, reservando margen para el escritorio/compositor), mostrando el límite real detectado en el popover (`Ctrl+I`, p. ej. `Perfil GPU Compute (27 GiB)`) y ampliando el cupo de buffers por sesión para modelos >16 GiB. Como alternativa de respaldo si el adaptador no expone presupuesto, permitir tope alto/configurable en protocolo con contención en `--gpu-child`.
+Cerrado el 2026-12-31 (`CMP01`–`CMP04`; [CMP01](docs/evidence/CMP01.md), [CMP02](docs/evidence/CMP02.md), [CMP03](docs/evidence/CMP03.md), [CMP04](docs/evidence/CMP04.md)). CMP01–04 quedan fuera de los requisitos de publicación. El motor de inferencia o cómputo corre íntegro dentro del `.wasm` sandboxed, sin helpers nativos de LLM ni acoplamiento en WasOS.
 
 ## Piezas en espera
 

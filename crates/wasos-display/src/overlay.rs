@@ -405,6 +405,8 @@ pub struct SecurityPopoverSpec {
     pub fs_grants: usize,
     pub wasi_lite_enabled: bool,
     pub compute_gpu_enabled: bool,
+    /// Límite de VRAM por sesión del perfil GPU Compute (0 => fallback 16 GiB).
+    pub compute_gpu_vram_bytes: u64,
     pub aot_cache_enabled: bool,
     pub block_cache_enabled: bool,
     pub tab_ram_used_bytes: u64,
@@ -991,10 +993,16 @@ pub fn render_security_popover_rgba(
         hover == Some(SecurityPopoverHit::ToggleWasiLite),
     );
 
+    let compute_vram_bytes = if spec.compute_gpu_vram_bytes > 0 {
+        spec.compute_gpu_vram_bytes
+    } else {
+        wasos_protocol::GPU_COMPUTE_MAX_SESSION_VRAM_BYTES as u64
+    };
+    let compute_label = format_compute_vram_label(compute_vram_bytes);
     draw_toggle_row(
         &mut c,
         layout.compute_gpu_btn,
-        "Perfil GPU Compute (16 GiB)",
+        &compute_label,
         if spec.compute_gpu_enabled {
             "ACTIVO"
         } else {
@@ -1127,6 +1135,20 @@ pub fn render_security_popover_rgba(
     );
 
     buf
+}
+
+pub fn format_compute_vram_bytes(bytes: u64) -> String {
+    const GIB: f64 = (1024u64 * 1024 * 1024) as f64;
+    let gib = bytes as f64 / GIB;
+    if gib >= 10.0 || (gib - gib.round()).abs() < 0.05 {
+        format!("{} GiB", gib.round() as u64)
+    } else {
+        format!("{gib:.1} GiB")
+    }
+}
+
+fn format_compute_vram_label(bytes: u64) -> String {
+    format!("Perfil GPU Compute ({})", format_compute_vram_bytes(bytes))
 }
 
 pub fn render_security_popover_rgba_default(

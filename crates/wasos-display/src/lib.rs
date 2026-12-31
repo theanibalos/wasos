@@ -26,9 +26,9 @@ pub use font::{
 pub use overlay::{
     SECURITY_POPOVER_H, SECURITY_POPOVER_W, SecurityPopoverHit, SecurityPopoverLayout,
     SecurityPopoverSpec, ToastHit, ToastLayout, ToastSeverity, ToastSpec,
-    hit_test_security_popover, hit_test_toast, render_security_popover_rgba,
-    render_security_popover_rgba_default, render_toast_rgba, render_toast_rgba_default,
-    security_popover_layout, toast_layout,
+    format_compute_vram_bytes, hit_test_security_popover, hit_test_toast,
+    render_security_popover_rgba, render_security_popover_rgba_default, render_toast_rgba,
+    render_toast_rgba_default, security_popover_layout, toast_layout,
 };
 pub use theme::{
     DARK_THEME, LIGHT_THEME, Palette, Radii, Rgba, Spacing, Theme, UI_SCALE_MAX, UI_SCALE_MIN,

@@ -688,6 +688,10 @@ impl crate::GpuBackend for ProcessGpuAdapter {
         self.inner.clear_session_limits(session);
     }
 
+    fn physical_vram_bytes(&self) -> u64 {
+        self.inner.physical_vram_bytes()
+    }
+
     fn clear_all(&mut self) {
         self.inner.clear_all();
     }
@@ -1114,6 +1118,10 @@ impl crate::GpuBackend for GpuAdapter {
 
     fn clear_session_limits(&mut self, session: wasos_protocol::SessionId) {
         self.inner.clear_session_limits(session);
+    }
+
+    fn physical_vram_bytes(&self) -> u64 {
+        self.inner.physical_vram_bytes()
     }
 
     fn submission_id(&self, session: wasos_protocol::SessionId) -> Option<u64> {
