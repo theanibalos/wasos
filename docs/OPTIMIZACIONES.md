@@ -22,7 +22,7 @@ Cambios 100 % internos del host, de compilación o de reducción de trabajo/memo
   - **Propuesta:** Rastrear una clave sucia (estado visual + tamaño) en `SdlWindow` y `desktop/mod.rs`, subiendo de nuevo la textura solo cuando cambie.
   - **Métrica:** `render_avg_us` y CPU del hilo principal con vídeo o egui en ventana ancha / 4K.
 
-- [ ] **Reutilizar `chrome_tabs` y evitar `format!` / clonados innecesarios por frame** · *Impacto: pequeño (µs) · Esfuerzo: muy bajo*
+- [x] **Reutilizar `chrome_tabs` y evitar `format!` / clonados innecesarios por frame** *(hecho: `chrome_tabs` y sus `label` se reutilizan en `desktop/mod.rs`, `last_badge_for_flash: String` pasó a `last_badge_was_hit: bool`)* · *Impacto: pequeño (µs) · Esfuerzo: muy bajo*
   - **Problema:** [desktop/mod.rs:1765](../crates/wasos-app/src/desktop/mod.rs#L1765) reconstruye `Vec<ChromeTabBarItem>` con `format!` en cada vuelta y [desktop/mod.rs:1915](../crates/wasos-app/src/desktop/mod.rs#L1915) clona `address_text`, `badge` y `alert` en `gpu_frame_key`.
   - **Propuesta:** Reutilizar el buffer `chrome_tabs` y reconstruir etiquetas solo cuando cambie el estado de alguna pestaña (flag sucia o comparación previa sin asignar).
   - **Métrica:** `before_gpu_avg_us` y asignaciones del bucle principal.
@@ -42,7 +42,7 @@ Cambios 100 % internos del host, de compilación o de reducción de trabajo/memo
   - **Propuesta:** En Unix usar `FileExt::read_at` (`pread`, 1 syscall) sobre un buffer reutilizable con espacio reservado para el offset de cabecera.
   - **Métrica:** Tiempo de lectura y CPU en el hilo `wasos-av` con ficheros de bitrate alto.
 
-- [x] **Mezcla de audio por bloques, buffer reutilizable en `drain_stream` y escalado PCM *in-place*** *(hecho: `mix_block_f32` con `as_slices()`/`drain` y `drain_buf` reutilizable en `AudioService`; queda escalado PCM *in-place*)* · *Impacto: pequeño en CPU, mejor estabilidad RT · Esfuerzo: bajo*
+- [x] **Mezcla de audio por bloques, buffer reutilizable en `drain_stream` y escalado PCM *in-place*** *(hecho: `mix_block_f32` con `as_slices()`/`drain`, `drain_buf` reutilizable en `AudioService`, `scaled_buf` reutilizable con `scale_pcm_f32le_in_place` y `drain(..written_bytes)` sin `.to_vec()` en `playback.rs`)* · *Impacto: pequeño en CPU, mejor estabilidad RT · Esfuerzo: bajo*
   - **Problema:**
     - `AudioMixer::mix_next_sample` ([system.rs:94](../crates/wasos-audio/src/system.rs#L94)) itera un `BTreeMap` y llama `pop_front()` muestra a muestra (96 000 iteraciones/s por stream a 48 kHz estéreo).
     - `AudioService::drain_stream` ([wasos-audio/src/lib.rs:421](../crates/wasos-audio/src/lib.rs#L421)) reserva `let mut chunk = Vec::new();` en cada llamada del hilo `wasos-pcm` (cada 5 ms).
@@ -50,7 +50,7 @@ Cambios 100 % internos del host, de compilación o de reducción de trabajo/memo
   - **Propuesta:** Mezclar usando `VecDeque::as_slices()` sobre un buffer de bloque en `AudioMixer` (conservando `clamp(-1.0, 1.0)` y aislamiento por `(SessionId, AudioStreamId)`), mantener un `Vec` scratch reutilizable en `AudioService`, escalar *in-place* cuando el chunk no se comparte y usar índice/rebanado en lugar de realocar el resto.
   - **Métrica:** Tiempo del callback de `cpal` y `ERR` en `pw-top` con múltiples pestañas reproduciendo audio.
 
-- [ ] **Lectura prestada en `surface_framebuffer` (sin `.to_vec()`)** · *Impacto: pequeño (relevante solo en apps 2D grandes) · Esfuerzo: bajo*
+- [x] **Lectura prestada en `surface_framebuffer` (sin `.to_vec()`)** *(hecho: `SurfaceBackend::with_framebuffer` y `Host::with_surface_framebuffer` usados en las tres rutas de presentación de `desktop/mod.rs`, conservando `surface_framebuffer` para pruebas/API)* · *Impacto: pequeño (relevante solo en apps 2D grandes) · Esfuerzo: bajo*
   - **Problema:** [wiring/surface.rs:103](../crates/wasos-app/src/wiring/surface.rs#L103) clona el framebuffer completo con `.to_vec()` en cada lectura (apps 2D y overlays 2D sobre vídeo/GPU).
   - **Propuesta:** Exponer lectura prestada (`with_framebuffer`) o reutilizar un buffer staging en el host.
   - **Métrica:** Asignaciones y `render_avg_us` en apps 2D de alta resolución.

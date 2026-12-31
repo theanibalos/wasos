@@ -108,6 +108,17 @@ impl crate::SurfaceBackend for SurfaceAdapter {
         Ok(self.inner.framebuffer(caller, id)?.map(|b| b.to_vec()))
     }
 
+    fn with_framebuffer(
+        &self,
+        caller: wasos_protocol::SessionId,
+        id: wasos_protocol::SurfaceId,
+        f: &mut dyn FnMut(Option<&[u8]>),
+    ) -> Result<(), wasos_protocol::SurfaceError> {
+        let fb = self.inner.framebuffer(caller, id)?;
+        f(fb);
+        Ok(())
+    }
+
     fn destroy(
         &mut self,
         caller: wasos_protocol::SessionId,

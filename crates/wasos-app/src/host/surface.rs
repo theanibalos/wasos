@@ -54,6 +54,12 @@ pub(crate) trait SurfaceBackend {
         caller: SessionId,
         id: SurfaceId,
     ) -> Result<Option<Vec<u8>>, SurfaceError>;
+    fn with_framebuffer(
+        &self,
+        caller: SessionId,
+        id: SurfaceId,
+        f: &mut dyn FnMut(Option<&[u8]>),
+    ) -> Result<(), SurfaceError>;
     fn destroy(&mut self, caller: SessionId, id: SurfaceId) -> Result<(), SurfaceError>;
     fn close_session(&mut self, session: SessionId);
     fn clear_all(&mut self);
@@ -200,6 +206,24 @@ impl Host {
         let surface = self.surface.borrow();
         let (_, backend) = surface.as_ref().ok_or(SurfaceError::Unavailable)?;
         backend.framebuffer(caller, id)
+    }
+
+    pub fn with_surface_framebuffer<R>(
+        &self,
+        caller: SessionId,
+        id: SurfaceId,
+        f: impl FnOnce(Option<&[u8]>) -> R,
+    ) -> Result<R, SurfaceError> {
+        let surface = self.surface.borrow();
+        let (_, backend) = surface.as_ref().ok_or(SurfaceError::Unavailable)?;
+        let mut cb = Some(f);
+        let mut out = None;
+        backend.with_framebuffer(caller, id, &mut |bytes| {
+            if let Some(cb) = cb.take() {
+                out = Some(cb(bytes));
+            }
+        })?;
+        out.ok_or(SurfaceError::Unavailable)
     }
 
     pub fn destroy_surface(&self, caller: SessionId, id: SurfaceId) -> Result<(), SurfaceError> {

@@ -21,18 +21,16 @@ const MEDIA_QUAD_VERTS: [f32; 18] = [
     -1.0, 3.0, 0.0, 0.0, 0.0, 0.0, //
 ];
 
-fn scale_pcm_f32le(bytes: &[u8], volume_pct: u8) -> Vec<u8> {
+fn scale_pcm_f32le_in_place(bytes: &mut [u8], volume_pct: u8) {
     if volume_pct >= 100 {
-        return bytes.to_vec();
+        return;
     }
     let gain = (volume_pct as f32) / 100.0;
-    let mut out = bytes.to_vec();
-    for chunk in out.chunks_exact_mut(4) {
+    for chunk in bytes.chunks_exact_mut(4) {
         let s = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         let scaled = if volume_pct == 0 { 0.0 } else { s * gain };
         chunk.copy_from_slice(&scaled.to_le_bytes());
     }
-    out
 }
 
 impl Host {
@@ -473,18 +471,21 @@ impl Host {
             };
             let mut kept = VecDeque::new();
             let mut kept_bytes = 0usize;
+            let mut scaled_buf = Vec::new();
             if let Some((_, backend)) = self.audio.borrow_mut().as_mut() {
                 let bridge = backend.as_bridge_mut();
-                while let Some(pcm) = chunks.pop_front() {
+                while let Some(mut pcm) = chunks.pop_front() {
                     if !kept.is_empty() {
                         kept_bytes += pcm.len();
                         kept.push_back(pcm);
                         continue;
                     }
-                    let scaled;
                     let out = if volume_pct < 100 {
-                        scaled = scale_pcm_f32le(&pcm, volume_pct);
-                        scaled.as_slice()
+                        // Escalar en buffer reutilizable para no re-escalar pcm si el anillo solo acepta parte.
+                        scaled_buf.clear();
+                        scaled_buf.extend_from_slice(&pcm);
+                        scale_pcm_f32le_in_place(&mut scaled_buf, volume_pct);
+                        scaled_buf.as_slice()
                     } else {
                         pcm.as_slice()
                     };
@@ -493,9 +494,9 @@ impl Host {
                             let written_bytes = written_frames.saturating_mul(bpf).min(pcm.len());
                             copied_audio = copied_audio.saturating_add(written_bytes as u64);
                             if written_bytes < pcm.len() {
-                                let rem = pcm[written_bytes..].to_vec();
-                                kept_bytes += rem.len();
-                                kept.push_back(rem);
+                                pcm.drain(..written_bytes);
+                                kept_bytes += pcm.len();
+                                kept.push_back(pcm);
                             }
                         }
                         Err(_) => {

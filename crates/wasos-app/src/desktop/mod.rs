@@ -264,7 +264,8 @@ fn run_window_once(
     let mut last_opened_pick_id: Option<wasos_protocol::FilePickRequestId> = None;
     let mut active_ime_composing = false;
     let mut aot_flash_until_ms: Option<u64> = None;
-    let mut last_badge_for_flash = String::new();
+    let mut last_badge_was_hit = false;
+    let mut chrome_tabs: Vec<ChromeTabBarItem> = Vec::new();
 
     let reset_transient_ui = |window: &mut wasos_display::SdlWindow,
                               host: &Host,
@@ -1789,28 +1790,32 @@ fn run_window_once(
         }
 
         let active = &tabs[active_idx];
+        chrome_tabs.truncate(tabs.len());
         let mut tab_meta = Vec::with_capacity(tabs.len());
-        let chrome_tabs: Vec<_> = tabs
-            .iter()
-            .enumerate()
-            .map(|(idx, item)| {
-                let muted =
-                    host.is_audio_session_muted(item.session) || host.is_audio_global_muted();
-                let egress = host.session_egress_mode(item.session);
-                let local_port_active = !host.active_local_ports(item.session).is_empty();
-                tab_meta.push(wasos_display::TabMeta {
-                    egress_mode: egress,
-                    background_pinned: bg_scheduler.is_pinned(item.tab),
-                    suspended: item.suspended,
-                    muted,
-                    local_port_active,
-                });
-                ChromeTabBarItem {
+        for (idx, item) in tabs.iter().enumerate() {
+            let muted = host.is_audio_session_muted(item.session) || host.is_audio_global_muted();
+            let egress = host.session_egress_mode(item.session);
+            let local_port_active = !host.active_local_ports(item.session).is_empty();
+            tab_meta.push(wasos_display::TabMeta {
+                egress_mode: egress,
+                background_pinned: bg_scheduler.is_pinned(item.tab),
+                suspended: item.suspended,
+                muted,
+                local_port_active,
+            });
+            if let Some(slot) = chrome_tabs.get_mut(idx) {
+                if slot.label != item.label {
+                    slot.label.clear();
+                    slot.label.push_str(&item.label);
+                }
+                slot.active = idx == active_idx;
+            } else {
+                chrome_tabs.push(ChromeTabBarItem {
                     label: item.label.clone(),
                     active: idx == active_idx,
-                }
-            })
-            .collect();
+                });
+            }
+        }
         let pad_count = window.connected_gamepads();
         let badge = if pad_count > 0 {
             if active.badge.is_empty() {
@@ -1876,10 +1881,11 @@ fn run_window_once(
             window.set_confirm_modal(modal_spec.clone());
         }
 
-        if active.badge.contains("HIT") && !last_badge_for_flash.contains("HIT") {
+        let badge_is_hit = active.badge.contains("HIT");
+        if badge_is_hit && !last_badge_was_hit {
             aot_flash_until_ms = Some(now_ms + 320);
         }
-        last_badge_for_flash = active.badge.clone();
+        last_badge_was_hit = badge_is_hit;
         let aot_flash = aot_flash_until_ms.map_or(0.0, |until| {
             if now_ms >= until {
                 aot_flash_until_ms = None;
@@ -2169,92 +2175,101 @@ fn run_window_once(
                 };
                 let render_w = scene_dst.2.clamp(1, 2048);
                 let render_h = scene_dst.3.clamp(1, 2048);
-                let overlay_buf = if presented_2d && active.instance.is_some() {
-                    host.surface_framebuffer(active.session, active.surface)
-                        .ok()
-                        .flatten()
-                } else {
-                    None
-                };
-                let overlay = if let Some(ref bytes) = overlay_buf {
-                    let (ow, oh) = host
-                        .surface_dimensions(active.session, active.surface)
-                        .unwrap_or((cfg.width, cfg.height));
-                    window.set_content_size(ow, oh);
-                    let layout = DisplayConfig {
-                        width: ow,
-                        height: oh,
-                        chrome_height: logical_chrome_h,
-                        scale: 1,
+                let mut present_composited_with_overlay = |bytes: Option<&[u8]>| -> Result<(), ()> {
+                    let overlay = if let Some(bytes) = bytes {
+                        let (ow, oh) = host
+                            .surface_dimensions(active.session, active.surface)
+                            .unwrap_or((cfg.width, cfg.height));
+                        window.set_content_size(ow, oh);
+                        let layout = DisplayConfig {
+                            width: ow,
+                            height: oh,
+                            chrome_height: logical_chrome_h,
+                            scale: 1,
+                        };
+                        let dst = wasos_display::content_viewport(layout, win_w, win_h).map_or(
+                            (0, logical_chrome_h, win_w, win_h - logical_chrome_h),
+                            |v| (v.x, v.y, v.w, v.h),
+                        );
+                        Some((ow, oh, bytes, dst))
+                    } else {
+                        let (cw, ch) = clamp_content_size(
+                            win_w,
+                            win_h.saturating_sub(logical_chrome_h).max(1),
+                        );
+                        window.set_content_size(cw, ch);
+                        None
                     };
-                    let dst = wasos_display::content_viewport(layout, win_w, win_h).map_or(
-                        (0, logical_chrome_h, win_w, win_h - logical_chrome_h),
-                        |v| (v.x, v.y, v.w, v.h),
-                    );
-                    Some((ow, oh, bytes.as_slice(), dst))
-                } else {
-                    let (cw, ch) =
-                        clamp_content_size(win_w, win_h.saturating_sub(logical_chrome_h).max(1));
-                    window.set_content_size(cw, ch);
-                    None
-                };
 
-                if dmabuf_enabled {
-                    match host.render_gpu_dmabuf(active.session, render_w, render_h) {
-                        Ok(Some((fd, generation, desc))) => {
-                            if window
-                                .present_browser_dmabuf(
-                                    &chrome_tabs,
-                                    &bar,
-                                    fd,
-                                    generation,
-                                    desc,
-                                    scene_dst,
-                                    overlay,
-                                )
-                                .is_ok()
-                            {
-                                composited_process = true;
-                            } else {
+                    if dmabuf_enabled {
+                        match host.render_gpu_dmabuf(active.session, render_w, render_h) {
+                            Ok(Some((fd, generation, desc))) => {
+                                if window
+                                    .present_browser_dmabuf(
+                                        &chrome_tabs,
+                                        &bar,
+                                        fd,
+                                        generation,
+                                        desc,
+                                        scene_dst,
+                                        overlay,
+                                    )
+                                    .is_ok()
+                                {
+                                    composited_process = true;
+                                } else {
+                                    dmabuf_enabled = false;
+                                }
+                            }
+                            Ok(None) => {
                                 dmabuf_enabled = false;
                             }
-                        }
-                        Ok(None) => {
-                            dmabuf_enabled = false;
-                        }
-                        Err(err) => {
-                            let msg = format!("GPU AUXILIAR NO DISPONIBLE ({err:?})");
-                            bar.alert = Some(msg.clone());
-                            gpu_fallback_alert = Some(msg);
-                            gpu_frame_failed = true;
-                        }
-                    }
-                }
-
-                if !composited_process && gpu_fallback_alert.is_none() {
-                    match host.render_gpu_offscreen(active.session, render_w, render_h) {
-                        Ok(scene_rgba) => {
-                            if let Err(err) = window.present_browser_composited(
-                                &chrome_tabs,
-                                &bar,
-                                render_w,
-                                render_h,
-                                &scene_rgba,
-                                scene_dst,
-                                overlay,
-                            ) {
-                                eprintln!("error presentando escena compuesta SDL3: {err:?}");
-                                return std::process::ExitCode::FAILURE;
+                            Err(err) => {
+                                let msg = format!("GPU AUXILIAR NO DISPONIBLE ({err:?})");
+                                bar.alert = Some(msg.clone());
+                                gpu_fallback_alert = Some(msg);
+                                gpu_frame_failed = true;
                             }
-                            composited_process = true;
-                        }
-                        Err(err) => {
-                            let msg = format!("GPU AUXILIAR NO DISPONIBLE ({err:?})");
-                            bar.alert = Some(msg.clone());
-                            gpu_fallback_alert = Some(msg);
-                            gpu_frame_failed = true;
                         }
                     }
+
+                    if !composited_process && gpu_fallback_alert.is_none() {
+                        match host.render_gpu_offscreen(active.session, render_w, render_h) {
+                            Ok(scene_rgba) => {
+                                if let Err(err) = window.present_browser_composited(
+                                    &chrome_tabs,
+                                    &bar,
+                                    render_w,
+                                    render_h,
+                                    &scene_rgba,
+                                    scene_dst,
+                                    overlay,
+                                ) {
+                                    eprintln!("error presentando escena compuesta SDL3: {err:?}");
+                                    return Err(());
+                                }
+                                composited_process = true;
+                            }
+                            Err(err) => {
+                                let msg = format!("GPU AUXILIAR NO DISPONIBLE ({err:?})");
+                                bar.alert = Some(msg.clone());
+                                gpu_fallback_alert = Some(msg);
+                                gpu_frame_failed = true;
+                            }
+                        }
+                    }
+                    Ok(())
+                };
+                let present_res = if presented_2d && active.instance.is_some() {
+                    host.with_surface_framebuffer(active.session, active.surface, |fb| {
+                        present_composited_with_overlay(fb)
+                    })
+                    .unwrap_or_else(|_| present_composited_with_overlay(None))
+                } else {
+                    present_composited_with_overlay(None)
+                };
+                if present_res.is_err() {
+                    return std::process::ExitCode::FAILURE;
                 }
             }
         }
@@ -2296,42 +2311,44 @@ fn run_window_once(
                 )
                 .map(|v| (v.x, v.y, v.w, v.h))
             };
-            let overlay_buf = if presented_2d && active.instance.is_some() {
-                host.surface_framebuffer(active.session, active.surface)
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
-            let overlay = if let Some(ref modal) = modal_rgba {
-                Some((
-                    w,
-                    h - chrome_h,
-                    modal.as_slice(),
-                    (0, chrome_h, w, h - chrome_h),
-                ))
-            } else if let Some(ref bytes) = overlay_buf {
-                let (ow, oh) = host
-                    .surface_dimensions(active.session, active.surface)
-                    .unwrap_or((cfg.width, cfg.height));
-                window.set_content_size(ow, oh);
-                let layout = DisplayConfig {
-                    width: ow,
-                    height: oh,
-                    chrome_height: chrome_h,
-                    scale: 1,
+            let mut present_3d_with_overlay = |bytes: Option<&[u8]>| {
+                let overlay = if let Some(ref modal) = modal_rgba {
+                    Some((
+                        w,
+                        h - chrome_h,
+                        modal.as_slice(),
+                        (0, chrome_h, w, h - chrome_h),
+                    ))
+                } else if let Some(bytes) = bytes {
+                    let (ow, oh) = host
+                        .surface_dimensions(active.session, active.surface)
+                        .unwrap_or((cfg.width, cfg.height));
+                    window.set_content_size(ow, oh);
+                    let layout = DisplayConfig {
+                        width: ow,
+                        height: oh,
+                        chrome_height: chrome_h,
+                        scale: 1,
+                    };
+                    let dst = wasos_display::content_viewport(layout, w, h)
+                        .map_or((0, chrome_h, w, h - chrome_h), |v| (v.x, v.y, v.w, v.h));
+                    Some((ow, oh, bytes, dst))
+                } else {
+                    let (cw, ch) = clamp_content_size(w, h.saturating_sub(chrome_h).max(1));
+                    window.set_content_size(cw, ch);
+                    None
                 };
-                let dst = wasos_display::content_viewport(layout, w, h)
-                    .map_or((0, chrome_h, w, h - chrome_h), |v| (v.x, v.y, v.w, v.h));
-                Some((ow, oh, bytes.as_slice(), dst))
-            } else {
-                let (cw, ch) = clamp_content_size(w, h.saturating_sub(chrome_h).max(1));
-                window.set_content_size(cw, ch);
-                None
-            };
-            if let Err(err) =
                 host.present_gpu_3d(active.session, w, h, chrome_h, pixels, scene_dst, overlay)
-            {
+            };
+            let present_res = if modal_rgba.is_none() && presented_2d && active.instance.is_some() {
+                host.with_surface_framebuffer(active.session, active.surface, |fb| {
+                    present_3d_with_overlay(fb)
+                })
+                .unwrap_or_else(|_| present_3d_with_overlay(None))
+            } else {
+                present_3d_with_overlay(None)
+            };
+            if let Err(err) = present_res {
                 eprintln!("error presentando escena 3D: {err:?}");
                 return std::process::ExitCode::FAILURE;
             }
@@ -2350,85 +2367,97 @@ fn run_window_once(
             let (fb_w, fb_h) = host
                 .surface_dimensions(active.session, active.surface)
                 .unwrap_or((cfg.width, cfg.height));
-            let fb = match host.surface_framebuffer(active.session, active.surface) {
-                Ok(Some(bytes)) => bytes,
-                Ok(None) => vec![0u8; (fb_w as usize) * (fb_h as usize) * 4],
-                Err(err) => {
-                    eprintln!("error leyendo superficie: {err:?}");
-                    return std::process::ExitCode::FAILURE;
-                }
-            };
-            if let Some(ref pixels) = chrome {
-                window.set_content_size(fb_w, fb_h);
-                let layout = DisplayConfig {
-                    width: fb_w,
-                    height: fb_h,
-                    chrome_height: chrome_h,
-                    scale: 1,
-                };
-                let Some(v) = wasos_display::content_viewport(layout, w, h) else {
-                    return std::process::ExitCode::FAILURE;
-                };
-                if let Some(ref modal) = modal_rgba {
-                    let ch = (h - chrome_h).max(1);
-                    let mut composed = vec![0u8; (w as usize) * (ch as usize) * 4];
-                    for px in composed.chunks_exact_mut(4) {
-                        px.copy_from_slice(&[13, 17, 24, 255]);
-                    }
-                    let vy0 = v.y.saturating_sub(chrome_h);
-                    for dy in 0..v.h {
-                        let sy = ((dy as u64 * fb_h as u64) / v.h.max(1) as u64)
-                            .min(fb_h.saturating_sub(1) as u64)
-                            as usize;
-                        let oy = (vy0 + dy) as usize;
-                        if oy >= ch as usize {
-                            break;
+            let mut present_2d = |fb: &[u8]| -> Result<(), ()> {
+                if let Some(ref pixels) = chrome {
+                    window.set_content_size(fb_w, fb_h);
+                    let layout = DisplayConfig {
+                        width: fb_w,
+                        height: fb_h,
+                        chrome_height: chrome_h,
+                        scale: 1,
+                    };
+                    let Some(v) = wasos_display::content_viewport(layout, w, h) else {
+                        return Err(());
+                    };
+                    if let Some(ref modal) = modal_rgba {
+                        let ch = (h - chrome_h).max(1);
+                        let mut composed = vec![0u8; (w as usize) * (ch as usize) * 4];
+                        for px in composed.chunks_exact_mut(4) {
+                            px.copy_from_slice(&[13, 17, 24, 255]);
                         }
-                        for dx in 0..v.w {
-                            let ox = (v.x + dx) as usize;
-                            if ox >= w as usize {
+                        let vy0 = v.y.saturating_sub(chrome_h);
+                        for dy in 0..v.h {
+                            let sy = ((dy as u64 * fb_h as u64) / v.h.max(1) as u64)
+                                .min(fb_h.saturating_sub(1) as u64)
+                                as usize;
+                            let oy = (vy0 + dy) as usize;
+                            if oy >= ch as usize {
                                 break;
                             }
-                            let sx = ((dx as u64 * fb_w as u64) / v.w.max(1) as u64)
-                                .min(fb_w.saturating_sub(1) as u64)
-                                as usize;
-                            let si = (sy * fb_w as usize + sx) * 4;
-                            let di = (oy * w as usize + ox) * 4;
-                            composed[di..di + 4].copy_from_slice(&fb[si..si + 4]);
+                            for dx in 0..v.w {
+                                let ox = (v.x + dx) as usize;
+                                if ox >= w as usize {
+                                    break;
+                                }
+                                let sx = ((dx as u64 * fb_w as u64) / v.w.max(1) as u64)
+                                    .min(fb_w.saturating_sub(1) as u64)
+                                    as usize;
+                                let si = (sy * fb_w as usize + sx) * 4;
+                                let di = (oy * w as usize + ox) * 4;
+                                composed[di..di + 4].copy_from_slice(&fb[si..si + 4]);
+                            }
                         }
-                    }
-                    wasos_display::compose_rgba_over(&mut composed, modal);
-                    if let Err(err) = host.present_gpu_2d(
+                        wasos_display::compose_rgba_over(&mut composed, modal);
+                        if let Err(err) = host.present_gpu_2d(
+                            w,
+                            h,
+                            chrome_h,
+                            pixels,
+                            w,
+                            ch,
+                            &composed,
+                            (0, chrome_h, w, ch),
+                        ) {
+                            eprintln!("error presentando superficie 2D con modal: {err:?}");
+                            return Err(());
+                        }
+                    } else if let Err(err) = host.present_gpu_2d(
                         w,
                         h,
                         chrome_h,
                         pixels,
-                        w,
-                        ch,
-                        &composed,
-                        (0, chrome_h, w, ch),
+                        fb_w,
+                        fb_h,
+                        fb,
+                        (v.x, v.y, v.w, v.h),
                     ) {
-                        eprintln!("error presentando superficie 2D con modal: {err:?}");
-                        return std::process::ExitCode::FAILURE;
+                        eprintln!("error presentando superficie 2D: {err:?}");
+                        return Err(());
                     }
-                } else if let Err(err) = host.present_gpu_2d(
-                    w,
-                    h,
-                    chrome_h,
-                    pixels,
-                    fb_w,
-                    fb_h,
-                    &fb,
-                    (v.x, v.y, v.w, v.h),
-                ) {
-                    eprintln!("error presentando superficie 2D: {err:?}");
+                } else if let Err(err) =
+                    window.present_browser_sized(&chrome_tabs, &bar, fb_w, fb_h, fb)
+                {
+                    eprintln!("error presentando frame SDL3: {err:?}");
+                    return Err(());
+                }
+                Ok(())
+            };
+            let present_res =
+                host.with_surface_framebuffer(active.session, active.surface, |opt_fb| {
+                    if let Some(fb) = opt_fb {
+                        present_2d(fb)
+                    } else {
+                        let zeros = vec![0u8; (fb_w as usize) * (fb_h as usize) * 4];
+                        present_2d(&zeros)
+                    }
+                });
+            match present_res {
+                Ok(Ok(())) => {}
+                Ok(Err(())) => return std::process::ExitCode::FAILURE,
+                Err(err) => {
+                    eprintln!("error leyendo superficie: {err:?}");
                     return std::process::ExitCode::FAILURE;
                 }
-            } else if let Err(err) =
-                window.present_browser_sized(&chrome_tabs, &bar, fb_w, fb_h, &fb)
-            {
-                eprintln!("error presentando frame SDL3: {err:?}");
-                return std::process::ExitCode::FAILURE;
             }
         } else {
             last_gpu_frame = None;
