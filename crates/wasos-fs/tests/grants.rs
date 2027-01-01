@@ -162,3 +162,63 @@ fn file_escape_unit() {
         assert_eq!(svc2.read(s1, h_swap), Err(FileError::EscapeDenied));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn chosen_write_and_export_remain_bound_to_original_identity() {
+    let area = TempArea::new("pinned-write");
+    let root = area.path().join("selected");
+    fs::create_dir(&root).unwrap();
+    let s = SessionId(1);
+    let mut service = FileService::new();
+    for (name, rights) in [("write", FileRights::Write), ("export", FileRights::Export)] {
+        let chosen = root.join(name);
+        let original = root.join(format!("{name}-original"));
+        fs::write(&chosen, b"old content").unwrap();
+        let handle = service.grant_chosen(s, &root, name, rights).unwrap();
+        // La concesión no trunca ni modifica el archivo por sí misma.
+        assert_eq!(fs::read(&chosen).unwrap(), b"old content");
+        let write = |service: &mut FileService, bytes: &[u8]| match rights {
+            FileRights::Write => service.write(s, handle, bytes),
+            FileRights::Export => service.export(s, handle, bytes),
+            FileRights::Read => unreachable!(),
+        };
+        assert_eq!(write(&mut service, b"ok"), Ok(()));
+        assert_eq!(fs::read(&chosen).unwrap(), b"ok");
+        fs::rename(&chosen, &original).unwrap();
+        fs::write(&chosen, b"replacement").unwrap();
+        assert_eq!(write(&mut service, b"denied"), Err(FileError::EscapeDenied));
+        assert_eq!(fs::read(&chosen).unwrap(), b"replacement");
+        assert_eq!(fs::read(&original).unwrap(), b"ok");
+        service.revoke(handle).unwrap();
+        assert_eq!(write(&mut service, b"denied"), Err(FileError::Revoked));
+    }
+    assert_eq!(service.active_grants(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn chosen_write_rejects_multiply_linked_file() {
+    let area = TempArea::new("pinned-link");
+    let root = area.path().join("selected");
+    fs::create_dir(&root).unwrap();
+    let selected = root.join("chosen.txt");
+    let alias = area.path().join("alias.txt");
+    fs::write(&selected, b"fixture").unwrap();
+    let mut service = FileService::new();
+    let owner = SessionId(1);
+    let handle = service
+        .grant_chosen(owner, &root, "chosen.txt", FileRights::Write)
+        .unwrap();
+    fs::hard_link(&selected, &alias).unwrap();
+    assert_eq!(
+        service.write(owner, handle, b"denied"),
+        Err(FileError::EscapeDenied)
+    );
+    assert_eq!(
+        service.grant_chosen(owner, &root, "chosen.txt", FileRights::Export),
+        Err(FileError::EscapeDenied)
+    );
+    assert_eq!(fs::read(&selected).unwrap(), b"fixture");
+    assert_eq!(fs::read(&alias).unwrap(), b"fixture");
+}

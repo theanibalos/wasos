@@ -42,6 +42,13 @@ Entrega 1 (`GQ01`–`GQ02`), Entrega 2 (`GQ03`–`GQ05`), Entrega 3 (`GQ06`–`G
 - [ ] **GP09 · GPU física** (aplazado hasta disponer de Intel, [evidencia parcial](docs/evidence/GP09.md)). Probar Intel y comparar con AMD y NVIDIA. Registrar equipo, controlador, transporte, recuperación ante caída del hijo y progreso de otra sesión. Comparar con AMD y documentar los límites del controlador.
 - [ ] **[GQ14](docs/ENTREGAS.md#gq14) · Validación física** (aplazado tras GP09). Comprobar la misma carga y la continuidad de otra sesión en AMD, NVIDIA e Intel, incluida la retirada del proveedor.
 
+### Endurecimiento tras auditoría (2027-01-01)
+
+Correcciones prioritarias de hallazgos reproducidos en `41de5a9`. SEC01–SEC04 cerrados tras la puerta local: [SEC01](docs/evidence/SEC01.md), [SEC02](docs/evidence/SEC02.md), [SEC03](docs/evidence/SEC03.md), [SEC04](docs/evidence/SEC04.md). Las pruebas inconclusas de GPU y memoria multimedia no se consideran fallos confirmados. No activa proveedores ni autoriza publicación. SEC05–SEC06 requieren candidata real de CI además de la validación local.
+
+- [ ] **SEC05 · Cobertura de dependencias nativas por artefacto · Implementado, pendiente CI real**. Auditar versiones realmente utilizadas y rechazar divergencias entre inventario y política. [Evidencia](docs/evidence/SEC05.md).
+- [ ] **SEC06 · Trazabilidad de candidata · Implementado, pendiente CI real**. Vincular revisión, pruebas, inventario y huella del paquete a la decisión humana de publicación; nunca inferir aprobación. [Evidencia](docs/evidence/SEC06.md).
+
 ### Red pública multiorigen · Tras THR02
 
 [Fichas y criterios de aceptación](docs/RED_PUBLICA.md) · [Checklist del laboratorio](docs/LAB_RED.md)
@@ -50,8 +57,7 @@ Entrega 1 (`GQ01`–`GQ02`), Entrega 2 (`GQ03`–`GQ05`), Entrega 3 (`GQ06`–`G
 
 ### Estable · Continuación de las validaciones
 
-- [ ] **STAB01 · Resistencia**. Ejecutar sesiones de 24–72 h con carga normal, cierres y reinicios de auxiliares. Medir progreso de sesiones sanas y registrar bloqueos o caídas.
-- [ ] **STAB02 · Liberación de recursos**. Comparar RAM, VRAM, procesos y descriptores con la línea base tras ciclos de apertura, cierre y caída. Fijar tolerancias antes de medir y descartar crecimiento sostenido o procesos huérfanos.
+- [ ] **STAB01 · Resistencia · En curso (Debian remoto)**. Ejecutar sesiones de 24–72 h con carga normal, cierres y reinicios de auxiliares. Medir progreso de sesiones sanas y registrar bloqueos o caídas. [Evidencia](docs/evidence/STAB01.md).
 - [ ] **REL07 · Firma e integridad**. Verificar el paquete firmado antes de instalar. Rechazar firma ausente, clave ajena o contenido alterado sin modificar la instalación.
 - [ ] **REL08 · Actualización atómica**. Ampliar REL05 con paquetes verificados por REL07. Interrumpir cada fase y comprobar que el arranque usa la versión anterior o la nueva completa, sin mezclar binarios ni requerir reparación manual.
 - [ ] **REL09 · Compatibilidad Linux**. Definir distribuciones y versiones soportadas. Repetir REL03–05 y REL07–08 en instalaciones limpias de cada una y verificar el rechazo seguro cuando falta aislamiento.

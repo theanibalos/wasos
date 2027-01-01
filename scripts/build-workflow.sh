@@ -16,6 +16,7 @@ check_workspace() {
     python3 scripts/test-dev.py -v
     python3 scripts/test-docs.py -v
     python3 scripts/test-deps-audit.py -v
+    python3 scripts/test-release-provenance.py -v
     python3 scripts/test-fuzz.py -v
     python3 scripts/test-ai-context.py -v
     python3 scripts/check-release-gate.py --quiet
@@ -72,13 +73,16 @@ case "$1" in
         check_workspace
         test_browser
         cargo test --locked -p wasos-app --all-features --test abi_process -- --test-threads=1
+        cargo test --locked -p wasos-app --all-features --test security_network -- --test-threads=1
         cargo test --locked -p wasos-app --all-features --test nav --test release ;;
     gate)
         check_workspace
         test_browser
         cargo test --locked -p wasos-app --all-features --test abi_process -- --test-threads=1
+        cargo test --locked -p wasos-app --all-features --test security_network -- --test-threads=1
         cargo test --locked -p wasos-app --all-features --test nav --test release
         cargo test --locked -p wasos-app --all-features --test media -- --test-threads=1
+        cargo test --locked -p wasos-app --all-features --test stability -- --test-threads=1
         test_workspace ;;
     case)
         shift

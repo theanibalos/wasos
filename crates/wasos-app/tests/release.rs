@@ -483,6 +483,8 @@ fn release_package_profile() {
     assert_eq!(report["version"], "v0.2.2-test");
     assert_eq!(report["protocol_versions"]["abi_ipc"], 2);
     assert_eq!(report["protocol_versions"]["media_helper"], 1);
+    assert_eq!(report["git_revision"].as_str().unwrap().len(), 40);
+    assert!(report["source_dirty"].is_boolean());
     let profile: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("scripts/release-profile.json")).unwrap())
             .unwrap();
@@ -566,6 +568,11 @@ fn release_package_tampered() {
             "PROFILE_ID_MISMATCH",
         ),
         (
+            "unknown_revision",
+            "wasos-v0.2.2-test-linux-x86_64/manifest.json",
+            "INVALID_GIT_REVISION",
+        ),
+        (
             "missing_helper",
             "wasos-v0.2.2-test-linux-x86_64/wasos-media-helper",
             "MISSING_PACKAGE_FILE",
@@ -586,9 +593,12 @@ with tarfile.open(src, "r:gz") as tin, tarfile.open(dst, "w:gz") as tout:
         f = tin.extractfile(m) if m.isreg() else None
         data = f.read() if f is not None else b""
         if m.name == target:
-            if case == "manifest":
+            if case in ("manifest", "unknown_revision"):
                 obj = json.loads(data.decode("utf-8"))
-                obj["profile_id"] = "fake-profile"
+                if case == "manifest":
+                    obj["profile_id"] = "fake-profile"
+                else:
+                    obj["git_revision"] = "unknown"
                 data = json.dumps(obj).encode("utf-8")
             else:
                 data = b"TAMPERED-BINARY-CONTENT"

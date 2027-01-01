@@ -10,6 +10,10 @@ on:
       - scripts/audit-deps.py
       - scripts/sync-deps-advisories.py
       - scripts/check-release-gate.py
+      - scripts/release-provenance.py
+      - scripts/test-release-provenance.py
+      - .github/workflows/release.yml
+      - .github/workflows/release-publish.yml
       - scripts/deps-audit-policy.json
       - scripts/deps-advisories.json
       - .github/workflows/deps-audit.yml
@@ -22,6 +26,10 @@ on:
       - scripts/audit-deps.py
       - scripts/sync-deps-advisories.py
       - scripts/check-release-gate.py
+      - scripts/release-provenance.py
+      - scripts/test-release-provenance.py
+      - .github/workflows/release.yml
+      - .github/workflows/release-publish.yml
       - scripts/deps-audit-policy.json
       - scripts/deps-advisories.json
       - .github/workflows/deps-audit.yml
@@ -46,7 +54,9 @@ jobs:
       - name: Verificar puerta de publicación con la base sincronizada
         run: python3 scripts/check-release-gate.py --advisories target/deps-advisories-live.json
       - name: Probar política y bloqueo de la puerta (caducada, cobertura incompleta, aviso)
-        run: python3 scripts/test-deps-audit.py -v
+        run: |
+          python3 scripts/test-deps-audit.py -v
+          python3 scripts/test-release-provenance.py -v
       - name: Publicar informes de auditoría y base sincronizada
         if: always()
         uses: actions/upload-artifact@v4

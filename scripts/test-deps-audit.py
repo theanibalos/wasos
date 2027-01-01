@@ -44,7 +44,8 @@ def valid_coverage(lock_path: Path, policy: dict) -> dict:
         "cargo_lock_sha256": hashlib.sha256(lock_bytes).hexdigest(),
         "rust_packages_queried": [{"name": n, "version": v} for n, v in ext],
         "native_packages_queried": [
-            {"name": e["name"], "pkg_config": e.get("pkg_config")}
+            {"name": e["name"], "pkg_config": e.get("pkg_config"),
+             "source_package": e.get("debian_source"), "target_version": e.get("debian_13_version")}
             for e in policy.get("native_dependencies", [])
         ],
     }
@@ -343,7 +344,8 @@ checksum = "0000000000000000000000000000000000000000000000000000000000000000"
             "max_exception_days": 30,
             "critical_crates": ["demo-crate"],
             "native_dependencies": [
-                {"name": "SDL3", "pkg_config": "sdl3", "component": "wasos-display"}
+                {"name": "SDL3", "pkg_config": "sdl3", "component": "wasos-display",
+                 "debian_source": "libsdl3", "debian_13_version": "3.2.10+ds-1"}
             ],
             "exceptions": [],
         }
@@ -704,6 +706,19 @@ checksum = "0000000000000000000000000000000000000000000000000000000000000000"
             gate_rep = json.loads(gate.stdout)
             self.assertEqual(gate_rep["status"], "BLOCKED")
             self.assertTrue(any("DEP_AUDIT_BLOCKED" in r for r in gate_rep["blocked_reasons"]))
+
+    def test_rejects_native_version_or_source_drift(self):
+        policy = json.loads(POLICY_FILE.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            changed = Path(tmp) / "policy.json"
+            for field, value in (("debian_13_version", "0.0.1-test"), ("debian_source", "other-source")):
+                obj = json.loads(json.dumps(policy))
+                obj["native_dependencies"][0][field] = value
+                changed.write_text(json.dumps(obj), encoding="utf-8")
+                proc = self.run_audit("--policy", str(changed))
+                self.assertNotEqual(proc.returncode, 0)
+                report = json.loads(proc.stdout)
+                self.assertIn("UNCOVERED_INVENTORY", report["reasons"])
 
     def test_rejects_lock_drift_coverage_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp:

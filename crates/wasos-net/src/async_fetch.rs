@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use wasos_protocol::{
     FetchDnsResolver, FetchError, FetchLimits, FetchOriginPolicy, FetchPoll, FetchRequest,
-    FetchRequestId, FetchStats, FetchTransport, NavGeneration, SessionId, VerifiedOrigin,
+    FetchRequestId, FetchStats, FetchTransport, NavGeneration, SessionId, TransportCancel,
+    VerifiedOrigin,
 };
 
 const MAX_STALE_HISTORY: usize = 64;
@@ -30,20 +31,21 @@ struct InflightFetch {
     origin: VerifiedOrigin,
     generation: NavGeneration,
     reserved: usize,
-    cancelled: Arc<AtomicBool>,
+    cancelled: Arc<TransportCancel>,
+    _slot: Arc<()>,
     done: Arc<AtomicBool>,
     result: Arc<Mutex<Option<FetchOutcome>>>,
 }
 
 impl InflightFetch {
     fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
+        self.cancelled.cancel();
     }
 }
 
 pub struct FetchExecutor {
     limits: FetchLimits,
-    dns: crate::DnsSlots,
+    slots: crate::OperationSlots,
     next_id: u64,
     inflight: BTreeMap<FetchRequestId, InflightFetch>,
     stale: VecDeque<(FetchRequestId, SessionId)>,
@@ -71,7 +73,7 @@ impl FetchExecutor {
     pub fn new(limits: FetchLimits) -> Self {
         Self {
             limits,
-            dns: Default::default(),
+            slots: Default::default(),
             next_id: 1,
             inflight: BTreeMap::new(),
             stale: VecDeque::new(),
@@ -145,17 +147,14 @@ impl FetchExecutor {
             FetchOriginPolicy::authorize(&origin, grants, &req.url)?;
         }
 
-        if self.inflight.len() >= self.limits.max_inflight_total {
-            return Err(FetchError::QuotaExceeded);
-        }
-        let session_inflight = self
-            .inflight
-            .values()
-            .filter(|entry| entry.owner == session)
-            .count();
-        if session_inflight >= self.limits.max_inflight_per_session {
-            return Err(FetchError::QuotaExceeded);
-        }
+        let slot = self
+            .slots
+            .reserve(
+                session,
+                self.limits.max_inflight_total,
+                self.limits.max_inflight_per_session,
+            )
+            .ok_or(FetchError::QuotaExceeded)?;
 
         let target = &req.url;
         let resolve = |origin: &VerifiedOrigin,
@@ -171,15 +170,7 @@ impl FetchExecutor {
         let pin = if let Some(dns) = deferred
             && target.host().parse::<IpAddr>().is_err()
         {
-            let slot = self
-                .dns
-                .reserve(
-                    session,
-                    self.limits.max_inflight_total,
-                    self.limits.max_inflight_per_session,
-                )
-                .ok_or(FetchError::QuotaExceeded)?;
-            crate::Pin::Pending(dns, slot)
+            crate::Pin::Pending(dns)
         } else {
             let addr = resolve(&origin, target, resolver)?;
             crate::Pin::Ready(addr)
@@ -197,11 +188,12 @@ impl FetchExecutor {
             .checked_add(1)
             .ok_or(FetchError::QuotaExceeded)?;
 
-        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(TransportCancel::default());
         let done = Arc::new(AtomicBool::new(false));
         let result = Arc::new(Mutex::new(None));
 
         let worker_cancelled = Arc::clone(&cancelled);
+        let worker_slot = Arc::clone(&slot);
         let worker_done = Arc::clone(&done);
         let worker_result = Arc::clone(&result);
         let limits = self.limits;
@@ -209,23 +201,29 @@ impl FetchExecutor {
         std::thread::Builder::new()
             .name("wasos-fetch".to_owned())
             .spawn(move || {
-                if worker_cancelled.load(Ordering::Acquire) {
+                let _slot = worker_slot;
+                let _finish = worker_cancelled.finish_on_drop();
+                if worker_cancelled.is_cancelled() {
                     worker_done.store(true, Ordering::Release);
                     return;
                 }
                 let outcome = pin
                     .resolve(req.url.host(), req.url.port())
                     .and_then(|pinned| {
-                        if worker_cancelled.load(Ordering::Acquire) {
+                        if worker_cancelled.is_cancelled() {
                             return Err(FetchError::Cancelled);
                         }
-                        transport.send_fetch(pinned, &req, limits, &worker_cancelled)
+                        transport.send_fetch_cancellable(pinned, &req, limits, &worker_cancelled)
                     });
-                if !worker_cancelled.load(Ordering::Acquire)
+                worker_cancelled.clear_interrupt();
+                if !worker_cancelled.is_cancelled()
                     && let Ok(mut slot) = worker_result.lock()
                 {
                     *slot = Some(outcome);
                 }
+                // Publish completion only after the transport and its hook have gone.
+                drop(_finish);
+                drop(_slot);
                 worker_done.store(true, Ordering::Release);
             })
             .map_err(|_| FetchError::TransportFailed)?;
@@ -239,6 +237,7 @@ impl FetchExecutor {
                 generation,
                 reserved,
                 cancelled,
+                _slot: slot,
                 done,
                 result,
             },
@@ -273,7 +272,7 @@ impl FetchExecutor {
             self.record_stale(id, caller);
             return Err(FetchError::StaleGeneration);
         }
-        if entry.cancelled.load(Ordering::Acquire) {
+        if entry.cancelled.is_cancelled() {
             let removed = self.inflight.remove(&id).expect("entry checked");
             self.reserved_bytes = self.reserved_bytes.saturating_sub(removed.reserved);
             return Err(FetchError::Cancelled);

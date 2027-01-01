@@ -128,6 +128,8 @@ def build_report(
                 "license_note": entry.get("license_note", ""),
                 "purpose": entry.get("purpose", ""),
                 "detected_version": probe_pkg_config(entry.get("pkg_config")),
+                "source_package": entry.get("debian_source"),
+                "target_version": entry.get("debian_13_version"),
             }
         )
 
@@ -180,7 +182,7 @@ def build_report(
 
     expected_rust = {(p.get("name", ""), p.get("version", "")) for p in external_pkgs}
     covered_rust: set[tuple[str, str]] = set()
-    covered_native: set[str] = set()
+    covered_native: set[tuple[str, str | None, str, str]] = set()
     coverage = advisory_db.get("coverage")
     cargo_lock_sha256_matched = False
     if not isinstance(coverage, dict):
@@ -211,24 +213,27 @@ def build_report(
         if not isinstance(native_queried, list):
             reasons.append("UNCOVERED_INVENTORY")
         else:
+            # El resultado de una consulta para una versión no cubre otra versión ni
+            # otro paquete fuente. No aceptar inventarios históricos de solo nombres.
             for item in native_queried:
-                if isinstance(item, str) and item.strip():
-                    covered_native.add(item.strip().lower())
-                elif isinstance(item, dict):
-                    item_name = item.get("name")
-                    if isinstance(item_name, str) and item_name.strip():
-                        covered_native.add(item_name.strip().lower())
-                    pkg_cfg = item.get("pkg_config")
-                    if isinstance(pkg_cfg, str) and pkg_cfg.strip():
-                        covered_native.add(pkg_cfg.strip().lower())
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("name")
+                pkg_config = item.get("pkg_config")
+                source = item.get("source_package")
+                version = item.get("target_version")
+                if (isinstance(name, str) and name and
+                    (pkg_config is None or isinstance(pkg_config, str)) and
+                    isinstance(source, str) and source and
+                    isinstance(version, str) and version):
+                    covered_native.add((name, pkg_config, source, version))
 
     native_covered_count = 0
     for entry in native_inventory:
-        entry_name = entry["name"].lower()
-        pkg_cfg = (entry.get("pkg_config") or "").lower()
-        if entry_name in covered_native or (pkg_cfg and pkg_cfg in covered_native):
+        key = (entry["name"], entry["pkg_config"], entry["source_package"], entry["target_version"])
+        if key in covered_native:
             native_covered_count += 1
-    if isinstance(coverage, dict) and native_covered_count < len(native_inventory):
+    if native_covered_count < len(native_inventory):
         reasons.append("UNCOVERED_INVENTORY")
 
     advisories_raw = advisory_db.get("advisories")
@@ -287,7 +292,9 @@ def build_report(
                 pkg_cfg = (entry.get("pkg_config") or "").lower()
                 if entry_name != target_lower and pkg_cfg != target_lower:
                     continue
-                ver = entry["detected_version"]
+                # Los avisos Debian del snapshot corresponden a su versión objetivo,
+                # no a la versión que pkg-config encuentra en esta máquina.
+                ver = entry["target_version"] or "uncovered"
                 if not version_matches(ver, patterns):
                     continue
                 if (adv_id, crate_name) in exc_keys:
@@ -362,6 +369,7 @@ def build_report(
             "critical_crates": critical_versions,
         },
         "native_dependencies": native_inventory,
+        "native_audit_scope": "debian-13-policy-baseline; not an artifact audit",
         "advisory_db": {
             "source": advisory_db.get("source"),
             "updated_at": db_updated_raw,

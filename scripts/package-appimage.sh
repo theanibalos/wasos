@@ -10,6 +10,7 @@ USE_DOCKER=0
 USE_REMOTE=0
 BIN_DIR="$REPO_ROOT/target"
 MAX_GLIBC="${WASOS_MAX_GLIBC:-2.36}"
+BUILD_RECORD=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -25,6 +26,10 @@ while [[ $# -gt 0 ]]; do
       USE_REMOTE=1
       shift
       ;;
+    --build-record)
+      BUILD_RECORD="$2"
+      shift 2
+      ;;
     --bin-dir)
       if [[ $# -lt 2 ]]; then
         echo "Error: falta el directorio para --bin-dir" >&2
@@ -34,7 +39,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      echo "Uso: $0 [VERSION] [--skip-build] [--docker] [--remote] [--bin-dir DIR]"
+      echo "Uso: $0 [VERSION] [--skip-build] [--docker] [--remote] [--bin-dir DIR] [--build-record JSON]"
       exit 0
       ;;
     *)
@@ -51,6 +56,11 @@ done
 
 if [[ -z "$VERSION" ]]; then
   VERSION="$(git describe --tags --always 2>/dev/null || echo v0.1.0)"
+fi
+
+if [[ -n "$BUILD_RECORD" && ( "$USE_REMOTE" -eq 1 || "$USE_DOCKER" -eq 1 || "$SKIP_BUILD" -ne 1 ) ]]; then
+  echo "Error: --build-record requiere el build ya capturado en este entorno (--skip-build)" >&2
+  exit 2
 fi
 
 if [[ "$USE_REMOTE" -eq 1 ]]; then
@@ -189,6 +199,21 @@ for bin in "$APPDIR/usr/bin/wasos-desktop" "$APPDIR/usr/bin/wasos-abi-child" "$A
   done < <(ldd "$bin")
 done
 
+if [[ -n "$BUILD_RECORD" ]]; then
+  python3 - "$BUILD_RECORD" "$APPDIR" <<'PY_CHECK'
+import hashlib, json, sys
+from pathlib import Path
+build = json.loads(Path(sys.argv[1]).read_text())["native_inventory"]
+appdir = Path(sys.argv[2])
+for directory, section in (("usr/bin", "binaries"), ("usr/lib", "libraries")):
+    for path in (appdir / directory).iterdir():
+        with path.open("rb") as fh:
+            h = hashlib.file_digest(fh, "sha256").hexdigest()
+        if path.name not in build[section] or h != build[section][path.name]["sha256"]:
+            raise SystemExit(f"AppImage: origen sin acreditar o alterado: {path.name}")
+PY_CHECK
+fi
+
 if ! command -v patchelf >/dev/null 2>&1; then
   echo "Error: se requiere 'patchelf' para fijar RPATH (\$ORIGIN/../lib) en el AppImage" >&2
   exit 1
@@ -241,6 +266,11 @@ else
     chmod 0755 "$APPIMAGETOOL"
   fi
   echo "${APPIMAGETOOL_SHA256}  ${APPIMAGETOOL}" | sha256sum -c -
+fi
+
+if [[ -n "$BUILD_RECORD" ]]; then
+  python3 scripts/release-provenance.py appimage-stage --build-record "$BUILD_RECORD" --appdir "$APPDIR" \
+    --bin-dir "$BIN_DIR" --out "$DIST_DIR/appimage-native-inventory.json"
 fi
 
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" --no-appstream "$APPDIR" "$OUT_APPIMAGE"

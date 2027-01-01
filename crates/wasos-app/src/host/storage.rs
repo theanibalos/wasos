@@ -2,8 +2,8 @@ use super::Host;
 use std::collections::BTreeMap;
 pub use wasos_protocol::StorageStats;
 use wasos_protocol::{
-    BlockError, DuplicateProvider, NavGeneration, Provider, SessionId, StorageAbiBridge,
-    StorageBridge, StorageError, StorageKey, StorageLimits, VerifiedOrigin,
+    AbiInstanceId, BlockError, DuplicateProvider, NavGeneration, Provider, SessionId,
+    StorageAbiBridge, StorageBridge, StorageError, StorageKey, StorageLimits, VerifiedOrigin,
 };
 
 #[allow(dead_code)]
@@ -15,23 +15,28 @@ pub(crate) trait StorageBackend: StorageBridge {
 
 /// Solo los orígenes con identidad persistente verificable (`https://`, `http://localhost`)
 /// pueden escribir en disco. Los orígenes `local:<nombre>` carecen de identidad fiable
-/// entre carpetas y permanecen efímeros por sesión (`KV02`).
+/// entre carpetas y permanecen efímeros por documento (`KV02`).
 pub fn is_persistent_origin(origin: &VerifiedOrigin) -> bool {
     !origin.as_str().starts_with("local:")
 }
 
+/// Clave interna de documento: sesión, instancia ABI y generación de navegación,
+/// todos derivados del host. El nombre local no constituye una identidad.
+pub(super) type EphemeralStorage = BTreeMap<(u64, u64, u64), BTreeMap<String, Vec<u8>>>;
+
 /// Adaptador ABI local que deriva el `VerifiedOrigin` exclusivamente del host (`KV01`)
-/// y aísla los orígenes `local:` en un mapa efímero por sesión sin tocar disco (`KV02`).
+/// y aísla los orígenes `local:` por documento sin tocar disco (`KV02`).
 pub(super) struct HostStorageAbiBridge<'a> {
     pub(super) binding: Result<(VerifiedOrigin, NavGeneration), BlockError>,
+    pub(super) instance: AbiInstanceId,
     pub(super) storage: &'a mut dyn StorageBackend,
-    pub(super) ephemeral: &'a mut BTreeMap<u64, BTreeMap<String, Vec<u8>>>,
+    pub(super) ephemeral: &'a mut EphemeralStorage,
 }
 
 impl HostStorageAbiBridge<'_> {
-    fn verified_origin(&self) -> Result<&VerifiedOrigin, StorageError> {
+    fn verified_binding(&self) -> Result<&(VerifiedOrigin, NavGeneration), StorageError> {
         match &self.binding {
-            Ok((origin, _)) => Ok(origin),
+            Ok(binding) => Ok(binding),
             Err(BlockError::Unavailable) => Err(StorageError::Unavailable),
             Err(_) => Err(StorageError::InvalidOrigin),
         }
@@ -40,54 +45,70 @@ impl HostStorageAbiBridge<'_> {
 
 impl StorageAbiBridge for HostStorageAbiBridge<'_> {
     fn get(&self, session: SessionId, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        let origin = self.verified_origin()?;
+        let (origin, generation) = self.verified_binding()?;
         if !is_persistent_origin(origin) {
             let parsed = StorageKey::new(key)?;
             return Ok(self
                 .ephemeral
-                .get(&session.0)
+                .get(&(session.0, self.instance.0, generation.0))
                 .and_then(|m| m.get(parsed.as_str()).cloned()));
         }
         self.storage.get(origin, key)
     }
 
     fn set(&mut self, session: SessionId, key: &str, value: &[u8]) -> Result<(), StorageError> {
-        let origin = self.verified_origin()?.clone();
+        let (origin, generation) = self.verified_binding()?.clone();
         if !is_persistent_origin(&origin) {
             let parsed = StorageKey::new(key)?;
             let limits = StorageLimits::default();
             if value.len() > limits.max_value_bytes {
                 return Err(StorageError::ValueTooLarge);
             }
-            let entry = self.ephemeral.entry(session.0).or_default();
-            let existing = entry.get(parsed.as_str()).map_or(0u64, |v| v.len() as u64);
-            let current_bytes: u64 = entry.values().map(|v| v.len() as u64).sum();
-            let next_bytes = current_bytes
-                .saturating_sub(existing)
-                .checked_add(value.len() as u64)
-                .ok_or(StorageError::QuotaExceeded)?;
-            if !entry.contains_key(parsed.as_str()) && entry.len() >= limits.max_keys_per_origin {
+            let document = (session.0, self.instance.0, generation.0);
+            let existing = self
+                .ephemeral
+                .get(&document)
+                .and_then(|m| m.get(parsed.as_str()));
+            // Mantener la cuota agregada de la sesión aunque tenga varias instancias.
+            let mut keys = 0usize;
+            let mut bytes = 0u64;
+            for (_, entry) in self
+                .ephemeral
+                .range((session.0, 0, 0)..=(session.0, u64::MAX, u64::MAX))
+            {
+                keys += entry.len();
+                bytes += entry.values().map(|v| v.len() as u64).sum::<u64>();
+            }
+            if existing.is_none() && keys >= limits.max_keys_per_origin {
                 return Err(StorageError::KeyLimitReached);
             }
+            let next_bytes = bytes
+                .saturating_sub(existing.map_or(0, |v| v.len() as u64))
+                .checked_add(value.len() as u64)
+                .ok_or(StorageError::QuotaExceeded)?;
             if next_bytes > limits.max_origin_bytes {
                 return Err(StorageError::QuotaExceeded);
             }
-            entry.insert(parsed.as_str().to_owned(), value.to_vec());
+            self.ephemeral
+                .entry(document)
+                .or_default()
+                .insert(parsed.as_str().to_owned(), value.to_vec());
             return Ok(());
         }
         self.storage.set(&origin, key, value)
     }
 
     fn delete(&mut self, session: SessionId, key: &str) -> Result<bool, StorageError> {
-        let origin = self.verified_origin()?.clone();
+        let (origin, generation) = self.verified_binding()?.clone();
         if !is_persistent_origin(&origin) {
             let parsed = StorageKey::new(key)?;
-            let Some(entry) = self.ephemeral.get_mut(&session.0) else {
+            let document = (session.0, self.instance.0, generation.0);
+            let Some(entry) = self.ephemeral.get_mut(&document) else {
                 return Ok(false);
             };
             let removed = entry.remove(parsed.as_str()).is_some();
             if entry.is_empty() {
-                self.ephemeral.remove(&session.0);
+                self.ephemeral.remove(&document);
             }
             return Ok(removed);
         }
@@ -123,7 +144,19 @@ impl Host {
     }
 
     pub fn storage_clear_ephemeral_session(&self, session: SessionId) {
-        self.ephemeral_storage.borrow_mut().remove(&session.0);
+        self.ephemeral_storage
+            .borrow_mut()
+            .retain(|(sid, _, _), _| *sid != session.0);
+    }
+
+    pub(super) fn storage_clear_ephemeral_instance(
+        &self,
+        session: SessionId,
+        instance: AbiInstanceId,
+    ) {
+        self.ephemeral_storage
+            .borrow_mut()
+            .retain(|(sid, iid, _), _| *sid != session.0 || *iid != instance.0);
     }
 
     pub fn storage_stats(&self) -> Result<StorageStats, StorageError> {
@@ -192,5 +225,98 @@ impl Host {
         backend.clear_runtime();
         self.ephemeral_storage.borrow_mut().clear();
         self.kernel.borrow_mut().unregister(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Las operaciones locales nunca deben invocar el almacén persistente.
+    struct NoPersistence;
+    impl StorageBridge for NoPersistence {
+        fn get(&self, _: &VerifiedOrigin, _: &str) -> Result<Option<Vec<u8>>, StorageError> {
+            panic!("persistent get")
+        }
+        fn set(&mut self, _: &VerifiedOrigin, _: &str, _: &[u8]) -> Result<(), StorageError> {
+            panic!("persistent set")
+        }
+        fn delete(&mut self, _: &VerifiedOrigin, _: &str) -> Result<bool, StorageError> {
+            panic!("persistent delete")
+        }
+        fn list_keys(&self, _: &VerifiedOrigin) -> Result<Vec<String>, StorageError> {
+            panic!("persistent list")
+        }
+        fn clear_origin(&mut self, _: &VerifiedOrigin) -> Result<(), StorageError> {
+            panic!("persistent clear")
+        }
+        fn origin_bytes(&self, _: &VerifiedOrigin) -> Result<u64, StorageError> {
+            panic!("persistent bytes")
+        }
+    }
+    impl StorageBackend for NoPersistence {
+        fn stats(&self) -> StorageStats {
+            panic!("persistent stats")
+        }
+        fn clear_runtime(&mut self) {
+            panic!("persistent clear_runtime")
+        }
+        fn wipe_all(&mut self) -> Result<(), StorageError> {
+            panic!("persistent wipe_all")
+        }
+    }
+
+    #[test]
+    fn ephemeral_storage_keeps_aggregate_session_quota() {
+        let host = Host::default();
+        let session = SessionId(1);
+        let binding = Ok((
+            VerifiedOrigin::local("document.wasm").unwrap(),
+            NavGeneration(1),
+        ));
+        let mut backend = NoPersistence;
+        let mut ephemeral = host.ephemeral_storage.borrow_mut();
+        let limits = StorageLimits::default();
+        {
+            let mut first = HostStorageAbiBridge {
+                binding: binding.clone(),
+                instance: AbiInstanceId(1),
+                storage: &mut backend,
+                ephemeral: &mut ephemeral,
+            };
+            for i in 0..limits.max_keys_per_origin {
+                first.set(session, &format!("key-{i}"), b"").unwrap();
+            }
+        }
+        {
+            let mut second = HostStorageAbiBridge {
+                binding,
+                instance: AbiInstanceId(2),
+                storage: &mut backend,
+                ephemeral: &mut ephemeral,
+            };
+            assert_eq!(second.get(session, "key-0"), Ok(None));
+            assert_eq!(
+                second.set(session, "own", b"x"),
+                Err(StorageError::KeyLimitReached)
+            );
+            // Una sesión distinta conserva su propio cupo.
+            assert_eq!(second.set(SessionId(2), "own", b"x"), Ok(()));
+        }
+        drop(ephemeral);
+        host.storage_clear_ephemeral_instance(session, AbiInstanceId(1));
+        assert!(
+            !host
+                .ephemeral_storage
+                .borrow()
+                .keys()
+                .any(|(s, _, _)| *s == session.0)
+        );
+        assert!(
+            host.ephemeral_storage
+                .borrow()
+                .keys()
+                .any(|(s, _, _)| *s == 2)
+        );
     }
 }

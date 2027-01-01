@@ -4,12 +4,13 @@ use crate::HttpsClient;
 use rustls::{ClientConnection, StreamOwned};
 use rustls_pki_types::ServerName;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use wasos_protocol::{
-    HttpsLimits, WsConnection, WsError, WsLimits, WsMessage, WsMessageKind, WsTransport, WsUrl,
+    HttpsLimits, TransportCancel, WsConnection, WsError, WsLimits, WsMessage, WsMessageKind,
+    WsTransport, WsUrl,
 };
 
 const WS_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -129,6 +130,29 @@ impl WsTransport for OwnedWsTransport {
         ws_limits: WsLimits,
         cancelled: &AtomicBool,
     ) -> Result<Box<dyn WsConnection>, WsError> {
+        self.connect_inner(resolved, url, ws_limits, cancelled, None)
+    }
+
+    fn connect_cancellable(
+        &self,
+        resolved: SocketAddr,
+        url: &WsUrl,
+        ws_limits: WsLimits,
+        cancelled: &TransportCancel,
+    ) -> Result<Box<dyn WsConnection>, WsError> {
+        self.connect_inner(resolved, url, ws_limits, cancelled.flag(), Some(cancelled))
+    }
+}
+
+impl OwnedWsTransport {
+    fn connect_inner(
+        &self,
+        resolved: SocketAddr,
+        url: &WsUrl,
+        ws_limits: WsLimits,
+        cancelled: &AtomicBool,
+        interrupt: Option<&TransportCancel>,
+    ) -> Result<Box<dyn WsConnection>, WsError> {
         if cancelled.load(Ordering::Acquire) {
             return Err(WsError::Cancelled);
         }
@@ -145,7 +169,7 @@ impl WsTransport for OwnedWsTransport {
             if !resolved.ip().is_loopback() {
                 return Err(WsError::BlockedDestination);
             }
-            let mut tcp = TcpStream::connect_timeout(&resolved, timeout)
+            let mut tcp = crate::connect_cancel::connect(resolved, timeout, cancelled, interrupt)
                 .map_err(|_| WsError::TransportFailed)?;
             tcp.set_read_timeout(Some(timeout))
                 .map_err(|_| WsError::TransportFailed)?;
@@ -174,7 +198,7 @@ impl WsTransport for OwnedWsTransport {
                 HttpsClient::new(&refs, self.limits).map_err(|_| WsError::TransportFailed)?;
             let server_name = ServerName::try_from(url.host().to_owned())
                 .map_err(|_| WsError::TransportFailed)?;
-            let tcp = TcpStream::connect_timeout(&resolved, timeout)
+            let tcp = crate::connect_cancel::connect(resolved, timeout, cancelled, interrupt)
                 .map_err(|_| WsError::TransportFailed)?;
             tcp.set_read_timeout(Some(timeout))
                 .map_err(|_| WsError::TransportFailed)?;

@@ -210,3 +210,228 @@ fn child_storage_origin_oob_attack() {
         }
     });
 }
+
+#[test]
+fn child_storage_local_document_roundtrip() {
+    supervised(
+        "br09_storage::child_storage_local_document_roundtrip",
+        || {
+            let wasm = storage_probe_wasm();
+            for use_process in [false, true] {
+                let host = wasos_app::boot().unwrap();
+                if use_process {
+                    assert!(host.remove_abi());
+                    host.install_abi_process().unwrap();
+                }
+                let origin = VerifiedOrigin::local("document.wasm").unwrap();
+                let tab = host.open_tab(origin.clone()).unwrap();
+                let session = host.tab_session(tab).unwrap();
+                let a = host
+                    .load_local_wasm(session, origin.clone(), &wasm, 4, 4, None)
+                    .unwrap();
+                if use_process {
+                    assert!(host.provider_ids().contains(&20));
+                    assert!(host.abi_child_pid(session, a.instance).unwrap().is_some());
+                }
+                assert_eq!(
+                    host.step_abi_app(session, a.instance, 4, 10, vec![])
+                        .unwrap()
+                        .logs,
+                    ["0"]
+                );
+                assert_eq!(
+                    host.step_abi_app(session, a.instance, 3, 20, vec![])
+                        .unwrap()
+                        .logs,
+                    ["5"]
+                );
+                // Una carga provisional fallida no debe borrar el documento vigente.
+                assert!(
+                    host.load_local_wasm(
+                        session,
+                        origin.clone(),
+                        b"invalid",
+                        4,
+                        4,
+                        Some(a.instance)
+                    )
+                    .is_err()
+                );
+                assert_eq!(
+                    host.step_abi_app(session, a.instance, 3, 30, vec![])
+                        .unwrap()
+                        .logs,
+                    ["5"]
+                );
+                host.shutdown();
+                assert!(live_children().is_empty());
+            }
+        },
+    );
+}
+
+#[test]
+fn child_storage_local_document_replacement_isolated() {
+    supervised(
+        "br09_storage::child_storage_local_document_replacement_isolated",
+        || {
+            let wasm = storage_probe_wasm();
+            for use_process in [true, false] {
+                let host = wasos_app::boot().unwrap();
+                if use_process {
+                    assert!(host.remove_abi());
+                    host.install_abi_process().unwrap();
+                }
+                let origin = VerifiedOrigin::local("document.wasm").unwrap();
+                let tab = host.open_tab(origin.clone()).unwrap();
+                let session = host.tab_session(tab).unwrap();
+                let mut a = host
+                    .load_local_wasm(session, origin.clone(), &wasm, 4, 4, None)
+                    .unwrap();
+                for destination in [origin, VerifiedOrigin::local("other.wasm").unwrap()] {
+                    assert_eq!(
+                        host.step_abi_app(session, a.instance, 4, 10, vec![])
+                            .unwrap()
+                            .logs,
+                        ["0"]
+                    );
+                    assert_eq!(
+                        host.step_abi_app(session, a.instance, 3, 20, vec![])
+                            .unwrap()
+                            .logs,
+                        ["5"]
+                    );
+                    let b = host
+                        .load_local_wasm(session, destination, &wasm, 4, 4, Some(a.instance))
+                        .unwrap();
+                    assert!(
+                        host.step_abi_app(session, a.instance, 3, 30, vec![])
+                            .is_err()
+                    );
+                    if use_process {
+                        assert!(host.provider_ids().contains(&20));
+                        assert!(host.abi_child_pid(session, b.instance).unwrap().is_some());
+                    }
+                    assert_eq!(
+                        host.step_abi_app(session, b.instance, 3, 40, vec![])
+                            .unwrap()
+                            .logs,
+                        ["-3"],
+                        "el documento entrante no puede heredar el almacenamiento local saliente"
+                    );
+                    a = b;
+                }
+                host.shutdown();
+                assert!(live_children().is_empty());
+            }
+        },
+    );
+}
+
+#[test]
+fn child_storage_https_same_origin_replacement_preserves_data() {
+    supervised(
+        "br09_storage::child_storage_https_same_origin_replacement_preserves_data",
+        || {
+            let wasm = storage_probe_wasm();
+            for use_process in [false, true] {
+                let host = wasos_app::boot().unwrap();
+                if use_process {
+                    assert!(host.remove_abi());
+                    host.install_abi_process().unwrap();
+                }
+                let origin = VerifiedOrigin::https("store.example", None).unwrap();
+                let tab = host.open_tab(origin.clone()).unwrap();
+                let session = host.tab_session(tab).unwrap();
+                let a = host
+                    .load_local_wasm(session, origin.clone(), &wasm, 4, 4, None)
+                    .unwrap();
+                assert_eq!(
+                    host.step_abi_app(session, a.instance, 4, 10, vec![])
+                        .unwrap()
+                        .logs,
+                    ["0"]
+                );
+                let b = host
+                    .load_local_wasm(session, origin, &wasm, 4, 4, Some(a.instance))
+                    .unwrap();
+                assert_eq!(
+                    host.step_abi_app(session, b.instance, 3, 20, vec![])
+                        .unwrap()
+                        .logs,
+                    ["5"]
+                );
+                let c = host
+                    .load_local_wasm(
+                        session,
+                        VerifiedOrigin::https("different.example", None).unwrap(),
+                        &wasm,
+                        4,
+                        4,
+                        Some(b.instance),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    host.step_abi_app(session, c.instance, 3, 30, vec![])
+                        .unwrap()
+                        .logs,
+                    ["-3"]
+                );
+                host.shutdown();
+                assert!(live_children().is_empty());
+            }
+        },
+    );
+}
+
+#[test]
+fn child_storage_local_instances_are_independent() {
+    supervised(
+        "br09_storage::child_storage_local_instances_are_independent",
+        || {
+            let wasm = storage_probe_wasm();
+            for use_process in [false, true] {
+                let host = wasos_app::boot().unwrap();
+                if use_process {
+                    assert!(host.remove_abi());
+                    host.install_abi_process().unwrap();
+                }
+                let origin = VerifiedOrigin::local("same.wasm").unwrap();
+                let tab = host.open_tab(origin.clone()).unwrap();
+                let session = host.tab_session(tab).unwrap();
+                host.host_navigate(session, origin, AppRoute::parse("/").unwrap())
+                    .unwrap();
+                let a = host.spawn_abi_app(session, &wasm, 4, 4).unwrap();
+                let b = host.spawn_abi_app(session, &wasm, 4, 4).unwrap();
+                assert_eq!(
+                    host.step_abi_app(session, a, 4, 10, vec![]).unwrap().logs,
+                    ["0"]
+                );
+                assert_eq!(
+                    host.step_abi_app(session, b, 3, 20, vec![]).unwrap().logs,
+                    ["-3"]
+                );
+                assert_eq!(
+                    host.step_abi_app(session, a, 3, 30, vec![]).unwrap().logs,
+                    ["5"]
+                );
+                host.destroy_abi_app(session, a).unwrap();
+                assert_eq!(
+                    host.step_abi_app(session, b, 4, 40, vec![]).unwrap().logs,
+                    ["0"]
+                );
+                let c = host.spawn_abi_app(session, &wasm, 4, 4).unwrap();
+                assert_eq!(
+                    host.step_abi_app(session, c, 3, 50, vec![]).unwrap().logs,
+                    ["-3"]
+                );
+                assert_eq!(
+                    host.step_abi_app(session, b, 3, 60, vec![]).unwrap().logs,
+                    ["5"]
+                );
+                host.shutdown();
+                assert!(live_children().is_empty());
+            }
+        },
+    );
+}

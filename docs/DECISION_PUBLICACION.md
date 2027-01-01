@@ -3,7 +3,7 @@
 Estado: APROBADA
 
 > [!IMPORTANT]
-> El 27 de diciembre de 2026 se aprobó la candidata beta identificada en [REL06](evidence/REL06.md) para `linux-x86_64-third-party-v1`. El registro por rol del día 25 se conserva debajo. La decisión cubre ese paquete y sus riesgos documentados. El etiquetado y el despliegue requieren una decisión aparte. La puerta automatizada por sí sola no autoriza la distribución.
+> El 27 de diciembre de 2026 se aprobó la candidata beta identificada en [REL06](evidence/REL06.md) para `linux-x86_64-third-party-v1`. El registro por rol del día 25 se conserva debajo. La decisión cubre ese paquete y sus riesgos documentados. El etiquetado y el despliegue requieren una decisión aparte. La puerta automatizada por sí sola no autoriza la distribución. Las nuevas candidatas requieren el registro de decisión vinculado a la huella exacta del manifiesto de candidata ([SEC06](evidence/SEC06.md)); esta nota conserva la decisión histórica y no autoriza ningún paquete nuevo.
 
 ## Licencia del proyecto
 

@@ -32,7 +32,7 @@ Sin opción se utiliza el equipo local. --remote selecciona Debian en Proxmox.
   browser      Ejecutar la suite de navegación con todas las features
   test         Ejecutar la regresión del workspace con caché
   case PAQUETE CASO [OPCIONES]  Ejecutar una prueba de Cargo
-  fast-gate    Ejecutar check, browser, abi_process, nav y release (sin removal)
+  fast-gate    Ejecutar check, browser, abi_process, security_network, nav y release (sin removal)
   gate         Ejecutar check, browser y test
 Manual: docs/DESARROLLO.md
 HELP

@@ -217,7 +217,9 @@ def check_release_gate(
         "automated_gate": automated_gate,
         "dependency_audit_status": audit_status,
         "human_release_approval": human_approval,
-        "note": "Pasar la puerta automática no constituye aprobación humana de publicación.",
+        "human_approval_scope": "historical profile decision, not a candidate or artifact approval",
+        "publication_authorized": False,
+        "note": "Pasar la puerta automática no constituye aprobación humana de publicación; se exige decisión para las huellas de la candidata.",
         "blocked_reasons": reasons,
     }
 

@@ -454,6 +454,16 @@ pub trait WsTransport: Send + Sync {
         limits: WsLimits,
         cancelled: &AtomicBool,
     ) -> Result<Box<dyn WsConnection>, WsError>;
+
+    fn connect_cancellable(
+        &self,
+        resolved: SocketAddr,
+        url: &WsUrl,
+        limits: WsLimits,
+        cancelled: &crate::net::TransportCancel,
+    ) -> Result<Box<dyn WsConnection>, WsError> {
+        self.connect(resolved, url, limits, cancelled.flag())
+    }
 }
 
 pub trait WsBridge {

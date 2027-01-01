@@ -265,6 +265,7 @@ impl Host {
             let mut storage_holder = if has_nav {
                 storage.as_mut().map(|(_, b)| HostStorageAbiBridge {
                     binding: nav_binding.clone(),
+                    instance: id,
                     storage: b.as_mut(),
                     ephemeral: &mut ephemeral,
                 })
@@ -402,6 +403,7 @@ impl Host {
         let caller_known = self.sessions.borrow().contains_key(&caller.0);
         if res.is_ok() || (caller_known && res == Err(AbiError::InstanceNotFound)) {
             self.fs_picker.borrow_mut().cancel_instance_pick(caller, id);
+            self.storage_clear_ephemeral_instance(caller, id);
             self.nav_instances
                 .borrow_mut()
                 .bindings

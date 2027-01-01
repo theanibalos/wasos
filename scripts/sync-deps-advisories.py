@@ -271,6 +271,10 @@ def sync_advisories_live_osv(
     rust_pkgs = coverage["rust_packages_queried"]
     native_deps = policy.get("native_dependencies", [])
 
+    if any(not isinstance(e.get(k), str) or not e[k].strip()
+           for e in native_deps for k in ("debian_source", "debian_13_version")):
+        raise ValueError("INCOMPLETE_FEEDS: falta origen/versión exacta nativa")
+
     if not rust_pkgs:
         raise ValueError("EMPTY_FEED: no hay paquetes externos en Cargo.lock")
     if not native_deps:

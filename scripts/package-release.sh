@@ -113,21 +113,25 @@ def digest(path: Path) -> dict:
             size += len(chunk)
     return {"sha256": h.hexdigest(), "size_bytes": size}
 
-def cmd_out(*args: str, fallback: str = "unknown") -> str:
-    try:
-        res = subprocess.run(args, cwd=repo, capture_output=True, text=True, timeout=5)
-        if res.returncode == 0 and res.stdout.strip():
-            return res.stdout.strip()
-    except OSError:
-        pass
-    return fallback
+def cmd_out(*args: str) -> str:
+    res = subprocess.run(args, cwd=repo, capture_output=True, text=True, timeout=10, check=True)
+    if not res.stdout.strip():
+        raise SystemExit(f"Comando sin resultado: {args[0]}")
+    return res.stdout.strip()
+
+git = ("git", "-c", f"safe.directory={repo}")
+git_revision = cmd_out(*git, "rev-parse", "--verify", "HEAD")
+if not re.fullmatch(r"[0-9a-f]{40}", git_revision):
+    raise SystemExit("No se pudo identificar el commit exacto")
+source_dirty = bool(subprocess.check_output([*git, "--no-optional-locks", "status", "--porcelain"], cwd=repo, text=True).strip())
 
 manifest = {
     "schema_version": 1,
     "version": version,
     "profile_id": profile["profile_id"],
     "platform": "linux-x86_64",
-    "git_revision": cmd_out("git", "rev-parse", "HEAD"),
+    "git_revision": git_revision,
+    "source_dirty": source_dirty,
     "rustc_version": cmd_out("rustc", "--version"),
     "protocol_versions": {
         "abi_ipc": parse_const("crates/wasos-worker/src/abi_ipc.rs", "ABI_IPC_VERSION"),

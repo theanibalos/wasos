@@ -176,6 +176,7 @@ impl Host {
             let mut storage_holder = if has_nav {
                 storage.as_mut().map(|(_, b)| HostStorageAbiBridge {
                     binding: nav_binding.clone(),
+                    instance: instance,
                     storage: b.as_mut(),
                     ephemeral: &mut ephemeral,
                 })

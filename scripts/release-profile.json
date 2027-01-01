@@ -153,7 +153,13 @@
       "docs/evidence/IPC01.md",
       "docs/evidence/IPC02.md",
       "docs/evidence/IPC03.md",
-      "docs/evidence/IPC04.md"
+      "docs/evidence/IPC04.md",
+      "docs/evidence/SEC01.md",
+      "docs/evidence/SEC02.md",
+      "docs/evidence/SEC03.md",
+      "docs/evidence/SEC04.md",
+      "docs/evidence/SEC05.md",
+      "docs/evidence/SEC06.md"
     ],
     "dependency_audit": {
       "script": "scripts/audit-deps.py",

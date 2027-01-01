@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
 import stat
 import subprocess
@@ -226,6 +227,15 @@ def verify_package(
             val = manifest.get(meta_key)
             if not isinstance(val, str) or not val.strip():
                 reasons.append(f"MISSING_MANIFEST_FIELD: {meta_key}")
+
+        if not isinstance(manifest.get("git_revision"), str) or not re.fullmatch(r"[0-9a-f]{40}", manifest["git_revision"]):
+            reasons.append("INVALID_GIT_REVISION: se exige el identificador completo del commit")
+        if manifest.get("rustc_version") == "unknown":
+            reasons.append("INVALID_RUSTC_VERSION")
+        if not isinstance(manifest.get("source_dirty"), bool):
+            reasons.append("MISSING_SOURCE_DIRTY_FLAG")
+        result["git_revision"] = manifest.get("git_revision")
+        result["source_dirty"] = manifest.get("source_dirty")
 
         protos = manifest.get("protocol_versions")
         result["protocol_versions"] = protos

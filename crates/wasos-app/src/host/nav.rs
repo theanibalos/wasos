@@ -95,6 +95,7 @@ impl Host {
             }
             backend.host_navigate(session, origin, route)?
         };
+        self.storage_clear_ephemeral_session(session);
         self.invalidate_blocks_generation(session, entry.generation);
         self.invalidate_fetch_generation(session, entry.generation);
         self.invalidate_ws_generation(session, entry.generation);
@@ -123,6 +124,7 @@ impl Host {
             let (_, backend) = nav.as_mut().ok_or(NavError::Unavailable)?;
             backend.reload(session)?
         };
+        self.storage_clear_ephemeral_session(session);
         self.invalidate_blocks_generation(session, entry.generation);
         self.invalidate_fetch_generation(session, entry.generation);
         self.invalidate_ws_generation(session, entry.generation);
@@ -140,6 +142,7 @@ impl Host {
             backend.back(session)?
         };
         if let Some(ref e) = entry {
+            self.storage_clear_ephemeral_session(session);
             self.invalidate_blocks_generation(session, e.generation);
             self.invalidate_fetch_generation(session, e.generation);
             self.invalidate_ws_generation(session, e.generation);
@@ -158,6 +161,7 @@ impl Host {
             backend.forward(session)?
         };
         if let Some(ref e) = entry {
+            self.storage_clear_ephemeral_session(session);
             self.invalidate_blocks_generation(session, e.generation);
             self.invalidate_fetch_generation(session, e.generation);
             self.invalidate_ws_generation(session, e.generation);
@@ -242,6 +246,7 @@ impl Host {
             blocks.clear_verified_resources();
         }
         self.nav_instances.borrow_mut().invalidate_nav();
+        self.ephemeral_storage.borrow_mut().clear();
         backend.clear_all();
         self.kernel.borrow_mut().unregister(id)
     }

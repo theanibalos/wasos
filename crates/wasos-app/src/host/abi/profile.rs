@@ -177,6 +177,7 @@ impl Host {
             return false;
         };
         self.nav_instances.borrow_mut().clear_all();
+        self.ephemeral_storage.borrow_mut().clear();
         backend.clear_all();
         self.kernel.borrow_mut().unregister(id)
     }

@@ -5,7 +5,15 @@
 
 Este documento define el único perfil técnico admitido por la puerta automatizada de **WasOS** para ejecución de aplicaciones de terceros (`linux-x86_64-third-party-v1`), las mitigaciones verificadas, los recursos medidos y los procedimientos operativos de incidencias, actualización y reversión.
 
-La aprobación humana de publicación se registra por separado en [DECISION_PUBLICACION.md](DECISION_PUBLICACION.md). Pasar `gate` o `scripts/check-release-gate.py` **no autoriza** automáticamente una distribución pública.
+La aprobación histórica del perfil se registra por separado en [DECISION_PUBLICACION.md](DECISION_PUBLICACION.md). Pasar `gate` o `scripts/check-release-gate.py` **no autoriza** automáticamente una distribución pública.
+
+### Flujo de candidata y aprobación por artefacto (SEC05/SEC06)
+
+1. Crear la candidata en un commit limpio y tag exacto. El flujo `Release candidate` prepara en CI Debian 12 el tarball, AppImage, sumas y los registros `release-build.json`, `release-advisories.json`, `appimage-native-inventory.json` y `release-candidate.json`. En ejecución manual seleccionar el tag (o una ref en el mismo commit). El resultado queda como artefacto de Actions, no como release publicado.
+2. Revisar la revisión Git, las evidencias del perfil, las versiones/paquetes fuente realmente usados y cobertura exacta de avisos (incluidas las bibliotecas transitivas). La política Debian 13 offline es una referencia; no sustituye este inventario ni garantiza componentes del sistema de destino. Consultar [SEC05](evidence/SEC05.md).
+3. Solo si la candidata y sus controles pasan, el operador revisa ambos paquetes y ejecuta manualmente `Release publish (approved candidate only)` con el tag, ID de ejecución candidata y SHA-256 completo de `release-candidate.json` revisado. El flujo verifica huellas, revisión y antigüedad, registra `release-approval.json` y publica únicamente los artefactos revisados como prerelease, no como estable. Véase [SEC06](evidence/SEC06.md). No reutilizar la aprobación REL06 para otra candidata.
+
+El nuevo flujo requiere una validación real en CI antes de la primera publicación. Estos registros dan trazabilidad, no sustituyen la firma pendiente REL07 ni la validación física del perfil.
 
 La [candidata beta aprobada](evidence/REL06.md) incluye sumas SHA-256 sin firma. La verificación de firma y la actualización atómica del paquete firmado quedan pendientes en REL07 y REL08.
 

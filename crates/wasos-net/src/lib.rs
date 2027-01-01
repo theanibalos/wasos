@@ -27,14 +27,14 @@ pub const NET_PROVIDER_ID: u64 = 10;
 
 enum Pin {
     Ready(SocketAddr),
-    Pending(Arc<dyn FetchDnsResolver>, Arc<()>),
+    Pending(Arc<dyn FetchDnsResolver>),
 }
 impl Pin {
     // Solo se difiere DNS para destinos públicos sin excepción de loopback.
     fn resolve(self, host: &str, port: u16) -> Result<SocketAddr, FetchError> {
         match self {
             Self::Ready(addr) => Ok(addr),
-            Self::Pending(dns, _slot) => {
+            Self::Pending(dns) => {
                 let ips = dns.resolve(host)?;
                 wasos_protocol::FetchOriginPolicy::validate_public_ips(&ips)?;
                 Ok(SocketAddr::new(ips[0], port))
@@ -43,11 +43,12 @@ impl Pin {
     }
 }
 
-// getaddrinfo puede sobrevivir a la revocación. Reservar la plaza hasta que
-// termine, aunque el host ya haya retirado el identificador de la operación.
+// Una operación ocupa una plaza hasta que desaparecen tanto su identificador
+// lógico como el worker que posee DNS/transport/socket. La revocación retira
+// el primero inmediatamente, pero no puede reutilizar la plaza del segundo.
 #[derive(Default)]
-struct DnsSlots(Vec<(SessionId, std::sync::Weak<()>)>);
-impl DnsSlots {
+struct OperationSlots(Vec<(SessionId, std::sync::Weak<()>)>);
+impl OperationSlots {
     fn reserve(&mut self, owner: SessionId, total: usize, per_session: usize) -> Option<Arc<()>> {
         self.0.retain(|(_, slot)| slot.strong_count() > 0);
         if self.0.len() >= total

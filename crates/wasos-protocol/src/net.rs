@@ -818,6 +818,67 @@ pub trait FetchDnsResolver: Send + Sync {
     fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, FetchError>;
 }
 
+/// Cancellation shared between an executor and its transport. The interrupt hook
+/// lets a transport wake blocked I/O without exposing native sockets in the protocol.
+#[derive(Default)]
+pub struct TransportCancel {
+    cancelled: std::sync::atomic::AtomicBool,
+    interrupt: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl TransportCancel {
+    pub fn flag(&self) -> &std::sync::atomic::AtomicBool {
+        &self.cancelled
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn cancel(&self) {
+        let mut interrupt = self.interrupt.lock().unwrap_or_else(|e| e.into_inner());
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+        if let Some(interrupt) = interrupt.take() {
+            interrupt();
+        }
+    }
+
+    /// Register the interrupt and start nonblocking I/O atomically with respect
+    /// to cancellation. The start closure must never block on I/O.
+    pub fn start_interruptible<T>(
+        &self,
+        interrupt: impl FnOnce() + Send + 'static,
+        start: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let mut slot = self.interrupt.lock().unwrap_or_else(|e| e.into_inner());
+        if self.is_cancelled() || slot.is_some() {
+            return None;
+        }
+        *slot = Some(Box::new(interrupt));
+        Some(start())
+    }
+
+    /// Release any transport resource retained by the interruption hook.
+    pub fn clear_interrupt(&self) {
+        self.interrupt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+    }
+
+    /// Ensure the hook is removed on every exit (including unwinding).
+    pub fn finish_on_drop(&self) -> impl Drop + '_ {
+        struct Finish<'a>(&'a TransportCancel);
+        impl Drop for Finish<'_> {
+            fn drop(&mut self) {
+                self.0.clear_interrupt();
+            }
+        }
+        Finish(self)
+    }
+}
+
 pub trait FetchTransport: Send + Sync {
     fn send_fetch(
         &self,
@@ -826,6 +887,16 @@ pub trait FetchTransport: Send + Sync {
         limits: FetchLimits,
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<(u16, Option<String>, Vec<u8>), FetchError>;
+
+    fn send_fetch_cancellable(
+        &self,
+        resolved: std::net::SocketAddr,
+        req: &FetchRequest,
+        limits: FetchLimits,
+        cancelled: &TransportCancel,
+    ) -> Result<(u16, Option<String>, Vec<u8>), FetchError> {
+        self.send_fetch(resolved, req, limits, cancelled.flag())
+    }
 }
 
 pub trait FetchBridge {

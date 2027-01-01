@@ -836,3 +836,11 @@ El ensayo físico de UX01 se cerró en [M30](docs/evidence/UX01.md).
 - [x] **RH27 · Despiece vertical de `host/fs.rs` y `host/abi.rs`** (`Ola 3`, [Evidencia](docs/evidence/RH27.md)).
 - [x] **RH23 · Evaluación opcional de eventos tipados** (`Ola 3`, [Evidencia](docs/evidence/RH23.md)).
 - [x] **THR02 · SDK · Multihilo opcional**. Ejecutar trabajo Rust en paralelo bajo THR01 sin alterar el perfil estándar. [Evidencia](docs/evidence/THR02.md).
+
+## Estable · Correcciones de auditoría y liberación de recursos (2027-01-01)
+
+- [x] **SEC01 · Almacenamiento local por documento**. Aislar sesión, instancia y generación; preservar el almacenamiento HTTPS por origen. [Evidencia](docs/evidence/SEC01.md).
+- [x] **SEC02 · Cuotas físicas de Fetch y WS**. Contabilizar operaciones hasta terminar ejecutor y transporte; verificar límite y recuperación con sockets reales. [Evidencia](docs/evidence/SEC02.md).
+- [x] **SEC03 · Revocación ESTANCO**. Cerrar los transportes en curso al retirar autoridad; comprobar cierre, rechazo de nuevas solicitudes y liberación real. [Evidencia](docs/evidence/SEC03.md).
+- [x] **SEC04 · Identidad de archivo elegido**. Fijar el descriptor writable/export antes de escribir; no reabrir por ruta. [Evidencia](docs/evidence/SEC04.md).
+- [x] **STAB02 · Liberación de recursos**. Comparar RAM, VRAM, procesos y descriptores con la línea base tras ciclos de apertura, cierre y caída. Fijar tolerancias antes de medir y descartar crecimiento sostenido o procesos huérfanos. [Evidencia](docs/evidence/STAB02.md).

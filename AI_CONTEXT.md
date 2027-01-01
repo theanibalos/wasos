@@ -111,7 +111,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
 - `manifest.rs`: `ManifestError`, `ManifestResource`, `ResourceManifest`
 - `media.rs`: `MediaAbiInfo`, `MediaAbiFrameMeta`, `MediaAbiVideoPlanes`, `MediaAbiBridge`, `MediaPacketHeader`, `MediaPacketMeta`, `MediaDecodedMeta`, `MediaBufferLease` (+28)
 - `nav.rs`: `NavMode`, `NavGeneration`, `NavError`, `AppRoute`, `HistoryEntry`, `NavLimits`
-- `net.rs`: `EgressMode`, `NetError`, `NetUrl`, `NetMethod`, `RequestKind`, `NetRequest`, `NetResponse`, `NetLimits` (+27)
+- `net.rs`: `EgressMode`, `NetError`, `NetUrl`, `NetMethod`, `RequestKind`, `NetRequest`, `NetResponse`, `NetLimits` (+28)
 - `shell.rs`: `TabId`, `ShellError`, `BackgroundTabPolicy`, `BackgroundTabScheduler`, `Rect`, `VerifiedOrigin`
 - `storage.rs`: `StorageError`, `StorageLimits`, `StorageStats`, `StorageKey`, `StorageBridge`, `StorageAbiBridge`
 - `surface.rs`: `SurfaceId`, `ColorRgba`, `DrawCommand`, `SurfaceError`, `SurfaceLimits`

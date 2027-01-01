@@ -1,4 +1,4 @@
-name: Release
+name: Release candidate
 
 on:
   push:
@@ -7,25 +7,19 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Versión / tag del release (ej. v0.1.0)
+        description: Tag candidato (seleccionar ese tag o una ref en el mismo commit al lanzar el workflow)
         required: true
-        default: v0.1.0
-      publish:
-        description: Publicar artefactos en Releases (Gitea/GitHub)
-        type: boolean
-        required: true
-        default: true
 
 concurrency:
   group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
-    name: Build & Publish Linux x86_64
+    name: Build & Audit Linux x86_64
     runs-on: ubuntu-latest
     container:
       image: rust:1.99.1-bookworm
@@ -36,6 +30,9 @@ jobs:
       CARGO_BUILD_JOBS: "2"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          persist-credentials: false
 
       - name: Verificar toolchain Rust y dependencias nativas
         run: |
@@ -49,7 +46,7 @@ jobs:
               SUDO="sudo"
             fi
             missing=()
-            for pkg in patchelf pkg-config python3 file libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libswscale-dev libjpeg-dev libwebp-dev libasound2-dev; do
+            for pkg in patchelf pkg-config python3 file binutils libvulkan1 libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libswscale-dev libjpeg-dev libwebp-dev libasound2-dev; do
               dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
             done
             if [ "${#missing[@]}" -gt 0 ]; then
@@ -74,6 +71,8 @@ jobs:
               cmake --build /tmp/sdl3-build -j2
               $SUDO cmake --install /tmp/sdl3-build
               $SUDO ldconfig
+              mkdir -p target
+              python3 scripts/release-provenance.py record-sdl-source --archive /tmp/SDL3-3.2.8.tar.gz --out target/sdl-source.json
               rm -rf /tmp/SDL3-3.2.8.tar.gz /tmp/SDL3-3.2.8 /tmp/sdl3-build
             fi
           fi
@@ -85,7 +84,10 @@ jobs:
         run: |
           set -euo pipefail
           cargo fmt --all -- --check
-          python3 scripts/check-release-gate.py --quiet
+          mkdir -p target
+          python3 scripts/sync-deps-advisories.py --live-osv --out target/deps-advisories-live.json
+          python3 scripts/check-release-gate.py --quiet --advisories target/deps-advisories-live.json
+          python3 scripts/test-release-provenance.py -v
           python3 scripts/gen-ai-context.py --check
           ./dev --local release
           # Nota: dentro de contenedores Docker sin privilegios el perfil seccomp bloquea
@@ -96,59 +98,47 @@ jobs:
           ./target/wasos-desktop --desktop --third-party --check-profile
           cargo test --release --locked -p wasos-app --all-features --test release -- --skip release_supported_profile --skip gpu_adapter_list_and_select
 
-      - name: Empaquetar release (Linux x86_64)
-        id: pkg
-        run: |
-          set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ inputs.tag }}"
-          else
-            VERSION="${GITHUB_REF_NAME}"
-          fi
-          ./scripts/package-release.sh "$VERSION" --skip-build
-          WASOS_MAX_GLIBC=2.36 ./scripts/package-appimage.sh "$VERSION" --skip-build
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tarball=dist/wasos-${VERSION}-linux-x86_64.tar.gz" >> "$GITHUB_OUTPUT"
-          echo "appimage=dist/WasOS-${VERSION}-x86_64.AppImage" >> "$GITHUB_OUTPUT"
-
-      - name: Publicar release y subir artefactos (Gitea/GitHub)
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
+      - name: Empaquetar y registrar candidata (sin publicar)
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.pkg.outputs.version }}
-          TARBALL: ${{ steps.pkg.outputs.tarball }}
-          APPIMAGE: ${{ steps.pkg.outputs.appimage }}
+          REQUESTED_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          API="${GITHUB_API_URL%/}/repos/${GITHUB_REPOSITORY}"
-          AUTH="Authorization: token ${GITHUB_TOKEN}"
-
-          # Buscar si ya existe un release para este tag (idempotente)
-          REL_JSON="$(curl -sfS -H "$AUTH" "${API}/releases/tags/${VERSION}" || true)"
-          if [ -z "$REL_JSON" ]; then
-            PAYLOAD="$(python3 -c 'import json,os; v=os.environ["VERSION"]; print(json.dumps({"tag_name": v, "name": f"WasOS {v}", "body": f"Release automatizado WasOS {v} (linux-x86_64, Debian 12+/glibc 2.36, GPL-3.0-or-later).", "draft": False, "prerelease": False, "make_latest": "true"}))')"
-            REL_JSON="$(curl -sfS -X POST -H "$AUTH" -H "Content-Type: application/json" -d "$PAYLOAD" "${API}/releases")"
+          VERSION="$REQUESTED_VERSION"
+          if [[ "$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse --verify HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "Selecciona la ref del tag (o una ref en el mismo commit) al ejecutar este workflow." >&2
+            exit 1
           fi
+          [[ "$VERSION" =~ ^v[0-9][A-Za-z0-9._+-]{0,80}$ ]]
+          mkdir -p dist
+          cp target/deps-advisories-live.json dist/release-advisories.json
+          SOURCE=()
+          if [[ -f target/sdl-source.json ]]; then
+            SOURCE+=(--sdl-source target/sdl-source.json)
+          fi
+          python3 scripts/release-provenance.py capture --version "$VERSION" --bin-dir target \
+            --advisories dist/release-advisories.json --out dist/release-build.json "${SOURCE[@]}"
+          ./scripts/package-release.sh "$VERSION" --skip-build
+          WASOS_MAX_GLIBC=2.36 ./scripts/package-appimage.sh "$VERSION" --skip-build --build-record dist/release-build.json
+          python3 scripts/release-provenance.py candidate --dist dist --build-record dist/release-build.json \
+            --appimage-inventory dist/appimage-native-inventory.json --advisories dist/release-advisories.json \
+            --out dist/release-candidate.json
+          {
+            echo '### Candidata WasOS (requiere decisión humana)'
+            echo 'Revisar el inventario, avisos y evidencia antes de ejecutar Release publish.'
+            sha256sum dist/release-candidate.json
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
-          REL_ID="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' <<< "$REL_JSON")"
-          UPLOAD_URL="$(python3 -c 'import json,sys; u=json.load(sys.stdin).get("upload_url",""); print(u.split("{",1)[0])' <<< "$REL_JSON")"
-
-          upload_asset() {
-            local file="$1"
-            local name
-            name="$(basename "$file")"
-            if [[ "$UPLOAD_URL" == http* ]]; then
-              curl -sfS -X POST -H "$AUTH" -H "Content-Type: application/octet-stream" \
-                --data-binary "@${file}" \
-                "${UPLOAD_URL}?name=${name}" >/dev/null
-            else
-              curl -sfS -X POST -H "$AUTH" \
-                -F "attachment=@${file}" \
-                "${API}/releases/${REL_ID}/assets?name=${name}" >/dev/null
-            fi
-          }
-
-          upload_asset "$TARBALL"
-          upload_asset "$APPIMAGE"
-          upload_asset "dist/SHA256SUMS.txt"
-          echo "Publicado WasOS ${VERSION} en ${GITHUB_REPOSITORY}"
+      - name: Subir candidata e informes para revisión (no Releases)
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasos-release-candidate
+          if-no-files-found: error
+          path: |
+            dist/wasos-${{ env.VERSION }}-linux-x86_64.tar.gz
+            dist/WasOS-${{ env.VERSION }}-x86_64.AppImage
+            dist/SHA256SUMS.txt
+            dist/release-advisories.json
+            dist/release-build.json
+            dist/appimage-native-inventory.json
+            dist/release-candidate.json

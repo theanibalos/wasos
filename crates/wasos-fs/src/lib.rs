@@ -482,15 +482,28 @@ impl FileService {
         {
             return Err(FileError::EscapeDenied);
         }
-        let pinned_read = if rights.can_read() {
-            let file = File::open(&canonical).map_err(map_io_err)?;
-            let meta = file.metadata().map_err(map_io_err)?;
-            if !meta.is_file() || FileIdentity::from_metadata(&meta) != identity {
-                return Err(FileError::EscapeDenied);
-            }
-            Some(file)
+        // Fijar también el descriptor de escritura/exportación, sin truncar ni crear
+        // nada antes de verificar la identidad del archivo elegido por el host.
+        let mut options = fs::OpenOptions::new();
+        options.read(rights.can_read()).write(!rights.can_read());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+        }
+        let file = options.open(&canonical).map_err(map_io_err)?;
+        let meta = file.metadata().map_err(map_io_err)?;
+        if !meta.is_file() || FileIdentity::from_metadata(&meta) != identity {
+            return Err(FileError::EscapeDenied);
+        }
+        #[cfg(unix)]
+        if identity.as_pair() != Some(unix_dir::fstat_file_safe(&file)?) {
+            return Err(FileError::EscapeDenied);
+        }
+        let (pinned_read, pinned_write) = if rights.can_read() {
+            (Some(file), None)
         } else {
-            None
+            (None, Some(file))
         };
         let (index, generation) = self.acquire_entry()?;
         self.entries[index].slot = Some(GrantSlot {
@@ -501,7 +514,7 @@ impl FileService {
             canonical,
             identity,
             pinned_read,
-            pinned_write: None,
+            pinned_write,
             parent_dir: None,
         });
         self.active_grants += 1;
@@ -634,24 +647,20 @@ impl FileService {
         if data.len() > self.limits.max_write_bytes {
             return Err(FileError::SizeExceeded);
         }
-        if let Some(ref file) = slot.pinned_write {
-            self.revalidate_slot_checked(slot)?;
-            #[cfg(unix)]
-            {
-                return unix_dir::write_pinned_file(file, data);
-            }
-            #[cfg(not(unix))]
-            {
-                use std::io::Write;
-                let mut cloned = file.try_clone().map_err(map_io_err)?;
-                cloned.set_len(0).map_err(map_io_err)?;
-                cloned.seek(SeekFrom::Start(0)).map_err(map_io_err)?;
-                cloned.write_all(data).map_err(map_io_err)?;
-                return Ok(());
-            }
+        let file = slot.pinned_write.as_ref().ok_or(FileError::IoError)?;
+        self.revalidate_slot_checked(slot)?;
+        #[cfg(unix)]
+        {
+            unix_dir::write_pinned_file(file, data)
         }
-        let path = self.revalidate_slot_checked(slot)?;
-        fs::write(&path, data).map_err(map_io_err)
+        #[cfg(not(unix))]
+        {
+            use std::io::Write;
+            let mut cloned = file.try_clone().map_err(map_io_err)?;
+            cloned.set_len(0).map_err(map_io_err)?;
+            cloned.seek(SeekFrom::Start(0)).map_err(map_io_err)?;
+            cloned.write_all(data).map_err(map_io_err)
+        }
     }
 
     fn revalidate_slot_checked(&self, slot: &GrantSlot) -> Result<PathBuf, FileError> {
@@ -889,7 +898,17 @@ fn revalidate_slot(slot: &GrantSlot) -> Result<PathBuf, FileError> {
     if canonical != slot.canonical || identity != slot.identity {
         return Err(FileError::EscapeDenied);
     }
-    if let Some(ref file) = slot.pinned_read {
+    let file = slot
+        .pinned_read
+        .as_ref()
+        .or(slot.pinned_write.as_ref())
+        .ok_or(FileError::IoError)?;
+    #[cfg(unix)]
+    if slot.identity.as_pair() != Some(unix_dir::fstat_file_safe(file)?) {
+        return Err(FileError::EscapeDenied);
+    }
+    #[cfg(not(unix))]
+    {
         let meta = file.metadata().map_err(map_io_err)?;
         if !meta.is_file() || FileIdentity::from_metadata(&meta) != slot.identity {
             return Err(FileError::EscapeDenied);

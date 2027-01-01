@@ -3,12 +3,11 @@
 use crate::SystemDnsResolver;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use wasos_protocol::{
-    FetchDnsResolver, NavGeneration, SessionId, VerifiedOrigin, WsChannelId, WsError, WsLimits,
-    WsMessage, WsOriginPolicy, WsPoll, WsStats, WsTransport, WsUrl,
+    FetchDnsResolver, NavGeneration, SessionId, TransportCancel, VerifiedOrigin, WsChannelId,
+    WsError, WsLimits, WsMessage, WsOriginPolicy, WsPoll, WsStats, WsTransport, WsUrl,
 };
 
 const MAX_STALE_HISTORY: usize = 64;
@@ -44,13 +43,14 @@ struct ActiveChannel {
     owner: SessionId,
     origin: VerifiedOrigin,
     generation: NavGeneration,
-    cancelled: Arc<AtomicBool>,
+    cancelled: Arc<TransportCancel>,
+    _slot: Arc<()>,
     buffers: Arc<Mutex<ChannelBuffers>>,
 }
 
 impl ActiveChannel {
     fn cancel_and_clear(&self) {
-        self.cancelled.store(true, Ordering::Release);
+        self.cancelled.cancel();
         if let Ok(mut buf) = self.buffers.lock() {
             buf.clear();
             buf.terminal.get_or_insert(WsError::Cancelled);
@@ -60,7 +60,7 @@ impl ActiveChannel {
 
 pub struct WsExecutor {
     limits: WsLimits,
-    dns: crate::DnsSlots,
+    slots: crate::OperationSlots,
     next_id: u64,
     channels: BTreeMap<WsChannelId, ActiveChannel>,
     stale: VecDeque<(WsChannelId, SessionId)>,
@@ -88,7 +88,7 @@ impl WsExecutor {
     pub fn new(limits: WsLimits) -> Self {
         Self {
             limits,
-            dns: Default::default(),
+            slots: Default::default(),
             next_id: 1,
             channels: BTreeMap::new(),
             stale: VecDeque::new(),
@@ -172,17 +172,14 @@ impl WsExecutor {
             WsOriginPolicy::authorize(&origin, grants, &url)?;
         }
 
-        if self.channels.len() >= self.limits.max_channels_total {
-            return Err(WsError::QuotaExceeded);
-        }
-        let session_count = self
-            .channels
-            .values()
-            .filter(|ch| ch.owner == session)
-            .count();
-        if session_count >= self.limits.max_channels_per_session {
-            return Err(WsError::QuotaExceeded);
-        }
+        let slot = self
+            .slots
+            .reserve(
+                session,
+                self.limits.max_channels_total,
+                self.limits.max_channels_per_session,
+            )
+            .ok_or(WsError::QuotaExceeded)?;
 
         let target = &url;
         let resolve = |origin: &VerifiedOrigin, target: &WsUrl, resolver: &dyn FetchDnsResolver| {
@@ -198,15 +195,7 @@ impl WsExecutor {
         let pin = if let Some(dns) = deferred
             && target.host().parse::<IpAddr>().is_err()
         {
-            let slot = self
-                .dns
-                .reserve(
-                    session,
-                    self.limits.max_channels_total,
-                    self.limits.max_channels_per_session,
-                )
-                .ok_or(WsError::QuotaExceeded)?;
-            crate::Pin::Pending(dns, slot)
+            crate::Pin::Pending(dns)
         } else {
             let addr = resolve(&origin, target, resolver.unwrap_or(&SystemDnsResolver))?;
             crate::Pin::Ready(addr)
@@ -215,16 +204,19 @@ impl WsExecutor {
         let id = WsChannelId(self.next_id);
         self.next_id = self.next_id.checked_add(1).ok_or(WsError::QuotaExceeded)?;
 
-        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(TransportCancel::default());
         let buffers = Arc::new(Mutex::new(ChannelBuffers::new()));
         let worker_cancelled = Arc::clone(&cancelled);
+        let worker_slot = Arc::clone(&slot);
         let worker_buffers = Arc::clone(&buffers);
         let limits = self.limits;
 
         std::thread::Builder::new()
             .name("wasos-ws".to_owned())
             .spawn(move || {
-                if worker_cancelled.load(Ordering::Acquire) {
+                let _slot = worker_slot;
+                let _finish = worker_cancelled.finish_on_drop();
+                if worker_cancelled.is_cancelled() {
                     return;
                 }
                 let mut conn = match pin
@@ -236,10 +228,10 @@ impl WsExecutor {
                         _ => WsError::TransportFailed,
                     })
                     .and_then(|pinned| {
-                        if worker_cancelled.load(Ordering::Acquire) {
+                        if worker_cancelled.is_cancelled() {
                             return Err(WsError::Cancelled);
                         }
-                        transport.connect(pinned, &url, limits, &worker_cancelled)
+                        transport.connect_cancellable(pinned, &url, limits, &worker_cancelled)
                     }) {
                     Ok(c) => c,
                     Err(err) => {
@@ -251,7 +243,7 @@ impl WsExecutor {
                 };
 
                 let mut pending_rx: Option<WsMessage> = None;
-                while !worker_cancelled.load(Ordering::Acquire) {
+                while !worker_cancelled.is_cancelled() {
                     let mut did_work = false;
 
                     // 1. Vaciar un mensaje de salida (TX)
@@ -310,7 +302,11 @@ impl WsExecutor {
                         std::thread::sleep(Duration::from_millis(5));
                     }
                 }
-                conn.close();
+                // Revocation has already shut down the transport. Do not emit
+                // a WebSocket close frame on a revoked channel.
+                if !worker_cancelled.is_cancelled() {
+                    conn.close();
+                }
             })
             .map_err(|_| WsError::TransportFailed)?;
 
@@ -321,6 +317,7 @@ impl WsExecutor {
                 origin,
                 generation,
                 cancelled,
+                _slot: slot,
                 buffers,
             },
         );

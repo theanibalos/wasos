@@ -1,4 +1,5 @@
 //! Cliente HTTP/1.1 sobre TLS real (`rustls` + `aws-lc-rs`) para WasOS.
+mod connect_cancel;
 mod ranges;
 mod route;
 pub use ranges::{
@@ -23,7 +24,7 @@ use std::time::Duration;
 use wasos_protocol::{
     BlockError, DownloadResult, FetchError, FetchLimits, FetchMethod, FetchRequest,
     FetchResponseMeta, FetchTransport, HttpsError, HttpsLimits, NetError, NetMethod, NetRequest,
-    NetResponse, NetTransport, NetUrl, Provider, SessionId,
+    NetResponse, NetTransport, NetUrl, Provider, SessionId, TransportCancel,
 };
 
 pub const HTTPS_PROVIDER_ID: u64 = 11;
@@ -649,6 +650,35 @@ impl FetchTransport for OwnedFetchTransport {
         fetch_limits: FetchLimits,
         cancelled: &AtomicBool,
     ) -> Result<(u16, Option<String>, Vec<u8>), FetchError> {
+        self.send_inner(resolved, req, fetch_limits, cancelled, None)
+    }
+
+    fn send_fetch_cancellable(
+        &self,
+        resolved: SocketAddr,
+        req: &FetchRequest,
+        fetch_limits: FetchLimits,
+        cancelled: &TransportCancel,
+    ) -> Result<(u16, Option<String>, Vec<u8>), FetchError> {
+        self.send_inner(
+            resolved,
+            req,
+            fetch_limits,
+            cancelled.flag(),
+            Some(cancelled),
+        )
+    }
+}
+
+impl OwnedFetchTransport {
+    fn send_inner(
+        &self,
+        resolved: SocketAddr,
+        req: &FetchRequest,
+        fetch_limits: FetchLimits,
+        cancelled: &AtomicBool,
+        interrupt: Option<&TransportCancel>,
+    ) -> Result<(u16, Option<String>, Vec<u8>), FetchError> {
         if cancelled.load(Ordering::Acquire) {
             return Err(FetchError::Cancelled);
         }
@@ -664,7 +694,7 @@ impl FetchTransport for OwnedFetchTransport {
             if !resolved.ip().is_loopback() {
                 return Err(FetchError::BlockedDestination);
             }
-            let mut tcp = TcpStream::connect_timeout(&resolved, timeout)
+            let mut tcp = connect_cancel::connect(resolved, timeout, cancelled, interrupt)
                 .map_err(|_| FetchError::TransportFailed)?;
             tcp.set_read_timeout(Some(timeout))
                 .map_err(|_| FetchError::TransportFailed)?;
@@ -687,7 +717,7 @@ impl FetchTransport for OwnedFetchTransport {
                 HttpsClient::new(&refs, self.limits).map_err(|_| FetchError::TransportFailed)?;
             let server_name = ServerName::try_from(req.url.host().to_owned())
                 .map_err(|_| FetchError::TransportFailed)?;
-            let tcp = TcpStream::connect_timeout(&resolved, timeout)
+            let tcp = connect_cancel::connect(resolved, timeout, cancelled, interrupt)
                 .map_err(|_| FetchError::TransportFailed)?;
             tcp.set_read_timeout(Some(timeout))
                 .map_err(|_| FetchError::TransportFailed)?;
