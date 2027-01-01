@@ -1,9 +1,39 @@
 use wasos_protocol::AbiError;
 
 const IMPORTS: &str = r#"
-    (import "wasos_v0" "gpu_create_texture" (func $create (param i32 i32 i32) (result i32)))
-    (import "wasos_v0" "gpu_write_texture" (func $write (param i32 i32 i32 i32) (result i32)))
-    (import "wasos_v0" "gpu_create_texture_pipeline" (func $pipeline (param i32 i32 i32 i32 i32) (result i32)))
+    (import "wasos_v1" "gpu_create" (func $gpu_create (param i32 i32 i32) (result i64)))
+    (import "wasos_v1" "gpu_write" (func $gpu_write (param i64 i64 i32 i32 i32 i32) (result i32)))
+"#;
+
+const GPU_HELPERS: &str = r#"
+    (func $create (param $w i32) (param $h i32) (param $fmt i32) (result i32)
+        (i32.store (i32.const 8192) (local.get $w))
+        (i32.store (i32.const 8196) (local.get $h))
+        (i32.store (i32.const 8200) (local.get $fmt))
+        (i32.wrap_i64 (call $gpu_create (i32.const 2) (i32.const 8192) (i32.const 12))))
+    (func $write (param $h i32) (param $bpr i32) (param $ptr i32) (param $len i32) (result i32)
+        (i32.store (i32.const 8192) (local.get $bpr))
+        (call $gpu_write (i64.extend_i32_s (local.get $h)) (i64.const 0) (local.get $ptr) (local.get $len) (i32.const 8192) (i32.const 4)))
+    (func $pipeline (param $sh i32) (param $lay i32) (param $fl i32) (param $p_ptr i32) (param $cnt i32) (result i32)
+        (i32.store (i32.const 8192) (local.get $sh))
+        (i32.store (i32.const 8196) (local.get $lay))
+        (i32.store (i32.const 8200) (local.get $fl))
+        (i32.store (i32.const 8204) (local.get $cnt))
+        (memory.copy (i32.const 8208) (local.get $p_ptr) (i32.mul (local.get $cnt) (i32.const 4)))
+        (i32.wrap_i64 (call $gpu_create (i32.const 7) (i32.const 8192) (i32.add (i32.const 16) (i32.mul (local.get $cnt) (i32.const 4))))))
+"#;
+
+const GPU_EXTRA_HELPERS: &str = r#"
+    (func $shader (param $ptr i32) (param $len i32) (result i32)
+        (i32.wrap_i64 (call $gpu_create (i32.const 5) (local.get $ptr) (local.get $len))))
+    (func $buffer (param $usage i32) (param $size i32) (result i32)
+        (i32.store (i32.const 8192) (local.get $usage))
+        (i32.store (i32.const 8196) (local.get $size))
+        (i32.wrap_i64 (call $gpu_create (i32.const 1) (i32.const 8192) (i32.const 8))))
+    (func $upload (param $h i32) (param $off i32) (param $ptr i32) (param $len i32) (result i32)
+        (call $gpu_write (i64.extend_i32_s (local.get $h)) (i64.extend_i32_u (local.get $off)) (local.get $ptr) (local.get $len) (i32.const 0) (i32.const 0)))
+    (func $submit (param $ptr i32) (param $len i32) (result i32)
+        (i32.wrap_i64 (call $gpu_submit (local.get $ptr) (local.get $len) (i32.const 0))))
 "#;
 
 const WGSL: &str = r#"
@@ -31,11 +61,10 @@ fn video() -> Vec<u8> {
         .map(|b| format!("\\{b:02x}"))
         .collect();
     wat::parse_str(format!(r#"(module {IMPORTS}
-        (import "wasos_v0" "gpu_create_shader" (func $shader (param i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_create_buffer" (func $buffer (param i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_write_buffer" (func $upload (param i32 i32 i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_submit" (func $submit (param i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_submit" (func $gpu_submit (param i32 i32 i32) (result i64)))
         (memory (export "memory") 1)
+        {GPU_HELPERS}
+        {GPU_EXTRA_HELPERS}
         (data (i32.const 16) "\4c\4c\4c\4c\54\ff")
         ;; SetPipeline, SetVertexBuffer, Draw. Los handles se rellenan en init.
         (data (i32.const 4096) "\82\17\00\02\00\00\00\00\03\00\00\00\00\00\00\00\00\06\03\00\00\01\00\00\00\00")
@@ -105,6 +134,7 @@ fn gpu_wasm_texture_oob_attack() {
     assert!(before[0] >= 253);
     let attack = wat::parse_str(format!(r#"(module {IMPORTS}
         (memory (export "memory") 1 1)
+        {GPU_HELPERS}
         (func (export "wasos_init") (param i32 i32))
         (func $expect (param i32 i32)
             (if (i32.ne (local.get 0) (local.get 1)) (then unreachable)))
@@ -112,13 +142,14 @@ fn gpu_wasm_texture_oob_attack() {
             (local.set $t (call $create (i32.const 1) (i32.const 1) (i32.const 1)))
             (call $expect (call $create (i32.const 4096) (i32.const 4096) (i32.const 1)) (i32.const -4))
             (call $expect (call $create (i32.const 1) (i32.const 1) (i32.const 257)) (i32.const -1))
-            (call $expect (call $write (local.get $t) (i32.const 4) (i32.const 65533) (i32.const 4)) (i32.const -2))
-            (call $expect (call $write (local.get $t) (i32.const 4) (i32.const -1) (i32.const 4)) (i32.const -2))
-            (call $expect (call $write (local.get $t) (i32.const 4) (i32.const 0) (i32.const -1)) (i32.const -2))
+            (call $expect (call $write (local.get $t) (i32.const 4) (i32.const 65533) (i32.const 4)) (i32.const -10))
+            (call $expect (call $write (local.get $t) (i32.const 4) (i32.const -1) (i32.const 4)) (i32.const -10))
+            (call $expect (call $write (local.get $t) (i32.const 4) (i32.const 0) (i32.const -1)) (i32.const -1))
             (call $expect (call $write (i32.const 0) (i32.const 4) (i32.const 0) (i32.const 4)) (i32.const -1))
-            ;; El primer handle del servicio pertenece a la víctima.
-            (call $expect (call $write (i32.const 1) (i32.const 2) (i32.const 0) (i32.const 4)) (i32.const -5))
-            (call $expect (call $pipeline (i32.const 1) (i32.const 1) (i32.const 0) (i32.const 65525) (i32.const 3)) (i32.const -2))
+            ;; El primer handle del servicio pertenece a la víctima (no está en v1_handles del atacante -> InvalidArg -1).
+            (call $expect (call $write (i32.const 1) (i32.const 2) (i32.const 0) (i32.const 4)) (i32.const -1))
+            ;; Descriptor OOB en gpu_create(TexturePipeline) -> MemoryFault (-10).
+            (call $expect (i32.wrap_i64 (call $gpu_create (i32.const 7) (i32.const 65525) (i32.const 28))) (i32.const -10))
             (call $expect (call $pipeline (i32.const 1) (i32.const 1) (i32.const 0) (i32.const 0) (i32.const 2)) (i32.const -1))
             (call $expect (call $write (local.get $t) (i32.const 4) (i32.const 65532) (i32.const 4)) (i32.const 0))))"#)).unwrap();
     let app = host.spawn_abi_app(attacker.id(), &attack, 2, 2).unwrap();
@@ -141,6 +172,7 @@ fn gpu_wasm_texture_oob_attack() {
     let trap = wat::parse_str(format!(
         r#"(module {IMPORTS}
         (memory (export "memory") 1)
+        {GPU_HELPERS}
         (func (export "wasos_init") (param i32 i32)
             (drop (call $create (i32.const 2) (i32.const 2) (i32.const 1)))
             unreachable)
@@ -153,7 +185,7 @@ fn gpu_wasm_texture_oob_attack() {
     );
     assert_eq!(host.gpu_stats().unwrap().total_vram_bytes, 0);
     let bad = wat::parse_str(
-        r#"(module (import "wasos_v0" "gpu_create_texture" (func (param i32) (result i32))))"#,
+        r#"(module (import "wasos_v1" "gpu_create" (func (param i32) (result i32))))"#,
     )
     .unwrap();
     assert_eq!(
@@ -212,11 +244,10 @@ struct VsOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
     let wgsl = WGSL_UV.replace('\n', " ");
     let wasm = wat::parse_str(format!(
         r#"(module {IMPORTS}
-        (import "wasos_v0" "gpu_create_shader" (func $shader (param i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_create_buffer" (func $buffer (param i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_write_buffer" (func $upload (param i32 i32 i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_submit" (func $submit (param i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_submit" (func $gpu_submit (param i32 i32 i32) (result i64)))
         (memory (export "memory") 1)
+        {GPU_HELPERS}
+        {GPU_EXTRA_HELPERS}
         ;; 2x2 RGBA cuadrantes: TL=rojo, TR=verde, BL=azul, BR=blanco
         (data (i32.const 16) "\ff\00\00\ff\00\ff\00\ff\00\00\ff\ff\ff\ff\ff\ff")
         ;; Comandos: SetPipeline(0x02), SetVertexBuffer(0x03), SetUniformBuffer(0x04), Draw(0x06)
@@ -297,10 +328,10 @@ fn gpu_uv_binding_attack() {
     // 1) Stride insuficiente: Pos3Uv2 requiere 20 bytes/vértice (3 vértices = 60 bytes), pero buffer solo tiene 48 bytes.
     let stride_wasm = wat::parse_str(format!(
         r#"(module {IMPORTS}
-        (import "wasos_v0" "gpu_create_shader" (func $shader (param i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_create_buffer" (func $buffer (param i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_submit" (func $submit (param i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_submit" (func $gpu_submit (param i32 i32 i32) (result i64)))
         (memory (export "memory") 1)
+        {GPU_HELPERS}
+        {GPU_EXTRA_HELPERS}
         (data (i32.const 4096) "\82\17\00\02\00\00\00\00\03\00\00\00\00\00\00\00\00\06\03\00\00\01\00\00\00\00")
         (data (i32.const 256) "{wgsl}")
         (func $expect (param i32 i32) (if (i32.ne (local.get 0) (local.get 1)) (then unreachable)))
@@ -310,7 +341,7 @@ fn gpu_uv_binding_attack() {
                 (i32.const 3) (i32.const 0) (i32.const 0) (i32.const 1)))
             (i32.store (i32.const 4109) (call $buffer (i32.const 1) (i32.const 48))))
         (func (export "wasos_frame") (param i32)
-            ;; Rechazado antes de enviar comandos (InvalidArgument -> -1).
+            ;; Rechazado antes de enviar comandos (InvalidArg -> -1).
             (call $expect (call $submit (i32.const 4096) (i32.const 26)) (i32.const -1))))"#,
         wgsl.len()
     ))
@@ -319,15 +350,17 @@ fn gpu_uv_binding_attack() {
     // 2) Plano ajeno: atacante en otra sesión intenta enlazar el handle 1 de la víctima.
     let cross_wasm = wat::parse_str(format!(
         r#"(module {IMPORTS}
-        (import "wasos_v0" "gpu_create_shader" (func $shader (param i32 i32) (result i32)))
         (memory (export "memory") 1)
+        {GPU_HELPERS}
+        (func $shader (param $ptr i32) (param $len i32) (result i32)
+            (i32.wrap_i64 (call $gpu_create (i32.const 5) (local.get $ptr) (local.get $len))))
         (data (i32.const 0) "\01\00\00\00")
         (data (i32.const 256) "{wgsl}")
         (func $expect (param i32 i32) (if (i32.ne (local.get 0) (local.get 1)) (then unreachable)))
         (func (export "wasos_init") (param i32 i32))
         (func (export "wasos_frame") (param i32)
             (call $expect (call $pipeline (call $shader (i32.const 256) (i32.const {}))
-                (i32.const 3) (i32.const 0) (i32.const 0) (i32.const 1)) (i32.const -5))))"#,
+                (i32.const 3) (i32.const 0) (i32.const 0) (i32.const 1)) (i32.const -2))))"#,
         wgsl.len()
     ))
     .unwrap();

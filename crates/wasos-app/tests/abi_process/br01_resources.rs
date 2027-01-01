@@ -68,15 +68,72 @@ fn sample_resource_payload(len: usize) -> Vec<u8> {
 fn resource_probe_wasm() -> Vec<u8> {
     wat::parse_str(
             r#"(module
-                (import "wasos_v0" "resource_info" (func $info (param i32 i32) (result i32)))
-                (import "wasos_v0" "resource_read_start" (func $start (param i64 i64 i32) (result i64)))
-                (import "wasos_v0" "resource_read_poll" (func $poll (param i64 i32 i32) (result i32)))
-                (import "wasos_v0" "resource_read_cancel" (func $cancel (param i64) (result i32)))
-                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_cancel" (func $cancel (param i64) (result i32)))
+                (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
 
                 (memory (export "memory") 1)
                 (global $res_id (mut i64) (i64.const 0))
                 (global $req_id (mut i64) (i64.const 0))
+                (global $next_req (mut i64) (i64.const 1))
+
+                (func $info (param $idx i32) (param $out i32) (result i32)
+                    (local $req i64)
+                    (local.set $req (global.get $next_req))
+                    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+                    (i64.store (i32.const 8192) (local.get $req))
+                    (i32.store16 (i32.const 8200) (i32.const 10))
+                    (i64.store (i32.const 8224) (i64.extend_i32_u (local.get $idx)))
+                    (i32.store (i32.const 8248) (local.get $out))
+                    (i32.store (i32.const 8252) (i32.const 16))
+                    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -1)))
+                    )
+                    (if (i32.le_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -5)))
+                    )
+                    (if (i32.ne (i32.load (i32.const 8328)) (i32.const 0))
+                        (then (return (i32.load (i32.const 8328))))
+                    )
+                    (i32.wrap_i64 (i64.load (i32.const 8336)))
+                )
+
+                (func $start (param $res i64) (param $off i64) (param $len i32) (result i64)
+                    (local $req i64)
+                    (local.set $req (global.get $next_req))
+                    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+                    (i64.store (i32.const 8192) (local.get $req))
+                    (i32.store16 (i32.const 8200) (i32.const 11))
+                    (i64.store (i32.const 8208) (local.get $res))
+                    (i64.store (i32.const 8216) (local.get $off))
+                    (i64.store (i32.const 8224) (i64.extend_i32_u (local.get $len)))
+                    (i32.store (i32.const 8248) (i32.const 256))
+                    (i32.store (i32.const 8252) (local.get $len))
+                    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                        (then (return (i64.const -1)))
+                    )
+                    (if (i32.gt_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                        (then
+                            (if (i32.ne (i32.load (i32.const 8328)) (i32.const 0))
+                                (then (return (i64.extend_i32_s (i32.load (i32.const 8328)))))
+                            )
+                        )
+                    )
+                    (local.get $req)
+                )
+
+                (func $poll (param $req i64) (param $out i32) (param $cap i32) (result i32)
+                    (if (i32.le_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const 0)))
+                    )
+                    (if (i32.ne (i32.load (i32.const 8328)) (i32.const 0))
+                        (then (return (i32.load (i32.const 8328))))
+                    )
+                    (i32.wrap_i64 (i64.load (i32.const 8336)))
+                )
 
                 (func $log_i64 (param $v i64)
                     (local $neg i32)
@@ -177,10 +234,10 @@ fn resource_probe_wasm() -> Vec<u8> {
                             unreachable
                         )
                     )
-                    ;; dt=6: poll de petición fija (req_id = 1) para probar referencia antigua
+                    ;; dt=6: intentar leer ResourceId(1) de generación previa
                     (if (i32.eq (local.get $dt) (i32.const 6))
                         (then
-                            (call $log_i64 (i64.extend_i32_s (call $poll (i64.const 1) (i32.const 256) (i32.const 16))))
+                            (call $log_i64 (call $start (i64.const 1) (i64.const 0) (i32.const 16)))
                         )
                     )
                 )
@@ -346,14 +403,14 @@ fn run_stale_and_quota_matrix(use_process: bool) {
     assert_eq!(r_start.logs[0], "1");
     assert_eq!(host.blocks_session_inflight(s1), Ok(1));
     let r_cancel = host.step_abi_app(s1, i1, 3, 20, vec![]).unwrap();
-    assert_eq!(r_cancel.logs, vec!["1"]);
+    assert_eq!(r_cancel.logs, vec!["0"]);
     assert_eq!(host.blocks_session_inflight(s1), Ok(0));
     let r_poll_after = host.step_abi_app(s1, i1, 2, 30, vec![]).unwrap();
-    assert_eq!(r_poll_after.logs, vec!["-8"]);
+    assert_eq!(r_poll_after.logs, vec!["-6"]);
     t1.release();
     host.close_tab(tab1).unwrap();
 
-    // 2. Bloque / raíz alterada -> HashMismatch (-3) y liberación de lectura en vuelo.
+    // 2. Bloque / raíz alterada -> InvalidArg (-1) y liberación de lectura en vuelo.
     let tab2 = host.open_tab(origin.clone()).unwrap();
     let s2 = host.tab_session(tab2).unwrap();
     let e2 = host
@@ -384,7 +441,7 @@ fn run_stale_and_quota_matrix(use_process: bool) {
         }
         thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(corrupt_rc, "-3", "bloque alterado debe devolver -3");
+    assert_eq!(corrupt_rc, "-1", "bloque alterado debe devolver -1");
     assert_eq!(host.blocks_session_inflight(s2), Ok(0));
     host.close_tab(tab2).unwrap();
 
@@ -416,7 +473,7 @@ fn run_stale_and_quota_matrix(use_process: bool) {
     match old_poll_res {
         Err(AbiError::WrongOwner) => {}
         Ok(rep) => assert!(
-            rep.logs[0] == "-8" || rep.logs[0] == "-7",
+            rep.logs[0] == "-3" || rep.logs[0] == "-13",
             "petición antigua en instancia previa debe fallar: {:?}",
             rep.logs
         ),
@@ -425,7 +482,7 @@ fn run_stale_and_quota_matrix(use_process: bool) {
     let i3_new = host.spawn_abi_app(s3, &wasm, 4, 4).unwrap();
     let r_stale = host.step_abi_app(s3, i3_new, 6, 30, vec![]).unwrap();
     assert!(
-        r_stale.logs[0] == "-8" || r_stale.logs[0] == "-7",
+        r_stale.logs[0] == "-3" || r_stale.logs[0] == "-13",
         "petición antigua debe fallar con NotFound/StaleGeneration: {:?}",
         r_stale.logs
     );
@@ -645,34 +702,50 @@ fn child_verified_resource_four_mib_pipeline() {
             )
             .unwrap();
             let module=wat::parse_str(r#"(module
-            (import "wasos_v0" "resource_info" (func $info (param i32 i32) (result i32)))
-            (import "wasos_v0" "resource_read_start" (func $start (param i64 i64 i32) (result i64)))
-            (import "wasos_v0" "resource_read_poll" (func $poll (param i64 i32 i32) (result i32)))
-            (memory (export "memory") 17)
+            (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+            (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+            (memory (export "memory") 65)
             (global $started (mut i32) (i32.const 0))
             (func (export "wasos_init") (param i32 i32))
             (func (export "wasos_frame") (param i32)
-                (local $i i32) (local $ptr i32) (local $n i32)
+                (local $i i32) (local $got i32) (local $cq i32) (local $rid i32) (local $buf i32)
                 (if (i32.eqz (global.get $started))
                     (then
-                        (if (i32.ne (call $info (i32.const 0) (i32.const 0)) (i32.const 1)) (then unreachable))
+                        (memory.fill (i32.const 512) (i32.const 0) (i32.const 64))
+                        (i64.store (i32.const 512) (i64.const 10))
+                        (i32.store16 (i32.const 520) (i32.const 10))
+                        (i32.store (i32.const 568) (i32.const 0))
+                        (i32.store (i32.const 572) (i32.const 16))
+                        (if (i32.ne (call $io_submit (i32.const 512) (i32.const 1)) (i32.const 1)) (then unreachable))
+                        (if (i32.ne (call $io_poll (i32.const 256) (i32.const 1)) (i32.const 1)) (then unreachable))
+                        (if (i32.ne (i32.load (i32.const 264)) (i32.const 0)) (then unreachable))
+                        (if (i64.ne (i64.load (i32.const 272)) (i64.const 1)) (then unreachable))
                         (loop $start_all
-                            (i64.store offset=16 (i32.mul (local.get $i) (i32.const 8))
-                                (call $start (i64.load (i32.const 0))
-                                (i64.extend_i32_u (i32.shl (local.get $i) (i32.const 20))) (i32.const 1048576)))
+                            (local.set $buf (i32.add (i32.const 65536) (i32.shl (local.get $i) (i32.const 20))))
+                            (memory.fill (i32.const 512) (i32.const 0) (i32.const 64))
+                            (i64.store (i32.const 512) (i64.extend_i32_u (i32.add (local.get $i) (i32.const 1))))
+                            (i32.store16 (i32.const 520) (i32.const 11))
+                            (i64.store (i32.const 528) (i64.load (i32.const 0)))
+                            (i64.store (i32.const 536) (i64.extend_i32_u (i32.shl (local.get $i) (i32.const 20))))
+                            (i64.store (i32.const 544) (i64.const 1048576))
+                            (i32.store (i32.const 568) (local.get $buf))
+                            (i32.store (i32.const 572) (i32.const 1048576))
+                            (if (i32.ne (call $io_submit (i32.const 512) (i32.const 1)) (i32.const 1)) (then unreachable))
                             (local.set $i (i32.add (local.get $i) (i32.const 1)))
                             (br_if $start_all (i32.lt_u (local.get $i) (i32.const 4))))
                         (global.set $started (i32.const 1)) return))
+                (local.set $got (call $io_poll (i32.const 256) (i32.const 4)))
+                (if (i32.lt_s (local.get $got) (i32.const 0)) (then unreachable))
                 (loop $poll_all
-                    (local.set $ptr (i32.add (i32.const 16) (i32.mul (local.get $i) (i32.const 8))))
-                    (if (i64.ne (i64.load (local.get $ptr)) (i64.const 0)) (then
-                        (local.set $n (call $poll (i64.load (local.get $ptr)) (i32.const 64) (i32.const 1048576)))
-                        (if (local.get $n) (then
-                            (if (i32.ne (local.get $n) (i32.const 1048576)) (then unreachable))
-                            (if (i32.ne (i32.load8_u (i32.const 1048639)) (i32.add (local.get $i) (i32.const 1))) (then unreachable))
-                            (i64.store (local.get $ptr) (i64.const 0))))))
-                    (local.set $i (i32.add (local.get $i) (i32.const 1)))
-                    (br_if $poll_all (i32.lt_u (local.get $i) (i32.const 4))))))"#).unwrap();
+                    (if (i32.lt_s (local.get $i) (local.get $got)) (then
+                        (local.set $cq (i32.add (i32.const 256) (i32.mul (local.get $i) (i32.const 32))))
+                        (if (i32.ne (i32.load (i32.add (local.get $cq) (i32.const 8))) (i32.const 0)) (then unreachable))
+                        (if (i64.ne (i64.load (i32.add (local.get $cq) (i32.const 16))) (i64.const 1048576)) (then unreachable))
+                        (local.set $rid (i32.wrap_i64 (i64.load (local.get $cq))))
+                        (local.set $buf (i32.add (i32.const 65536) (i32.shl (i32.sub (local.get $rid) (i32.const 1)) (i32.const 20))))
+                        (if (i32.ne (i32.load8_u (i32.add (local.get $buf) (i32.const 1048575))) (local.get $rid)) (then unreachable))
+                        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                        (br $poll_all))))))"#).unwrap();
             let inst = host.spawn_abi_app(session, &module, 4, 4).unwrap();
             let first = host.step_interactive_session(session, inst, surf, 16, 16);
             let reserved = host.blocks_session_reserved_bytes(session);

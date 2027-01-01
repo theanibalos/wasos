@@ -1986,15 +1986,36 @@ mod playback_tests {
     unix
 ))]
 mod wasm_media_tests {
+    use wasos_abi::AbiStatus;
     use wasos_protocol::{
-        AppRoute, AudioFormat, AudioSampleFormat, MEDIA_ABI_ERR_BAD_HANDLE,
-        MEDIA_ABI_ERR_INVALID_ARG, MEDIA_ABI_ERR_OOB, MEDIA_ABI_ERR_STALE_GEN,
-        MEDIA_ABI_ERR_UNAVAILABLE, MEDIA_ABI_FRAME_META_BYTES, MEDIA_ABI_INFO_BYTES, MEDIA_ABI_OK,
-        MEDIA_ABI_PENDING, MediaAbiFrameMeta, MediaAbiInfo, MediaBufferLease, MediaDecoderId,
-        MediaError, MediaFrameLeaseId, MediaGeneration, MediaLimits, MediaPixelFormat,
-        MediaPlaneLayout, MediaPollStatus, MediaTrackId, MediaTrackKind, MediaVideoFrame,
-        VerifiedOrigin,
+        AppRoute, AudioFormat, AudioSampleFormat, MEDIA_ABI_FRAME_META_BYTES, MEDIA_ABI_INFO_BYTES,
+        MediaAbiFrameMeta, MediaAbiInfo, MediaBufferLease, MediaDecoderId, MediaError,
+        MediaFrameLeaseId, MediaGeneration, MediaLimits, MediaPixelFormat, MediaPlaneLayout,
+        MediaPollStatus, MediaTrackId, MediaTrackKind, MediaVideoFrame, VerifiedOrigin,
     };
+
+    const MEDIA_V1_HELPERS: &str = r#"
+                (global $next_req (mut i64) (i64.const 1))
+                (func $m_open (param $src i64) (result i64)
+                    (local $req i64)
+                    (local.set $req (global.get $next_req))
+                    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+                    (i64.store (i32.const 8192) (local.get $req))
+                    (i32.store16 (i32.const 8200) (i32.const 40))
+                    (i64.store (i32.const 8208) (local.get $src))
+                    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                        (then (return (i64.const -1)))
+                    )
+                    (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+                        (then (return (i64.const -5)))
+                    )
+                    (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+                        (then (return (i64.extend_i32_s (i32.load (i32.const 8264)))))
+                    )
+                    (i64.load (i32.const 8272))
+                )
+    "#;
 
     fn compile(wat_src: &str) -> Vec<u8> {
         wat::parse_str(wat_src).unwrap()
@@ -2142,22 +2163,51 @@ mod wasm_media_tests {
         //   0..48: MediaAbiInfo
         //   64..96: MediaAbiFrameMeta
         //   128..160: etiqueta de log
+        let ok = AbiStatus::Ok.as_i32();
         let wasm = compile(&format!(
             r#"(module
-                (import "wasos_v0" "media_open" (func $m_open (param i64) (result i64)))
-                (import "wasos_v0" "media_info" (func $m_info (param i64 i32 i32) (result i32)))
-                (import "wasos_v0" "media_set_paused" (func $m_pause (param i64 i32) (result i32)))
-                (import "wasos_v0" "media_seek" (func $m_seek (param i64 i64) (result i32)))
-                (import "wasos_v0" "media_poll_frame" (func $m_poll (param i64 i32 i32) (result i32)))
-                (import "wasos_v0" "media_release_frame" (func $m_rel (param i64 i64 i64) (result i32)))
-                (import "wasos_v0" "media_close" (func $m_close (param i64) (result i32)))
-                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+                (import "wasos_v1" "media_ctrl" (func $media_ctrl (param i64 i32 i64 i32 i32) (result i32)))
+                (import "wasos_v1" "handle_close" (func $m_close (param i64) (result i32)))
+                (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
                 (memory (export "memory") 1)
                 (global $src i64 (i64.const {src_token}))
                 (global $handle (mut i64) (i64.const 0))
                 (global $step (mut i32) (i32.const 0))
                 (global $last_lease (mut i64) (i64.const 0))
                 (global $last_gen (mut i64) (i64.const 0))
+                {MEDIA_V1_HELPERS}
+                (func $m_info (param $h i64) (param $ptr i32) (param $cap i32) (result i32)
+                    (call $media_ctrl (local.get $h) (i32.const 1) (i64.const 0) (local.get $ptr) (local.get $cap))
+                )
+                (func $m_pause (param $h i64) (param $p i32) (result i32)
+                    (call $media_ctrl (local.get $h) (i32.const 2) (i64.extend_i32_s (local.get $p)) (i32.const 0) (i32.const 0))
+                )
+                (func $m_seek (param $h i64) (param $pos i64) (result i32)
+                    (local $req i64)
+                    (local.set $req (global.get $next_req))
+                    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+                    (i64.store (i32.const 8192) (local.get $req))
+                    (i32.store16 (i32.const 8200) (i32.const 43))
+                    (i64.store (i32.const 8208) (local.get $h))
+                    (i64.store (i32.const 8224) (local.get $pos))
+                    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -1)))
+                    )
+                    (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -5)))
+                    )
+                    (i32.load (i32.const 8264))
+                )
+                (func $m_poll (param $h i64) (param $ptr i32) (param $cap i32) (result i32)
+                    (call $media_ctrl (local.get $h) (i32.const 5) (i64.const 0) (local.get $ptr) (local.get $cap))
+                )
+                (func $m_rel (param $h i64) (param $lease i64) (param $gen i64) (result i32)
+                    (i64.store (i32.const 8320) (local.get $gen))
+                    (call $media_ctrl (local.get $h) (i32.const 6) (local.get $lease) (i32.const 8320) (i32.const 8))
+                )
                 (data (i32.const 128) "open_ok")
                 (data (i32.const 140) "info_ok")
                 (data (i32.const 152) "poll_ok")
@@ -2182,20 +2232,20 @@ mod wasm_media_tests {
                     (if (i32.eq (local.get $st) (i32.const 0)) (then
                         ;; Frame 0: leer info (reloj 0 ms) y sondear frame listo 0.
                         (local.set $rc (call $m_info (global.get $handle) (i32.const 0) (i32.const {MEDIA_ABI_INFO_BYTES})))
-                        (if (i32.ne (local.get $rc) (i32.const {MEDIA_ABI_OK})) (then unreachable))
+                        (if (i32.ne (local.get $rc) (i32.const {MEDIA_ABI_INFO_BYTES})) (then unreachable))
                         (drop (call $log (i32.const 140) (i32.const 7)))
                         (local.set $rc (call $m_poll (global.get $handle) (i32.const 64) (i32.const {MEDIA_ABI_FRAME_META_BYTES})))
-                        (if (i32.ne (local.get $rc) (i32.const {MEDIA_ABI_OK})) (then unreachable))
+                        (if (i32.ne (local.get $rc) (i32.const 1)) (then unreachable))
                         (global.set $last_lease (i64.load (i32.const 64)))
                         (global.set $last_gen (i64.load (i32.const 80)))
                         (drop (call $log (i32.const 152) (i32.const 7)))
-                        ;; Segundo sondeo sin liberar debe devolver PENDING.
+                        ;; Segundo sondeo sin liberar debe devolver Pending (0).
                         (local.set $rc (call $m_poll (global.get $handle) (i32.const 256) (i32.const {MEDIA_ABI_FRAME_META_BYTES})))
-                        (if (i32.ne (local.get $rc) (i32.const {MEDIA_ABI_PENDING})) (then unreachable))
+                        (if (i32.ne (local.get $rc) (i32.const 0)) (then unreachable))
                         (drop (call $log (i32.const 212) (i32.const 7)))
                         ;; Liberar lease 1.
                         (local.set $rc (call $m_rel (global.get $handle) (global.get $last_lease) (global.get $last_gen)))
-                        (if (i32.ne (local.get $rc) (i32.const {MEDIA_ABI_OK})) (then unreachable))
+                        (if (i32.ne (local.get $rc) (i32.const {ok})) (then unreachable))
                         (drop (call $log (i32.const 164) (i32.const 6)))
                         (return)
                     ))
@@ -2203,15 +2253,15 @@ mod wasm_media_tests {
                     (if (i32.eq (local.get $st) (i32.const 1)) (then
                         ;; Frame 1 (reloj PCM avanzado a 33 ms): consultar info + poll frame 33 ms + pause.
                         (local.set $rc (call $m_info (global.get $handle) (i32.const 0) (i32.const {MEDIA_ABI_INFO_BYTES})))
-                        (if (i32.ne (local.get $rc) (i32.const {MEDIA_ABI_OK})) (then unreachable))
+                        (if (i32.ne (local.get $rc) (i32.const {MEDIA_ABI_INFO_BYTES})) (then unreachable))
                         (if (i64.ne (i64.load (i32.const 24)) (i64.const 33)) (then unreachable))
                         (local.set $rc (call $m_poll (global.get $handle) (i32.const 64) (i32.const {MEDIA_ABI_FRAME_META_BYTES})))
-                        (if (i32.ne (local.get $rc) (i32.const {MEDIA_ABI_OK})) (then unreachable))
+                        (if (i32.ne (local.get $rc) (i32.const 1)) (then unreachable))
                         (if (i64.ne (i64.load (i32.const 72)) (i64.const 33)) (then unreachable))
                         (local.set $rc (call $m_rel (global.get $handle) (i64.load (i32.const 64)) (i64.load (i32.const 80))))
-                        (if (i32.ne (local.get $rc) (i32.const {MEDIA_ABI_OK})) (then unreachable))
+                        (if (i32.ne (local.get $rc) (i32.const {ok})) (then unreachable))
                         (local.set $rc (call $m_pause (global.get $handle) (i32.const 1)))
-                        (if (i32.ne (local.get $rc) (i32.const {MEDIA_ABI_OK})) (then unreachable))
+                        (if (i32.ne (local.get $rc) (i32.const {ok})) (then unreachable))
                         (drop (call $log (i32.const 200) (i32.const 8)))
                         (return)
                     ))
@@ -2219,13 +2269,13 @@ mod wasm_media_tests {
                     (if (i32.eq (local.get $st) (i32.const 2)) (then
                         ;; Frame 2: seek avanza generación y close libera GPU + audio.
                         (local.set $rc (call $m_seek (global.get $handle) (i64.const 500)))
-                        (if (i32.ne (local.get $rc) (i32.const {MEDIA_ABI_OK})) (then unreachable))
+                        (if (i32.ne (local.get $rc) (i32.const {ok})) (then unreachable))
                         (drop (call $log (i32.const 188) (i32.const 7)))
-                        ;; Liberar lease viejo tras seek devuelve STALE_GEN o BAD_HANDLE.
+                        ;; Liberar lease viejo tras seek devuelve STALE_GEN o INVALID_ARG.
                         (local.set $rc (call $m_rel (global.get $handle) (global.get $last_lease) (global.get $last_gen)))
                         (if (i32.ge_s (local.get $rc) (i32.const 0)) (then unreachable))
                         (local.set $rc (call $m_close (global.get $handle)))
-                        (if (i32.ne (local.get $rc) (i32.const {MEDIA_ABI_OK})) (then unreachable))
+                        (if (i32.ne (local.get $rc) (i32.const {ok})) (then unreachable))
                         (drop (call $log (i32.const 176) (i32.const 8)))
                         (return)
                     ))
@@ -2326,32 +2376,50 @@ mod wasm_media_tests {
         // 1. Sesión 2 intenta abrir la referencia opaca de sesión 1 y una ruta falsa en memoria.
         let path_bytes = b"/etc/passwd";
         let _ = path_bytes;
+        let ok = AbiStatus::Ok.as_i32();
+        let inv = AbiStatus::InvalidArg.as_i32();
+        let perm = AbiStatus::PermissionDenied.as_i32();
+        let not_found = AbiStatus::NotFound.as_i32();
+        let quota = AbiStatus::QuotaExceeded.as_i32();
+        let mem_fault = AbiStatus::MemoryFault.as_i32();
+        let stale = AbiStatus::StaleGeneration.as_i32();
+        let unavail = AbiStatus::Unavailable.as_i32();
         let wasm_atk = compile(&format!(
             r#"(module
-                (import "wasos_v0" "media_open" (func $m_open (param i64) (result i64)))
-                (import "wasos_v0" "media_info" (func $m_info (param i64 i32 i32) (result i32)))
-                (import "wasos_v0" "media_poll_frame" (func $m_poll (param i64 i32 i32) (result i32)))
-                (import "wasos_v0" "media_release_frame" (func $m_rel (param i64 i64 i64) (result i32)))
-                (import "wasos_v0" "media_close" (func $m_close (param i64) (result i32)))
+                (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+                (import "wasos_v1" "media_ctrl" (func $media_ctrl (param i64 i32 i64 i32 i32) (result i32)))
+                (import "wasos_v1" "handle_close" (func $m_close (param i64) (result i32)))
                 (memory (export "memory") 1)
+                {MEDIA_V1_HELPERS}
+                (func $m_info (param $h i64) (param $ptr i32) (param $cap i32) (result i32)
+                    (call $media_ctrl (local.get $h) (i32.const 1) (i64.const 0) (local.get $ptr) (local.get $cap))
+                )
+                (func $m_poll (param $h i64) (param $ptr i32) (param $cap i32) (result i32)
+                    (call $media_ctrl (local.get $h) (i32.const 5) (i64.const 0) (local.get $ptr) (local.get $cap))
+                )
+                (func $m_rel (param $h i64) (param $lease i64) (param $gen i64) (result i32)
+                    (i64.store (i32.const 8320) (local.get $gen))
+                    (call $media_ctrl (local.get $h) (i32.const 6) (local.get $lease) (i32.const 8320) (i32.const 8))
+                )
                 (data (i32.const 16) "/etc/passwd\00")
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_frame") (param i32)
-                    ;; Intentar abrir source_handle ajeno (de s1).
-                    (if (i64.ne (call $m_open (i64.const {src1})) (i64.const {MEDIA_ABI_ERR_BAD_HANDLE}))
+                    ;; Intentar abrir source_handle ajeno (de s1) -> PermissionDenied (-2).
+                    (if (i64.ne (call $m_open (i64.const {src1})) (i64.const {perm}))
                         (then unreachable))
-                    ;; Intentar pasar un puntero de ruta de memoria lineal como source_handle.
-                    (if (i64.ne (call $m_open (i64.const 16)) (i64.const {MEDIA_ABI_ERR_BAD_HANDLE}))
+                    ;; Intentar pasar un puntero de ruta de memoria lineal como source_handle -> InvalidArg (-1).
+                    (if (i64.ne (call $m_open (i64.const 16)) (i64.const {inv}))
                         (then unreachable))
                     ;; Intentar usar handle ajeno en info, poll, release y close.
                     (if (i32.ne (call $m_info (i64.const {pb1}) (i32.const 0) (i32.const {MEDIA_ABI_INFO_BYTES}))
-                        (i32.const {MEDIA_ABI_ERR_BAD_HANDLE})) (then unreachable))
+                        (i32.const {inv})) (then unreachable))
                     (if (i32.ne (call $m_poll (i64.const {pb1}) (i32.const 0) (i32.const {MEDIA_ABI_FRAME_META_BYTES}))
-                        (i32.const {MEDIA_ABI_ERR_BAD_HANDLE})) (then unreachable))
+                        (i32.const {inv})) (then unreachable))
                     (if (i32.ne (call $m_rel (i64.const {pb1}) (i64.const 1) (i64.const 1))
-                        (i32.const {MEDIA_ABI_ERR_BAD_HANDLE})) (then unreachable))
+                        (i32.const {inv})) (then unreachable))
                     (if (i32.ne (call $m_close (i64.const {pb1}))
-                        (i32.const {MEDIA_ABI_ERR_BAD_HANDLE})) (then unreachable))
+                        (i32.const {not_found})) (then unreachable))
                 )
             )"#
         ));
@@ -2362,14 +2430,40 @@ mod wasm_media_tests {
         // 2. Sesión 1 prueba memoria fuera de rango, capacidad insuficiente, stale gen tras seek y uso tras close.
         let wasm_bounds = compile(&format!(
             r#"(module
-                (import "wasos_v0" "media_open" (func $m_open (param i64) (result i64)))
-                (import "wasos_v0" "media_info" (func $m_info (param i64 i32 i32) (result i32)))
-                (import "wasos_v0" "media_poll_frame" (func $m_poll (param i64 i32 i32) (result i32)))
-                (import "wasos_v0" "media_seek" (func $m_seek (param i64 i64) (result i32)))
-                (import "wasos_v0" "media_release_frame" (func $m_rel (param i64 i64 i64) (result i32)))
-                (import "wasos_v0" "media_close" (func $m_close (param i64) (result i32)))
+                (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+                (import "wasos_v1" "media_ctrl" (func $media_ctrl (param i64 i32 i64 i32 i32) (result i32)))
+                (import "wasos_v1" "handle_close" (func $m_close (param i64) (result i32)))
                 (memory (export "memory") 1)
                 (global $h (mut i64) (i64.const 0))
+                {MEDIA_V1_HELPERS}
+                (func $m_info (param $h i64) (param $ptr i32) (param $cap i32) (result i32)
+                    (call $media_ctrl (local.get $h) (i32.const 1) (i64.const 0) (local.get $ptr) (local.get $cap))
+                )
+                (func $m_poll (param $h i64) (param $ptr i32) (param $cap i32) (result i32)
+                    (call $media_ctrl (local.get $h) (i32.const 5) (i64.const 0) (local.get $ptr) (local.get $cap))
+                )
+                (func $m_seek (param $h i64) (param $pos i64) (result i32)
+                    (local $req i64)
+                    (local.set $req (global.get $next_req))
+                    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+                    (i64.store (i32.const 8192) (local.get $req))
+                    (i32.store16 (i32.const 8200) (i32.const 43))
+                    (i64.store (i32.const 8208) (local.get $h))
+                    (i64.store (i32.const 8224) (local.get $pos))
+                    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -1)))
+                    )
+                    (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -5)))
+                    )
+                    (i32.load (i32.const 8264))
+                )
+                (func $m_rel (param $h i64) (param $lease i64) (param $gen i64) (result i32)
+                    (i64.store (i32.const 8320) (local.get $gen))
+                    (call $media_ctrl (local.get $h) (i32.const 6) (local.get $lease) (i32.const 8320) (i32.const 8))
+                )
                 (func (export "wasos_init") (param i32 i32)
                     (local $handle i64)
                     (local.set $handle (call $m_open (i64.const {src1})))
@@ -2379,32 +2473,32 @@ mod wasm_media_tests {
                 (func (export "wasos_frame") (param i32)
                     (local $lease i64)
                     (local $gen i64)
-                    ;; OOB en media_info y media_poll_frame.
+                    ;; OOB en media_info y media_poll_frame -> MemoryFault (-10).
                     (if (i32.ne (call $m_info (global.get $h) (i32.const 65520) (i32.const {MEDIA_ABI_INFO_BYTES}))
-                        (i32.const {MEDIA_ABI_ERR_OOB})) (then unreachable))
+                        (i32.const {mem_fault})) (then unreachable))
                     (if (i32.ne (call $m_poll (global.get $h) (i32.const -4) (i32.const {MEDIA_ABI_FRAME_META_BYTES}))
-                        (i32.const {MEDIA_ABI_ERR_OOB})) (then unreachable))
-                    ;; Capacidad insuficiente.
+                        (i32.const {mem_fault})) (then unreachable))
+                    ;; Capacidad insuficiente -> QuotaExceeded (-4).
                     (if (i32.ne (call $m_info (global.get $h) (i32.const 0) (i32.const 8))
-                        (i32.const {MEDIA_ABI_ERR_INVALID_ARG})) (then unreachable))
+                        (i32.const {quota})) (then unreachable))
                     (if (i32.ne (call $m_poll (global.get $h) (i32.const 0) (i32.const 8))
-                        (i32.const {MEDIA_ABI_ERR_INVALID_ARG})) (then unreachable))
-                    ;; Obtener frame válido, hacer seek y comprobar STALE_GEN al liberar el lease anterior.
+                        (i32.const {quota})) (then unreachable))
+                    ;; Obtener frame válido (1 = Ready), hacer seek y comprobar STALE_GEN al liberar el lease anterior.
                     (if (i32.ne (call $m_poll (global.get $h) (i32.const 0) (i32.const {MEDIA_ABI_FRAME_META_BYTES}))
-                        (i32.const {MEDIA_ABI_OK})) (then unreachable))
+                        (i32.const 1)) (then unreachable))
                     (local.set $lease (i64.load (i32.const 0)))
                     (local.set $gen (i64.load (i32.const 16)))
                     (if (i32.ne (call $m_seek (global.get $h) (i64.const 100))
-                        (i32.const {MEDIA_ABI_OK})) (then unreachable))
+                        (i32.const {ok})) (then unreachable))
                     (if (i32.ne (call $m_rel (global.get $h) (local.get $lease) (local.get $gen))
-                        (i32.const {MEDIA_ABI_ERR_STALE_GEN})) (then unreachable))
-                    ;; Cerrar y denegar cualquier uso posterior.
+                        (i32.const {stale})) (then unreachable))
+                    ;; Cerrar y denegar cualquier uso posterior -> InvalidArg (-1).
                     (if (i32.ne (call $m_close (global.get $h))
-                        (i32.const {MEDIA_ABI_OK})) (then unreachable))
+                        (i32.const {ok})) (then unreachable))
                     (if (i32.ne (call $m_info (global.get $h) (i32.const 0) (i32.const {MEDIA_ABI_INFO_BYTES}))
-                        (i32.const {MEDIA_ABI_ERR_BAD_HANDLE})) (then unreachable))
+                        (i32.const {inv})) (then unreachable))
                     (if (i32.ne (call $m_poll (global.get $h) (i32.const 0) (i32.const {MEDIA_ABI_FRAME_META_BYTES}))
-                        (i32.const {MEDIA_ABI_ERR_BAD_HANDLE})) (then unreachable))
+                        (i32.const {inv})) (then unreachable))
                 )
             )"#
         ));
@@ -2412,7 +2506,7 @@ mod wasm_media_tests {
         host.step_abi_app(s1.id(), b_id, 16, 0, vec![]).unwrap();
         host.destroy_abi_app(s1.id(), b_id).unwrap();
 
-        // 3. Revocación explícita de fuente deniega reapertura.
+        // 3. Revocación explícita de fuente deniega reapertura -> PermissionDenied (-2).
         let pb2 = host
             .media_playback_open(s2.id(), nav2, 64, 64, Some(audio_fmt))
             .unwrap();
@@ -2420,11 +2514,13 @@ mod wasm_media_tests {
         assert!(host.media_revoke_source(s2.id(), src2));
         let wasm_revoked = compile(&format!(
             r#"(module
-                (import "wasos_v0" "media_open" (func $m_open (param i64) (result i64)))
+                (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
                 (memory (export "memory") 1)
+                {MEDIA_V1_HELPERS}
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_frame") (param i32)
-                    (if (i64.ne (call $m_open (i64.const {src2})) (i64.const {MEDIA_ABI_ERR_BAD_HANDLE}))
+                    (if (i64.ne (call $m_open (i64.const {src2})) (i64.const {perm}))
                         (then unreachable))
                 )
             )"#
@@ -2433,15 +2529,17 @@ mod wasm_media_tests {
         host.step_abi_app(s2.id(), r_id, 16, 0, vec![]).unwrap();
         host.destroy_abi_app(s2.id(), r_id).unwrap();
 
-        // 4. Ausencia del proveedor media devuelve UNAVAILABLE.
+        // 4. Ausencia del proveedor media devuelve Unavailable (-8).
         assert!(host.remove_media());
         let wasm_unavail = compile(&format!(
             r#"(module
-                (import "wasos_v0" "media_open" (func $m_open (param i64) (result i64)))
+                (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
                 (memory (export "memory") 1)
+                {MEDIA_V1_HELPERS}
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_frame") (param i32)
-                    (if (i64.ne (call $m_open (i64.const 1)) (i64.const {MEDIA_ABI_ERR_UNAVAILABLE}))
+                    (if (i64.ne (call $m_open (i64.const 1)) (i64.const {unavail}))
                         (then unreachable))
                 )
             )"#
@@ -2580,3 +2678,15 @@ mod stream_tests;
 ))]
 #[path = "media/reader_parity.rs"]
 mod reader_parity_tests;
+
+#[cfg(all(
+    unix,
+    feature = "abi",
+    feature = "https",
+    feature = "net",
+    feature = "media",
+    feature = "gpu",
+    feature = "nav"
+))]
+#[path = "media/red03.rs"]
+mod red03;

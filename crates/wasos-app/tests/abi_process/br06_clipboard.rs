@@ -3,14 +3,57 @@ use super::*;
 fn clipboard_probe_wasm() -> Vec<u8> {
     wat::parse_str(
             r#"(module
-                (import "wasos_v0" "input_poll" (func $poll (param i32) (result i32)))
-                (import "wasos_v0" "clipboard_read" (func $read (param i32 i32) (result i32)))
-                (import "wasos_v0" "clipboard_write" (func $write (param i32 i32) (result i32)))
-                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (import "wasos_v1" "input_poll" (func $poll (param i32) (result i32)))
+                (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+                (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
 
                 (memory (export "memory") 1)
                 (data (i32.const 1024) "copiado")
                 (data (i32.const 1040) "\ff\fe")
+                (global $next_req (mut i64) (i64.const 1))
+
+                (func $read (param $out_ptr i32) (param $out_cap i32) (result i32)
+                    (local $req i64)
+                    (local.set $req (global.get $next_req))
+                    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+                    (i64.store (i32.const 8192) (local.get $req))
+                    (i32.store16 (i32.const 8200) (i32.const 70))
+                    (i32.store (i32.const 8248) (local.get $out_ptr))
+                    (i32.store (i32.const 8252) (local.get $out_cap))
+                    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -1)))
+                    )
+                    (if (i32.le_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -5)))
+                    )
+                    (if (i32.ne (i32.load (i32.const 8328)) (i32.const 0))
+                        (then (return (i32.load (i32.const 8328))))
+                    )
+                    (i32.wrap_i64 (i64.load (i32.const 8336)))
+                )
+
+                (func $write (param $ptr i32) (param $len i32) (result i32)
+                    (local $req i64)
+                    (local.set $req (global.get $next_req))
+                    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+                    (i64.store (i32.const 8192) (local.get $req))
+                    (i32.store16 (i32.const 8200) (i32.const 71))
+                    (i32.store (i32.const 8240) (local.get $ptr))
+                    (i32.store (i32.const 8244) (local.get $len))
+                    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -1)))
+                    )
+                    (if (i32.le_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -5)))
+                    )
+                    (if (i32.ne (i32.load (i32.const 8328)) (i32.const 0))
+                        (then (return (i32.load (i32.const 8328))))
+                    )
+                    (i32.wrap_i64 (i64.load (i32.const 8336)))
+                )
 
                 (func $log_i32 (param $v i32)
                     (local $neg i32)
@@ -58,7 +101,7 @@ fn clipboard_probe_wasm() -> Vec<u8> {
                             (then br $drain)
                         )
                     )
-                    ;; dt=1: write "copiado" + second read (must deny -9)
+                    ;; dt=1: write "copiado" + second read (must deny -2)
                     (if (i32.eq (local.get $dt) (i32.const 1))
                         (then
                             (call $log_i32 (call $write (i32.const 1024) (i32.const 7)))
@@ -110,7 +153,7 @@ fn run_clip_gesture(use_process: bool) -> (Vec<String>, Vec<String>, Vec<String>
         .step_interactive_session_with_events(s, inst, surf, 1, 10, &click)
         .unwrap()
         .logs;
-    assert_eq!(r1, vec!["7", "-9"]);
+    assert_eq!(r1, vec!["7", "-2"]);
     assert_eq!(
         host.host_clipboard_text().unwrap().as_deref(),
         Some("copiado")
@@ -126,7 +169,7 @@ fn run_clip_gesture(use_process: bool) -> (Vec<String>, Vec<String>, Vec<String>
         .step_interactive_session_with_events(s, inst, surf, 2, 30, &click)
         .unwrap()
         .logs;
-    assert_eq!(r3, vec!["-6"]);
+    assert_eq!(r3, vec!["-8"]);
 
     host.shutdown();
     assert!(live_children().is_empty());
@@ -168,31 +211,31 @@ fn child_clipboard_replay_attack() {
             host.host_set_clipboard("seguro").unwrap();
             let inst = host.spawn_abi_app(s, &wasm, 4, 4).unwrap();
 
-            // Sin gesto en turno siguiente -> -9
+            // Sin gesto en turno siguiente -> -2 (PermissionDenied)
             let r_no_gesture = host
                 .step_interactive_session_with_events(s, inst, surf, 2, 10, &[])
                 .unwrap()
                 .logs;
-            assert_eq!(r_no_gesture, vec!["-9"]);
+            assert_eq!(r_no_gesture, vec!["-2"]);
 
-            // UTF-8 inválido -> -3 y no altera portapapeles
+            // UTF-8 inválido -> -1 (InvalidArg) y no altera portapapeles
             let r_bad_utf8 = host
                 .step_interactive_session_with_events(s, inst, surf, 3, 20, &click)
                 .unwrap()
                 .logs;
-            assert_eq!(r_bad_utf8, vec!["-3"]);
+            assert_eq!(r_bad_utf8, vec!["-1"]);
             assert_eq!(
                 host.host_clipboard_text().unwrap().as_deref(),
                 Some("seguro")
             );
 
-            // Diálogo del host activo -> -5
+            // Diálogo del host activo -> -2 (PermissionDenied)
             host.enter_host_dialog().unwrap();
             let r_dialog = host
                 .step_interactive_session_with_events(s, inst, surf, 2, 30, &click)
                 .unwrap()
                 .logs;
-            assert_eq!(r_dialog, vec!["-5"]);
+            assert_eq!(r_dialog, vec!["-2"]);
             assert_eq!(
                 host.host_clipboard_text().unwrap().as_deref(),
                 Some("seguro")

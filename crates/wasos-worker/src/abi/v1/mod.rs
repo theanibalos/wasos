@@ -1,7 +1,7 @@
 //! Implementación de la ABI `wasos_v1` (20 imports estándar + 2 opcionales de hilos).
 
 mod core_audio;
-mod gpu_media;
+pub(super) mod gpu_media;
 mod handles;
 mod io_queue;
 

@@ -35,32 +35,114 @@ mod fs_abi_tests {
     fn i32_log_wat(body: &str, data_section: &str) -> Vec<u8> {
         let src = format!(
             r#"(module
-  (import "wasos_v0" "input_poll" (func $input_poll (param i32) (result i32)))
-  (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
-  (import "wasos_v0" "fs_pick_open" (func $fs_pick_open (param i32) (result i64)))
-  (import "wasos_v0" "fs_read" (func $fs_read (param i64 i64 i32 i32) (result i32)))
-  (import "wasos_v0" "fs_write" (func $fs_write (param i64 i32 i32) (result i32)))
-  (import "wasos_v0" "fs_close" (func $fs_close (param i64) (result i32)))
+  (import "wasos_v1" "input_poll" (func $input_poll (param i32) (result i32)))
+  (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
+  (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+  (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+  (import "wasos_v1" "handle_close" (func $fs_close (param i64) (result i32)))
   (memory (export "memory") 1)
   {data_section}
   (global $saved_h (mut i64) (i64.const 0))
   (global $saved_w (mut i64) (i64.const 0))
-  ;; Escribe i32 con signo en decimal ASCII en [2048..) y lo envía a log.
-  (func $log_i32 (param $v i32)
+  (global $next_req (mut i64) (i64.const 1))
+  (func $fs_pick_open (param $rights i32) (result i64)
+    (local $req i64)
+    (local.set $req (global.get $next_req))
+    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+    (i64.store (i32.const 8192) (local.get $req))
+    (i32.store16 (i32.const 8200) (i32.const 1))
+    (i64.store (i32.const 8224) (i64.extend_i32_u (local.get $rights)))
+    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+      (then (return (i64.const -1)))
+    )
+    (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+      (then (return (i64.const -5)))
+    )
+    (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+      (then (return (i64.extend_i32_s (i32.load (i32.const 8264)))))
+    )
+    (i64.load (i32.const 8272))
+  )
+  (func $fs_read (param $h i64) (param $off i64) (param $out_ptr i32) (param $out_cap i32) (result i32)
+    (local $req i64)
+    (local.set $req (global.get $next_req))
+    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+    (i64.store (i32.const 8192) (local.get $req))
+    (i32.store16 (i32.const 8200) (i32.const 3))
+    (i64.store (i32.const 8208) (local.get $h))
+    (i64.store (i32.const 8216) (local.get $off))
+    (i32.store (i32.const 8248) (local.get $out_ptr))
+    (i32.store (i32.const 8252) (local.get $out_cap))
+    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -1)))
+    )
+    (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -5)))
+    )
+    (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+      (then (return (i32.load (i32.const 8264))))
+    )
+    (i32.wrap_i64 (i64.load (i32.const 8272)))
+  )
+  (func $fs_export (param $h i64) (param $ptr i32) (param $len i32) (result i32)
+    (local $req i64)
+    (local.set $req (global.get $next_req))
+    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+    (i64.store (i32.const 8192) (local.get $req))
+    (i32.store16 (i32.const 8200) (i32.const 4))
+    (i32.store16 (i32.const 8202) (i32.const 1))
+    (i64.store (i32.const 8208) (local.get $h))
+    (i32.store (i32.const 8240) (local.get $ptr))
+    (i32.store (i32.const 8244) (local.get $len))
+    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -1)))
+    )
+    (drop (call $io_poll (i32.const 8256) (i32.const 1)))
+    (if (i32.lt_s (i32.load (i32.const 8264)) (i32.const 0))
+      (then (return (i32.load (i32.const 8264))))
+    )
+    (i32.wrap_i64 (i64.load (i32.const 8272)))
+  )
+  (func $fs_write (param $h i64) (param $ptr i32) (param $len i32) (result i32)
+    (local $req i64)
+    (local.set $req (global.get $next_req))
+    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+    (i64.store (i32.const 8192) (local.get $req))
+    (i32.store16 (i32.const 8200) (i32.const 4))
+    (i64.store (i32.const 8208) (local.get $h))
+    (i32.store (i32.const 8240) (local.get $ptr))
+    (i32.store (i32.const 8244) (local.get $len))
+    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -1)))
+    )
+    (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -5)))
+    )
+    (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+      (then (return (i32.load (i32.const 8264))))
+    )
+    (i32.wrap_i64 (i64.load (i32.const 8272)))
+  )
+  ;; Escribe i64 con signo en decimal ASCII en [2048..) y lo envía a log.
+  (func $log_i64 (param $v i64)
     (local $neg i32)
-    (local $n i32)
+    (local $n i64)
     (local $pos i32)
     (local.set $pos (i32.const 2080))
-    (if (i32.lt_s (local.get $v) (i32.const 0))
+    (if (i64.lt_s (local.get $v) (i64.const 0))
       (then
         (local.set $neg (i32.const 1))
-        (local.set $n (i32.sub (i32.const 0) (local.get $v)))
+        (local.set $n (i64.sub (i64.const 0) (local.get $v)))
       )
       (else
         (local.set $n (local.get $v))
       )
     )
-    (if (i32.eqz (local.get $n))
+    (if (i64.eqz (local.get $n))
       (then
         (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
         (i32.store8 (local.get $pos) (i32.const 48))
@@ -68,10 +150,10 @@ mod fs_abi_tests {
       (else
         (block $done
           (loop $lp
-            (br_if $done (i32.eqz (local.get $n)))
+            (br_if $done (i64.eqz (local.get $n)))
             (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
-            (i32.store8 (local.get $pos) (i32.add (i32.const 48) (i32.rem_u (local.get $n) (i32.const 10))))
-            (local.set $n (i32.div_u (local.get $n) (i32.const 10)))
+            (i32.store8 (local.get $pos) (i32.add (i32.const 48) (i32.wrap_i64 (i64.rem_u (local.get $n) (i64.const 10)))))
+            (local.set $n (i64.div_u (local.get $n) (i64.const 10)))
             (br $lp)
           )
         )
@@ -84,6 +166,10 @@ mod fs_abi_tests {
       )
     )
     (drop (call $log (local.get $pos) (i32.sub (i32.const 2080) (local.get $pos))))
+  )
+  ;; Escribe i32 con signo en decimal ASCII en [2048..) y lo envía a log.
+  (func $log_i32 (param $v i32)
+    (call $log_i64 (i64.extend_i32_s (local.get $v)))
   )
   (func (export "wasos_init") (param i32 i32))
   (func (export "wasos_frame") (param $dt i32)
@@ -123,7 +209,7 @@ mod fs_abi_tests {
     (if (i32.eq (local.get $dt) (i32.const 1))
       (then
         (local.set $h (call $fs_pick_open (i32.const 0)))
-        (call $log_i32 (i32.wrap_i64 (local.get $h)))
+        (call $log_i64 (local.get $h))
         ;; Chunk 1: offset 0, cap 8 -> "hello-wa"
         (local.set $n (call $fs_read (local.get $h) (i64.const 0) (i32.const 512) (i32.const 8)))
         (call $log_i32 (local.get $n))
@@ -140,7 +226,7 @@ mod fs_abi_tests {
     (if (i32.eq (local.get $dt) (i32.const 2))
       (then
         (local.set $h (call $fs_pick_open (i32.const 1)))
-        (call $log_i32 (i32.wrap_i64 (local.get $h)))
+        (call $log_i64 (local.get $h))
         (call $log_i32 (call $fs_write (local.get $h) (i32.const 1024) (i32.const 9)))
         (call $log_i32 (call $fs_close (local.get $h)))
       )
@@ -148,8 +234,8 @@ mod fs_abi_tests {
     (if (i32.eq (local.get $dt) (i32.const 3))
       (then
         (local.set $h (call $fs_pick_open (i32.const 2)))
-        (call $log_i32 (i32.wrap_i64 (local.get $h)))
-        (call $log_i32 (call $fs_write (local.get $h) (i32.const 1056) (i32.const 6)))
+        (call $log_i64 (local.get $h))
+        (call $log_i32 (call $fs_export (local.get $h) (i32.const 1056) (i32.const 6)))
         (call $log_i32 (call $fs_close (local.get $h)))
       )
     )
@@ -179,16 +265,24 @@ mod fs_abi_tests {
             .unwrap();
         assert_eq!(
             r1.logs,
-            vec!["1", "8", "hello-wa", "13", "sos-fs-stream", "0", "0"]
+            vec![
+                "4294967296",
+                "8",
+                "hello-wa",
+                "13",
+                "sos-fs-stream",
+                "0",
+                "0"
+            ]
         );
 
         let r2 = host.step_abi_app(s1.id(), inst, 2, 20, vec![key]).unwrap();
-        assert_eq!(r2.logs, vec!["2", "9", "0"]);
+        assert_eq!(r2.logs, vec!["4294967297", "9", "0"]);
 
         let r3 = host
             .step_abi_app(s1.id(), inst, 3, 30, vec![click])
             .unwrap();
-        assert_eq!(r3.logs, vec!["3", "6", "0"]);
+        assert_eq!(r3.logs, vec!["4294967298", "6", "0"]);
 
         assert_eq!(
             std::fs::read(dir.path().join("out.txt")).unwrap(),
@@ -223,43 +317,43 @@ mod fs_abi_tests {
         let body = r#"
     (local $h i64)
     (drop (call $input_poll (i32.const 0)))
-    ;; dt=1: sin gesto previo -> -9
+    ;; dt=1: sin gesto previo -> -2 (PermissionDenied)
     (if (i32.eq (local.get $dt) (i32.const 1))
       (then
-        (call $log_i32 (i32.wrap_i64 (call $fs_pick_open (i32.const 0))))
+        (call $log_i64 (call $fs_pick_open (i32.const 0)))
       )
     )
-    ;; dt=2: evento MouseMove (no activación) -> -9
+    ;; dt=2: evento MouseMove (no activación) -> -2
     (if (i32.eq (local.get $dt) (i32.const 2))
       (then
-        (call $log_i32 (i32.wrap_i64 (call $fs_pick_open (i32.const 0))))
+        (call $log_i64 (call $fs_pick_open (i32.const 0)))
       )
     )
-    ;; dt=3: un solo MouseDown -> primera apertura OK (1), segunda -9 (one-shot)
+    ;; dt=3: un solo MouseDown -> primera apertura OK (4294967296), segunda -2 (one-shot)
     (if (i32.eq (local.get $dt) (i32.const 3))
       (then
         (local.set $h (call $fs_pick_open (i32.const 0)))
         (global.set $saved_h (local.get $h))
-        (call $log_i32 (i32.wrap_i64 (local.get $h)))
-        (call $log_i32 (i32.wrap_i64 (call $fs_pick_open (i32.const 0))))
+        (call $log_i64 (local.get $h))
+        (call $log_i64 (call $fs_pick_open (i32.const 0)))
       )
     )
     ;; dt=4: derechos inválidos (99) -> -1
     (if (i32.eq (local.get $dt) (i32.const 4))
       (then
-        (call $log_i32 (i32.wrap_i64 (call $fs_pick_open (i32.const 99))))
+        (call $log_i64 (call $fs_pick_open (i32.const 99)))
       )
     )
-    ;; dt=5: mismatch de derechos (host encoló Read, guest pide Write=1) -> -5
+    ;; dt=5: mismatch de derechos (host encoló Read, guest pide Write=1) -> -2
     (if (i32.eq (local.get $dt) (i32.const 5))
       (then
-        (call $log_i32 (i32.wrap_i64 (call $fs_pick_open (i32.const 1))))
+        (call $log_i64 (call $fs_pick_open (i32.const 1)))
       )
     )
-    ;; dt=6: cola vacía (cancelado) -> -8
+    ;; dt=6: cola vacía (cancelado) -> -6 (Canceled)
     (if (i32.eq (local.get $dt) (i32.const 6))
       (then
-        (call $log_i32 (i32.wrap_i64 (call $fs_pick_open (i32.const 0))))
+        (call $log_i64 (call $fs_pick_open (i32.const 0)))
       )
     )
     ;; dt=7: handles inválidos/falsos, offset negativo, OOB, escribir en Read
@@ -281,13 +375,13 @@ mod fs_abi_tests {
       (then
         (local.set $h (call $fs_pick_open (i32.const 1)))
         (global.set $saved_w (local.get $h))
-        (call $log_i32 (i32.wrap_i64 (local.get $h)))
+        (call $log_i64 (local.get $h))
         (call $log_i32 (call $fs_read (local.get $h) (i64.const 0) (i32.const 512) (i32.const 8)))
         (call $log_i32 (call $fs_write (local.get $h) (i32.const 65530) (i32.const 16)))
         (call $log_i32 (call $fs_write (local.get $h) (i32.const -1) (i32.const 4)))
       )
     )
-    ;; dt=9: tras nav_reload, saved_h y saved_w quedan revocados (-7)
+    ;; dt=9: tras nav_reload, saved_h y saved_w quedan revocados (-12 Closed)
     (if (i32.eq (local.get $dt) (i32.const 9))
       (then
         (call $log_i32 (call $fs_read (global.get $saved_h) (i64.const 0) (i32.const 512) (i32.const 8)))
@@ -295,17 +389,17 @@ mod fs_abi_tests {
         (call $log_i32 (call $fs_close (global.get $saved_h)))
       )
     )
-    ;; dt=10: sesión ajena intenta leer/cerrar token 1 -> -7
+    ;; dt=10: sesión ajena intenta leer/cerrar handle 4294967296 -> -1 / -3
     (if (i32.eq (local.get $dt) (i32.const 10))
       (then
-        (call $log_i32 (call $fs_read (i64.const 1) (i64.const 0) (i32.const 512) (i32.const 8)))
-        (call $log_i32 (call $fs_close (i64.const 1)))
+        (call $log_i32 (call $fs_read (i64.const 4294967296) (i64.const 0) (i32.const 512) (i32.const 8)))
+        (call $log_i32 (call $fs_close (i64.const 4294967296)))
       )
     )
     ;; dt=11: abrir handle sin cerrarlo (se limpiará al destruir instancia)
     (if (i32.eq (local.get $dt) (i32.const 11))
       (then
-        (call $log_i32 (i32.wrap_i64 (call $fs_pick_open (i32.const 0))))
+        (call $log_i64 (call $fs_pick_open (i32.const 0)))
       )
     )
 "#;
@@ -331,21 +425,21 @@ mod fs_abi_tests {
             .unwrap();
         // dt=1: sin gesto, no consume la cola
         let r = host.step_abi_app(s1.id(), inst1, 1, 1, vec![]).unwrap();
-        assert_eq!(r.logs, vec!["-9"]);
+        assert_eq!(r.logs, vec!["-2"]);
         assert_eq!(host.pending_picked_files(s1.id()), 1);
 
         // dt=2: MouseMove no activa gesto, no consume la cola
         let r = host
             .step_abi_app(s1.id(), inst1, 2, 2, vec![move_ev])
             .unwrap();
-        assert_eq!(r.logs, vec!["-9"]);
+        assert_eq!(r.logs, vec!["-2"]);
         assert_eq!(host.pending_picked_files(s1.id()), 1);
 
         // dt=3: un solo MouseDown -> primera apertura OK, segunda bloqueada
         let r = host
             .step_abi_app(s1.id(), inst1, 3, 3, vec![click])
             .unwrap();
-        assert_eq!(r.logs, vec!["1", "-9"]);
+        assert_eq!(r.logs, vec!["4294967296", "-2"]);
         assert_eq!(host.fs_stats().unwrap().active_grants, 1);
 
         // dt=4: derechos inválidos
@@ -360,20 +454,20 @@ mod fs_abi_tests {
         let r = host
             .step_abi_app(s1.id(), inst1, 5, 5, vec![click])
             .unwrap();
-        assert_eq!(r.logs, vec!["-5"]);
+        assert_eq!(r.logs, vec!["-2"]);
         assert_eq!(host.fs_stats().unwrap().active_grants, 1);
 
         // dt=6: cola vacía
         let r = host
             .step_abi_app(s1.id(), inst1, 6, 6, vec![click])
             .unwrap();
-        assert_eq!(r.logs, vec!["-8"]);
+        assert_eq!(r.logs, vec!["-3"]);
 
         // dt=7: handles inválidos/OOB/escribir en Read
         let r = host.step_abi_app(s1.id(), inst1, 7, 7, vec![]).unwrap();
         assert_eq!(
             r.logs,
-            vec!["-1", "-1", "-7", "-7", "-7", "-1", "-2", "-2", "-5"]
+            vec!["-1", "-1", "-1", "-1", "-3", "-2", "-10", "-10", "-2"]
         );
 
         // dt=8: abrir Write, rechazar lectura y OOB
@@ -382,18 +476,18 @@ mod fs_abi_tests {
         let r = host
             .step_abi_app(s1.id(), inst1, 8, 8, vec![click])
             .unwrap();
-        assert_eq!(r.logs, vec!["2", "-5", "-2", "-2"]);
+        assert_eq!(r.logs, vec!["4294967297", "-2", "-10", "-10"]);
         assert_eq!(host.fs_stats().unwrap().active_grants, 2);
 
-        // s2 no puede acceder al token 1 de s1
+        // s2 no puede acceder al handle 4294967296 de s1
         let r = host.step_abi_app(s2.id(), inst2, 10, 10, vec![]).unwrap();
-        assert_eq!(r.logs, vec!["-7", "-7"]);
+        assert_eq!(r.logs, vec!["-1", "-3"]);
 
         // nav_reload revoca inmediatamente ambos handles
         host.nav_reload(s1.id()).unwrap();
         assert_eq!(host.fs_stats().unwrap().active_grants, 0);
         let r = host.step_abi_app(s1.id(), inst1, 9, 11, vec![]).unwrap();
-        assert_eq!(r.logs, vec!["-7", "-7", "-7"]);
+        assert_eq!(r.logs, vec!["-12", "-12", "-12"]);
 
         // Destruir instancia libera handles abiertos sin cerrar
         host.queue_picked_file(s1.id(), dir.path(), "readonly.txt", FileRights::Read)
@@ -401,7 +495,7 @@ mod fs_abi_tests {
         let r = host
             .step_abi_app(s1.id(), inst1, 11, 12, vec![click])
             .unwrap();
-        assert_eq!(r.logs, vec!["3"]);
+        assert_eq!(r.logs, vec!["4294967298"]);
         assert_eq!(host.fs_stats().unwrap().active_grants, 1);
         host.destroy_abi_app(s1.id(), inst1).unwrap();
         assert_eq!(host.fs_stats().unwrap().active_grants, 0);
@@ -464,7 +558,7 @@ mod fs_abi_tests {
     (if (i32.eq (local.get $dt) (i32.const 1))
       (then
         (local.set $h (call $fs_pick_open (i32.const 0)))
-        (call $log_i32 (i32.wrap_i64 (local.get $h)))
+        (call $log_i64 (local.get $h))
         ;; Inicio
         (local.set $n (call $fs_read (local.get $h) (i64.const 0) (i32.const 512) (i32.const 12)))
         (call $log_i32 (local.get $n))
@@ -501,7 +595,7 @@ mod fs_abi_tests {
         assert_eq!(
             r.logs,
             vec![
-                "1",
+                "4294967296",
                 "12",
                 "HEAD-MARK-01",
                 "12",
@@ -570,25 +664,25 @@ mod fs_abi_tests {
       (then
         (local.set $h (call $fs_pick_open (i32.const 0)))
         (global.set $saved_h (local.get $h))
-        (call $log_i32 (i32.wrap_i64 (local.get $h)))
+        (call $log_i64 (local.get $h))
         ;; Desbordamiento i64/u64: offset extremo + cap > 0 -> -1 antes de E/S
         (call $log_i32 (call $fs_read (local.get $h) (i64.const 9223372036854775800) (i32.const 512) (i32.const 16)))
-        ;; Offset negativo -> -1
+        ;; Offset negativo -> -2 (PermissionDenied)
         (call $log_i32 (call $fs_read (local.get $h) (i64.const -5) (i32.const 512) (i32.const 8)))
-        ;; Destino OOB y suma ptr+cap overflow -> -2
+        ;; Destino OOB y suma ptr+cap overflow -> -10 (MemoryFault)
         (call $log_i32 (call $fs_read (local.get $h) (i64.const 0) (i32.const 65530) (i32.const 16)))
         (call $log_i32 (call $fs_read (local.get $h) (i64.const 0) (i32.const 2147483640) (i32.const 16)))
         ;; Lectura válida inicial antes de sustitución
         (call $log_i32 (call $fs_read (local.get $h) (i64.const 0) (i32.const 512) (i32.const 13)))
       )
     )
-    ;; dt=2: archivo sustituido por otro inodo -> EscapeDenied (-3)
+    ;; dt=2: archivo sustituido por otro inodo -> EscapeDenied -> PermissionDenied (-2)
     (if (i32.eq (local.get $dt) (i32.const 2))
       (then
         (call $log_i32 (call $fs_read (global.get $saved_h) (i64.const 0) (i32.const 512) (i32.const 13)))
       )
     )
-    ;; dt=3: token revocado por nav_reload -> -7
+    ;; dt=3: token revocado por nav_reload -> Closed (-12)
     (if (i32.eq (local.get $dt) (i32.const 3))
       (then
         (call $log_i32 (call $fs_read (global.get $saved_h) (i64.const 0) (i32.const 512) (i32.const 13)))
@@ -606,17 +700,17 @@ mod fs_abi_tests {
         let r1 = host
             .step_abi_app(s1.id(), inst, 1, 10, vec![click])
             .unwrap();
-        assert_eq!(r1.logs, vec!["1", "-1", "-1", "-2", "-2", "13"]);
+        assert_eq!(r1.logs, vec!["4294967296", "-11", "-2", "-10", "-10", "13"]);
 
         // Sustituir movie.mp4 por un archivo con distinto inodo.
         std::fs::rename(&decoy, &target).unwrap();
         let r2 = host.step_abi_app(s1.id(), inst, 2, 20, vec![]).unwrap();
-        assert_eq!(r2.logs, vec!["-3"]);
+        assert_eq!(r2.logs, vec!["-2"]);
 
         // Revocar por recarga de navegación.
         host.nav_reload(s1.id()).unwrap();
         let r3 = host.step_abi_app(s1.id(), inst, 3, 30, vec![]).unwrap();
-        assert_eq!(r3.logs, vec!["-7"]);
+        assert_eq!(r3.logs, vec!["-12"]);
 
         assert_eq!(host.fs_stats().unwrap().active_grants, 0);
         host.destroy_abi_app(s1.id(), inst).unwrap();
@@ -625,30 +719,93 @@ mod fs_abi_tests {
     fn async_picker_wat(body: &str) -> Vec<u8> {
         let src = format!(
             r#"(module
-  (import "wasos_v0" "input_poll" (func $input_poll (param i32) (result i32)))
-  (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
-  (import "wasos_v0" "fs_pick_open" (func $fs_pick_open (param i32) (result i64)))
-  (import "wasos_v0" "fs_pick_poll" (func $fs_pick_poll (result i64)))
-  (import "wasos_v0" "fs_pick_cancel" (func $fs_pick_cancel (result i32)))
-  (import "wasos_v0" "fs_read" (func $fs_read (param i64 i64 i32 i32) (result i32)))
-  (import "wasos_v0" "fs_close" (func $fs_close (param i64) (result i32)))
+  (import "wasos_v1" "input_poll" (func $input_poll (param i32) (result i32)))
+  (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
+  (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+  (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+  (import "wasos_v1" "io_cancel" (func $io_cancel (param i64) (result i32)))
+  (import "wasos_v1" "handle_close" (func $fs_close (param i64) (result i32)))
   (memory (export "memory") 1)
   (global $saved_h (mut i64) (i64.const 0))
-  (func $log_i32 (param $v i32)
+  (global $next_req (mut i64) (i64.const 1))
+  (global $pick_req_id (mut i64) (i64.const 0))
+  (func $fs_pick_open (param $rights i32) (result i64)
+    (local $req i64)
+    (local.set $req (global.get $next_req))
+    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+    (i64.store (i32.const 8192) (local.get $req))
+    (i32.store16 (i32.const 8200) (i32.const 1))
+    (i64.store (i32.const 8224) (i64.extend_i32_u (local.get $rights)))
+    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+      (then (return (i64.const -1)))
+    )
+    (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+      (then
+        (global.set $pick_req_id (local.get $req))
+        (return (i64.const 0))
+      )
+    )
+    (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+      (then (return (i64.extend_i32_s (i32.load (i32.const 8264)))))
+    )
+    (i64.load (i32.const 8272))
+  )
+  (func $fs_pick_poll (result i64)
+    (if (i32.gt_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+      (then
+        (global.set $pick_req_id (i64.const 0))
+        (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+          (then (return (i64.extend_i32_s (i32.load (i32.const 8264)))))
+        )
+        (return (i64.load (i32.const 8272)))
+      )
+    )
+    (if (i64.ne (global.get $pick_req_id) (i64.const 0))
+      (then (return (i64.const 0)))
+    )
+    (i64.const -3)
+  )
+  (func $fs_pick_cancel (result i32)
+    (call $io_cancel (global.get $pick_req_id))
+  )
+  (func $fs_read (param $h i64) (param $off i64) (param $out_ptr i32) (param $out_cap i32) (result i32)
+    (local $req i64)
+    (local.set $req (global.get $next_req))
+    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+    (i64.store (i32.const 8192) (local.get $req))
+    (i32.store16 (i32.const 8200) (i32.const 3))
+    (i64.store (i32.const 8208) (local.get $h))
+    (i64.store (i32.const 8216) (local.get $off))
+    (i32.store (i32.const 8248) (local.get $out_ptr))
+    (i32.store (i32.const 8252) (local.get $out_cap))
+    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -1)))
+    )
+    (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -5)))
+    )
+    (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+      (then (return (i32.load (i32.const 8264))))
+    )
+    (i32.wrap_i64 (i64.load (i32.const 8272)))
+  )
+  (func $log_i64 (param $v i64)
     (local $neg i32)
-    (local $n i32)
+    (local $n i64)
     (local $pos i32)
     (local.set $pos (i32.const 2080))
-    (if (i32.lt_s (local.get $v) (i32.const 0))
+    (if (i64.lt_s (local.get $v) (i64.const 0))
       (then
         (local.set $neg (i32.const 1))
-        (local.set $n (i32.sub (i32.const 0) (local.get $v)))
+        (local.set $n (i64.sub (i64.const 0) (local.get $v)))
       )
       (else
         (local.set $n (local.get $v))
       )
     )
-    (if (i32.eqz (local.get $n))
+    (if (i64.eqz (local.get $n))
       (then
         (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
         (i32.store8 (local.get $pos) (i32.const 48))
@@ -656,10 +813,10 @@ mod fs_abi_tests {
       (else
         (block $done
           (loop $lp
-            (br_if $done (i32.eqz (local.get $n)))
+            (br_if $done (i64.eqz (local.get $n)))
             (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
-            (i32.store8 (local.get $pos) (i32.add (i32.const 48) (i32.rem_u (local.get $n) (i32.const 10))))
-            (local.set $n (i32.div_u (local.get $n) (i32.const 10)))
+            (i32.store8 (local.get $pos) (i32.add (i32.const 48) (i32.wrap_i64 (i64.rem_u (local.get $n) (i64.const 10)))))
+            (local.set $n (i64.div_u (local.get $n) (i64.const 10)))
             (br $lp)
           )
         )
@@ -672,6 +829,9 @@ mod fs_abi_tests {
       )
     )
     (drop (call $log (local.get $pos) (i32.sub (i32.const 2080) (local.get $pos))))
+  )
+  (func $log_i32 (param $v i32)
+    (call $log_i64 (i64.extend_i32_s (local.get $v)))
   )
   (func (export "wasos_init") (param i32 i32))
   (func (export "wasos_frame") (param $dt i32)
@@ -730,16 +890,16 @@ mod fs_abi_tests {
         (call $log_i32 (i32.wrap_i64 (call $fs_pick_poll)))
       )
     )
-    ;; dt=4: respuesta lista -> entrega token una sola vez y lee; segundo poll -> -8; cancel -> 0
+    ;; dt=4: respuesta lista -> entrega token una sola vez y lee; segundo poll -> -3; cancel -> -3
     (if (i32.eq (local.get $dt) (i32.const 4))
       (then
         (local.set $h (call $fs_pick_poll))
         (global.set $saved_h (local.get $h))
-        (call $log_i32 (i32.wrap_i64 (local.get $h)))
+        (call $log_i64 (local.get $h))
         (local.set $n (call $fs_read (local.get $h) (i64.const 0) (i32.const 512) (i32.const 16)))
         (call $log_i32 (local.get $n))
         (drop (call $log (i32.const 512) (local.get $n)))
-        (call $log_i32 (i32.wrap_i64 (call $fs_pick_poll)))
+        (call $log_i64 (call $fs_pick_poll))
         (call $log_i32 (call $fs_pick_cancel))
         (call $log_i32 (call $fs_close (local.get $h)))
       )
@@ -802,7 +962,7 @@ mod fs_abi_tests {
             .step_abi_app(s1.id(), inst1, 1, 10, vec![click])
             .unwrap();
         assert!(t0.elapsed().as_millis() < 200);
-        assert_eq!(r1.logs, vec!["0", "-9"]);
+        assert_eq!(r1.logs, vec!["0", "-2"]);
         let req1 = host
             .pending_pick_request(s1.id(), inst1)
             .expect("solicitud pendiente registrada");
@@ -812,17 +972,17 @@ mod fs_abi_tests {
         assert_eq!(req1.rights, FileRights::Read);
         assert_eq!(host.fs_stats().unwrap().active_grants, 0);
 
-        // Frame 2: nuevo clic no duplica el diálogo (-11); sondeo sigue pendiente (0).
+        // Frame 2: nuevo clic no duplica el diálogo (-5 Busy); sondeo sigue pendiente (0).
         let r2 = host
             .step_abi_app(s1.id(), inst1, 2, 20, vec![click])
             .unwrap();
-        assert_eq!(r2.logs, vec!["1", "-11", "0"]);
+        assert_eq!(r2.logs, vec!["1", "-5", "0"]);
 
         // Mientras s1 espera, s2 sigue atendiendo eventos sin bloquearse.
         let r_other = host
             .step_abi_app(s2.id(), inst2, 9, 25, vec![move_ev])
             .unwrap();
-        assert_eq!(r_other.logs, vec!["1", "-8"]);
+        assert_eq!(r_other.logs, vec!["1", "-3"]);
 
         // Frame 3: s1 recibe eventos de movimiento mientras espera.
         let r3 = host
@@ -856,7 +1016,10 @@ mod fs_abi_tests {
 
         // Frame 4: guest obtiene el token una vez, lee, no puede duplicar, cierra.
         let r4 = host.step_abi_app(s1.id(), inst1, 4, 40, vec![]).unwrap();
-        assert_eq!(r4.logs, vec!["1", "8", "async-ok", "-8", "0", "0"]);
+        assert_eq!(
+            r4.logs,
+            vec!["4294967296", "8", "async-ok", "-3", "-3", "0"]
+        );
         assert!(host.pending_pick_request(s1.id(), inst1).is_none());
         assert_eq!(host.fs_stats().unwrap().active_grants, 0);
 
@@ -871,7 +1034,7 @@ mod fs_abi_tests {
         assert_ne!(req2.request_id, req1.request_id);
 
         let r6 = host.step_abi_app(s1.id(), inst1, 6, 60, vec![]).unwrap();
-        assert_eq!(r6.logs, vec!["1", "0", "-8"]);
+        assert_eq!(r6.logs, vec!["0", "-3", "-6"]);
         assert_eq!(
             host.complete_picked_file(
                 req2.request_id,
@@ -909,7 +1072,7 @@ mod fs_abi_tests {
             Err(FileError::Revoked)
         );
         let r8 = host.step_abi_app(s1.id(), inst1, 8, 80, vec![]).unwrap();
-        assert_eq!(r8.logs, vec!["-8", "0"]);
+        assert_eq!(r8.logs, vec!["-3", "-3"]);
         assert_eq!(host.fs_stats().unwrap().active_grants, 0);
 
         host.destroy_abi_app(s1.id(), inst1).unwrap();
@@ -963,7 +1126,7 @@ mod fs_abi_tests {
 
         // Sin gesto no se registra ninguna solicitud pendiente.
         let r_no_gesture = host.step_abi_app(s1.id(), inst1, 1, 1, vec![]).unwrap();
-        assert_eq!(r_no_gesture.logs, vec!["-9"]);
+        assert_eq!(r_no_gesture.logs, vec!["-2"]);
         assert!(host.pending_pick_request(s1.id(), inst1).is_none());
 
         // Ataque A: solicitud pendiente en gen1, navegación a gen2 y respuesta tardía.
@@ -1003,7 +1166,7 @@ mod fs_abi_tests {
         );
         // s2 no observa la solicitud pendiente de s1.
         let r_s2 = host.step_abi_app(s2.id(), inst2, 2, 15, vec![]).unwrap();
-        assert_eq!(r_s2.logs, vec!["-8", "-8"]);
+        assert_eq!(r_s2.logs, vec!["-3", "-3"]);
 
         // Navegación invalida la generación anterior.
         let nav2 = host.nav_reload(s1.id()).unwrap();
@@ -1036,9 +1199,9 @@ mod fs_abi_tests {
         );
         assert_eq!(host.fs_stats().unwrap().active_grants, 0);
 
-        // El guest recibe -7 (Revoked) una vez y luego -8 (NotFound).
+        // El guest recibe -12 (Closed/Revoked) una vez y luego -3 (NotFound).
         let r2 = host.step_abi_app(s1.id(), inst1, 2, 20, vec![]).unwrap();
-        assert_eq!(r2.logs, vec!["-7", "-8"]);
+        assert_eq!(r2.logs, vec!["-12", "-3"]);
 
         // Ataque B: el host completa en gen2, pero el host navega a gen3 antes de que el guest sondee.
         let r3 = host
@@ -1062,7 +1225,7 @@ mod fs_abi_tests {
         let nav3 = host.nav_reload(s1.id()).unwrap();
         assert_ne!(nav3.generation, nav2.generation);
         let r4 = host.step_abi_app(s1.id(), inst1, 2, 40, vec![]).unwrap();
-        assert_eq!(r4.logs, vec!["-7", "-8"]);
+        assert_eq!(r4.logs, vec!["-12", "-3"]);
         assert_eq!(host.fs_stats().unwrap().active_grants, 0);
 
         // Ataque C: destruir la instancia con solicitud pendiente cancela y descarta respuesta tardía.
@@ -1120,31 +1283,131 @@ mod fs_abi_tests {
         host.enable_async_picker(s2.id(), true).unwrap();
 
         let src = r#"(module
-  (import "wasos_v0" "input_poll" (func $input_poll (param i32) (result i32)))
-  (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
-  (import "wasos_v0" "fs_pick_open" (func $fs_pick_open (param i32) (result i64)))
-  (import "wasos_v0" "fs_pick_poll" (func $fs_pick_poll (result i64)))
-  (import "wasos_v0" "fs_read" (func $fs_read (param i64 i64 i32 i32) (result i32)))
-  (import "wasos_v0" "fs_write" (func $fs_write (param i64 i32 i32) (result i32)))
-  (import "wasos_v0" "fs_close" (func $fs_close (param i64) (result i32)))
+  (import "wasos_v1" "input_poll" (func $input_poll (param i32) (result i32)))
+  (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
+  (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+  (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+  (import "wasos_v1" "handle_close" (func $fs_close (param i64) (result i32)))
   (memory (export "memory") 1)
   (data (i32.const 1024) "ok-unicode")
   (global $saved_h (mut i64) (i64.const 0))
-  (func $log_i32 (param $v i32)
+  (global $next_req (mut i64) (i64.const 1))
+  (global $pick_req_id (mut i64) (i64.const 0))
+  (func $fs_pick_open (param $rights i32) (result i64)
+    (local $req i64)
+    (local.set $req (global.get $next_req))
+    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+    (i64.store (i32.const 8192) (local.get $req))
+    (i32.store16 (i32.const 8200) (i32.const 1))
+    (i64.store (i32.const 8224) (i64.extend_i32_u (local.get $rights)))
+    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+      (then (return (i64.const -1)))
+    )
+    (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+      (then
+        (global.set $pick_req_id (local.get $req))
+        (return (i64.const 0))
+      )
+    )
+    (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+      (then (return (i64.extend_i32_s (i32.load (i32.const 8264)))))
+    )
+    (i64.load (i32.const 8272))
+  )
+  (func $fs_pick_poll (result i64)
+    (if (i32.gt_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+      (then
+        (global.set $pick_req_id (i64.const 0))
+        (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+          (then (return (i64.extend_i32_s (i32.load (i32.const 8264)))))
+        )
+        (return (i64.load (i32.const 8272)))
+      )
+    )
+    (if (i64.ne (global.get $pick_req_id) (i64.const 0))
+      (then (return (i64.const 0)))
+    )
+    (i64.const -3)
+  )
+  (func $fs_read (param $h i64) (param $off i64) (param $out_ptr i32) (param $out_cap i32) (result i32)
+    (local $req i64)
+    (local.set $req (global.get $next_req))
+    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+    (i64.store (i32.const 8192) (local.get $req))
+    (i32.store16 (i32.const 8200) (i32.const 3))
+    (i64.store (i32.const 8208) (local.get $h))
+    (i64.store (i32.const 8216) (local.get $off))
+    (i32.store (i32.const 8248) (local.get $out_ptr))
+    (i32.store (i32.const 8252) (local.get $out_cap))
+    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -1)))
+    )
+    (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -5)))
+    )
+    (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+      (then (return (i32.load (i32.const 8264))))
+    )
+    (i32.wrap_i64 (i64.load (i32.const 8272)))
+  )
+  (func $fs_export (param $h i64) (param $ptr i32) (param $len i32) (result i32)
+    (local $req i64)
+    (local.set $req (global.get $next_req))
+    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+    (i64.store (i32.const 8192) (local.get $req))
+    (i32.store16 (i32.const 8200) (i32.const 4))
+    (i32.store16 (i32.const 8202) (i32.const 1))
+    (i64.store (i32.const 8208) (local.get $h))
+    (i32.store (i32.const 8240) (local.get $ptr))
+    (i32.store (i32.const 8244) (local.get $len))
+    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -1)))
+    )
+    (drop (call $io_poll (i32.const 8256) (i32.const 1)))
+    (if (i32.lt_s (i32.load (i32.const 8264)) (i32.const 0))
+      (then (return (i32.load (i32.const 8264))))
+    )
+    (i32.wrap_i64 (i64.load (i32.const 8272)))
+  )
+  (func $fs_write (param $h i64) (param $ptr i32) (param $len i32) (result i32)
+    (local $req i64)
+    (local.set $req (global.get $next_req))
+    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+    (i64.store (i32.const 8192) (local.get $req))
+    (i32.store16 (i32.const 8200) (i32.const 4))
+    (i64.store (i32.const 8208) (local.get $h))
+    (i32.store (i32.const 8240) (local.get $ptr))
+    (i32.store (i32.const 8244) (local.get $len))
+    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -1)))
+    )
+    (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -5)))
+    )
+    (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+      (then (return (i32.load (i32.const 8264))))
+    )
+    (i32.wrap_i64 (i64.load (i32.const 8272)))
+  )
+  (func $log_i64 (param $v i64)
     (local $neg i32)
-    (local $n i32)
+    (local $n i64)
     (local $pos i32)
     (local.set $pos (i32.const 2080))
-    (if (i32.lt_s (local.get $v) (i32.const 0))
+    (if (i64.lt_s (local.get $v) (i64.const 0))
       (then
         (local.set $neg (i32.const 1))
-        (local.set $n (i32.sub (i32.const 0) (local.get $v)))
+        (local.set $n (i64.sub (i64.const 0) (local.get $v)))
       )
       (else
         (local.set $n (local.get $v))
       )
     )
-    (if (i32.eqz (local.get $n))
+    (if (i64.eqz (local.get $n))
       (then
         (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
         (i32.store8 (local.get $pos) (i32.const 48))
@@ -1152,10 +1415,10 @@ mod fs_abi_tests {
       (else
         (block $done
           (loop $lp
-            (br_if $done (i32.eqz (local.get $n)))
+            (br_if $done (i64.eqz (local.get $n)))
             (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
-            (i32.store8 (local.get $pos) (i32.add (i32.const 48) (i32.rem_u (local.get $n) (i32.const 10))))
-            (local.set $n (i32.div_u (local.get $n) (i32.const 10)))
+            (i32.store8 (local.get $pos) (i32.add (i32.const 48) (i32.wrap_i64 (i64.rem_u (local.get $n) (i64.const 10)))))
+            (local.set $n (i64.div_u (local.get $n) (i64.const 10)))
             (br $lp)
           )
         )
@@ -1169,6 +1432,9 @@ mod fs_abi_tests {
     )
     (drop (call $log (local.get $pos) (i32.sub (i32.const 2080) (local.get $pos))))
   )
+  (func $log_i32 (param $v i32)
+    (call $log_i64 (i64.extend_i32_s (local.get $v)))
+  )
   (func (export "wasos_init") (param i32 i32))
   (func (export "wasos_frame") (param $dt i32)
     (local $h i64)
@@ -1176,14 +1442,14 @@ mod fs_abi_tests {
     (drop (call $input_poll (i32.const 0)))
     (if (i32.eq (local.get $dt) (i32.const 1))
       (then
-        (call $log_i32 (i32.wrap_i64 (call $fs_pick_open (i32.const 0))))
+        (call $log_i64 (call $fs_pick_open (i32.const 0)))
       )
     )
     (if (i32.eq (local.get $dt) (i32.const 2))
       (then
         (local.set $h (call $fs_pick_poll))
         (global.set $saved_h (local.get $h))
-        (call $log_i32 (i32.wrap_i64 (local.get $h)))
+        (call $log_i64 (local.get $h))
         ;; FSR01 range reads
         (local.set $n (call $fs_read (local.get $h) (i64.const 0) (i32.const 512) (i32.const 12)))
         (call $log_i32 (local.get $n))
@@ -1192,14 +1458,14 @@ mod fs_abi_tests {
         (call $log_i32 (local.get $n))
         (drop (call $log (i32.const 512) (local.get $n)))
         (call $log_i32 (call $fs_read (local.get $h) (i64.const 31) (i32.const 512) (i32.const 16)))
-        ;; Escritura no aprobada en token de solo lectura -> -5
+        ;; Escritura no aprobada en token de solo lectura -> -2 (PermissionDenied)
         (call $log_i32 (call $fs_write (local.get $h) (i32.const 1024) (i32.const 10)))
       )
     )
     (if (i32.eq (local.get $dt) (i32.const 3))
       (then
-        ;; Sesión ajena intenta leer el token 1 -> -7
-        (call $log_i32 (call $fs_read (i64.const 1) (i64.const 0) (i32.const 512) (i32.const 8)))
+        ;; Sesión ajena intenta leer el handle 4294967296 -> -1 (InvalidArg)
+        (call $log_i32 (call $fs_read (i64.const 4294967296) (i64.const 0) (i32.const 512) (i32.const 8)))
       )
     )
     (if (i32.eq (local.get $dt) (i32.const 4))
@@ -1209,13 +1475,13 @@ mod fs_abi_tests {
     )
     (if (i32.eq (local.get $dt) (i32.const 5))
       (then
-        (call $log_i32 (i32.wrap_i64 (call $fs_pick_open (i32.const 1))))
+        (call $log_i64 (call $fs_pick_open (i32.const 1)))
       )
     )
     (if (i32.eq (local.get $dt) (i32.const 6))
       (then
         (local.set $h (call $fs_pick_poll))
-        (call $log_i32 (i32.wrap_i64 (local.get $h)))
+        (call $log_i64 (local.get $h))
         (call $log_i32 (call $fs_write (local.get $h) (i32.const 1024) (i32.const 10)))
         (call $log_i32 (call $fs_close (local.get $h)))
       )
@@ -1255,13 +1521,13 @@ mod fs_abi_tests {
         assert_eq!(
             r2.logs,
             vec![
-                "1",
+                "4294967296",
                 "12",
                 "SOLO-ARCHIVO",
                 "19",
                 "-ELEGIDO-1234567890",
                 "0",
-                "-5"
+                "-2"
             ]
         );
         // Ningún log ni dato revela la ruta completa, la carpeta ni el nombre.
@@ -1275,7 +1541,7 @@ mod fs_abi_tests {
 
         // s2 no puede leer el token de s1.
         let r_other = host.step_abi_app(s2.id(), inst2, 3, 25, vec![]).unwrap();
-        assert_eq!(r_other.logs, vec!["-7"]);
+        assert_eq!(r_other.logs, vec!["-1"]);
 
         let r4 = host.step_abi_app(s1.id(), inst1, 4, 30, vec![]).unwrap();
         assert_eq!(r4.logs, vec!["0"]);
@@ -1299,7 +1565,7 @@ mod fs_abi_tests {
         )
         .unwrap();
         let r6 = host.step_abi_app(s1.id(), inst1, 6, 50, vec![]).unwrap();
-        assert_eq!(r6.logs, vec!["2", "10", "0"]);
+        assert_eq!(r6.logs, vec!["4294967297", "10", "0"]);
         assert_eq!(std::fs::read(&save_path).unwrap(), b"ok-unicode");
         assert_eq!(std::fs::read(&chosen_path).unwrap(), chosen_content);
         assert_eq!(std::fs::read(&neighbor_path).unwrap(), b"VECINO-PROHIBIDO");
@@ -1337,31 +1603,131 @@ mod fs_abi_tests {
         host.enable_async_picker(s1.id(), true).unwrap();
 
         let src = r#"(module
-  (import "wasos_v0" "input_poll" (func $input_poll (param i32) (result i32)))
-  (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
-  (import "wasos_v0" "fs_pick_open" (func $fs_pick_open (param i32) (result i64)))
-  (import "wasos_v0" "fs_pick_poll" (func $fs_pick_poll (result i64)))
-  (import "wasos_v0" "fs_read" (func $fs_read (param i64 i64 i32 i32) (result i32)))
-  (import "wasos_v0" "fs_write" (func $fs_write (param i64 i32 i32) (result i32)))
-  (import "wasos_v0" "fs_close" (func $fs_close (param i64) (result i32)))
+  (import "wasos_v1" "input_poll" (func $input_poll (param i32) (result i32)))
+  (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
+  (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+  (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+  (import "wasos_v1" "handle_close" (func $fs_close (param i64) (result i32)))
   (memory (export "memory") 1)
   (data (i32.const 1024) "pwn!")
   (global $saved_h (mut i64) (i64.const 0))
-  (func $log_i32 (param $v i32)
+  (global $next_req (mut i64) (i64.const 1))
+  (global $pick_req_id (mut i64) (i64.const 0))
+  (func $fs_pick_open (param $rights i32) (result i64)
+    (local $req i64)
+    (local.set $req (global.get $next_req))
+    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+    (i64.store (i32.const 8192) (local.get $req))
+    (i32.store16 (i32.const 8200) (i32.const 1))
+    (i64.store (i32.const 8224) (i64.extend_i32_u (local.get $rights)))
+    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+      (then (return (i64.const -1)))
+    )
+    (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+      (then
+        (global.set $pick_req_id (local.get $req))
+        (return (i64.const 0))
+      )
+    )
+    (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+      (then (return (i64.extend_i32_s (i32.load (i32.const 8264)))))
+    )
+    (i64.load (i32.const 8272))
+  )
+  (func $fs_pick_poll (result i64)
+    (if (i32.gt_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+      (then
+        (global.set $pick_req_id (i64.const 0))
+        (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+          (then (return (i64.extend_i32_s (i32.load (i32.const 8264)))))
+        )
+        (return (i64.load (i32.const 8272)))
+      )
+    )
+    (if (i64.ne (global.get $pick_req_id) (i64.const 0))
+      (then (return (i64.const 0)))
+    )
+    (i64.const -3)
+  )
+  (func $fs_read (param $h i64) (param $off i64) (param $out_ptr i32) (param $out_cap i32) (result i32)
+    (local $req i64)
+    (local.set $req (global.get $next_req))
+    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+    (i64.store (i32.const 8192) (local.get $req))
+    (i32.store16 (i32.const 8200) (i32.const 3))
+    (i64.store (i32.const 8208) (local.get $h))
+    (i64.store (i32.const 8216) (local.get $off))
+    (i32.store (i32.const 8248) (local.get $out_ptr))
+    (i32.store (i32.const 8252) (local.get $out_cap))
+    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -1)))
+    )
+    (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -5)))
+    )
+    (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+      (then (return (i32.load (i32.const 8264))))
+    )
+    (i32.wrap_i64 (i64.load (i32.const 8272)))
+  )
+  (func $fs_export (param $h i64) (param $ptr i32) (param $len i32) (result i32)
+    (local $req i64)
+    (local.set $req (global.get $next_req))
+    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+    (i64.store (i32.const 8192) (local.get $req))
+    (i32.store16 (i32.const 8200) (i32.const 4))
+    (i32.store16 (i32.const 8202) (i32.const 1))
+    (i64.store (i32.const 8208) (local.get $h))
+    (i32.store (i32.const 8240) (local.get $ptr))
+    (i32.store (i32.const 8244) (local.get $len))
+    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -1)))
+    )
+    (drop (call $io_poll (i32.const 8256) (i32.const 1)))
+    (if (i32.lt_s (i32.load (i32.const 8264)) (i32.const 0))
+      (then (return (i32.load (i32.const 8264))))
+    )
+    (i32.wrap_i64 (i64.load (i32.const 8272)))
+  )
+  (func $fs_write (param $h i64) (param $ptr i32) (param $len i32) (result i32)
+    (local $req i64)
+    (local.set $req (global.get $next_req))
+    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+    (i64.store (i32.const 8192) (local.get $req))
+    (i32.store16 (i32.const 8200) (i32.const 4))
+    (i64.store (i32.const 8208) (local.get $h))
+    (i32.store (i32.const 8240) (local.get $ptr))
+    (i32.store (i32.const 8244) (local.get $len))
+    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -1)))
+    )
+    (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -5)))
+    )
+    (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+      (then (return (i32.load (i32.const 8264))))
+    )
+    (i32.wrap_i64 (i64.load (i32.const 8272)))
+  )
+  (func $log_i64 (param $v i64)
     (local $neg i32)
-    (local $n i32)
+    (local $n i64)
     (local $pos i32)
     (local.set $pos (i32.const 2080))
-    (if (i32.lt_s (local.get $v) (i32.const 0))
+    (if (i64.lt_s (local.get $v) (i64.const 0))
       (then
         (local.set $neg (i32.const 1))
-        (local.set $n (i32.sub (i32.const 0) (local.get $v)))
+        (local.set $n (i64.sub (i64.const 0) (local.get $v)))
       )
       (else
         (local.set $n (local.get $v))
       )
     )
-    (if (i32.eqz (local.get $n))
+    (if (i64.eqz (local.get $n))
       (then
         (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
         (i32.store8 (local.get $pos) (i32.const 48))
@@ -1369,10 +1735,10 @@ mod fs_abi_tests {
       (else
         (block $done
           (loop $lp
-            (br_if $done (i32.eqz (local.get $n)))
+            (br_if $done (i64.eqz (local.get $n)))
             (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
-            (i32.store8 (local.get $pos) (i32.add (i32.const 48) (i32.rem_u (local.get $n) (i32.const 10))))
-            (local.set $n (i32.div_u (local.get $n) (i32.const 10)))
+            (i32.store8 (local.get $pos) (i32.add (i32.const 48) (i32.wrap_i64 (i64.rem_u (local.get $n) (i64.const 10)))))
+            (local.set $n (i64.div_u (local.get $n) (i64.const 10)))
             (br $lp)
           )
         )
@@ -1386,18 +1752,21 @@ mod fs_abi_tests {
     )
     (drop (call $log (local.get $pos) (i32.sub (i32.const 2080) (local.get $pos))))
   )
+  (func $log_i32 (param $v i32)
+    (call $log_i64 (i64.extend_i32_s (local.get $v)))
+  )
   (func (export "wasos_init") (param i32 i32))
   (func (export "wasos_frame") (param $dt i32)
     (local $h i64)
     (drop (call $input_poll (i32.const 0)))
     (if (i32.eq (local.get $dt) (i32.const 1))
-      (then (call $log_i32 (i32.wrap_i64 (call $fs_pick_open (i32.const 0)))))
+      (then (call $log_i64 (call $fs_pick_open (i32.const 0))))
     )
     (if (i32.eq (local.get $dt) (i32.const 2))
       (then
         (local.set $h (call $fs_pick_poll))
         (global.set $saved_h (local.get $h))
-        (call $log_i32 (i32.wrap_i64 (local.get $h)))
+        (call $log_i64 (local.get $h))
       )
     )
     (if (i32.eq (local.get $dt) (i32.const 3))
@@ -1441,7 +1810,7 @@ mod fs_abi_tests {
         // Atacante sustituye el archivo antes de que el guest haga poll.
         std::fs::rename(&replacement, &chosen).unwrap();
         let r2 = host.step_abi_app(s1.id(), inst, 2, 20, vec![]).unwrap();
-        assert_eq!(r2.logs, vec!["-3"]);
+        assert_eq!(r2.logs, vec!["-2"]);
         assert_eq!(host.fs_stats().unwrap().active_grants, 0);
 
         // 2. Enlaces simbólicos (directo y en padre), rutas vecinas/traversal y permisos erróneos.
@@ -1532,9 +1901,9 @@ mod fs_abi_tests {
         )
         .unwrap();
         let r4 = host.step_abi_app(s1.id(), inst, 2, 40, vec![]).unwrap();
-        assert_eq!(r4.logs, vec!["1"]);
+        assert_eq!(r4.logs, vec!["4294967296"]);
         let r5 = host.step_abi_app(s1.id(), inst, 3, 50, vec![]).unwrap();
-        assert_eq!(r5.logs, vec!["-5", "16"]);
+        assert_eq!(r5.logs, vec!["-2", "16"]);
         assert_eq!(std::fs::read(&chosen).unwrap(), b"ORIGINAL-CONTENT");
 
         // Sustitución posterior a la concesión
@@ -1542,7 +1911,7 @@ mod fs_abi_tests {
         std::fs::write(&new_file, b"SWAPPED-AFTER-OK").unwrap();
         std::fs::rename(&new_file, &chosen).unwrap();
         let r6 = host.step_abi_app(s1.id(), inst, 4, 60, vec![]).unwrap();
-        assert_eq!(r6.logs, vec!["-3", "0"]);
+        assert_eq!(r6.logs, vec!["-2", "0"]);
         assert_eq!(host.fs_stats().unwrap().active_grants, 0);
 
         // 4. Sustitución por enlace simbólico ENTRE selección y concesión (poll).
@@ -1565,7 +1934,7 @@ mod fs_abi_tests {
             std::fs::remove_file(&swap_target).unwrap();
             std::os::unix::fs::symlink(&neighbor, &swap_target).unwrap();
             let r8 = host.step_abi_app(s1.id(), inst, 2, 80, vec![]).unwrap();
-            assert_eq!(r8.logs, vec!["-3"]);
+            assert_eq!(r8.logs, vec!["-2"]);
         }
 
         assert_eq!(std::fs::read(&neighbor).unwrap(), b"NEIGHBOR-SECRET");
@@ -1711,37 +2080,206 @@ mod fs_abi_tests {
         let wasm = wat::parse_str(
         r#"
         (module
-          (import "wasos_v0" "input_poll" (func $input_poll (param i32) (result i32)))
-          (import "wasos_v0" "fs_dir_pick_open" (func $dir_open (param i32) (result i64)))
-          (import "wasos_v0" "fs_dir_pick_poll" (func $dir_poll (result i64)))
-          (import "wasos_v0" "fs_dir_list" (func $dir_list (param i64 i32 i32 i32 i32) (result i32)))
-          (import "wasos_v0" "fs_dir_open_file" (func $dir_open_file (param i64 i32 i32 i32) (result i64)))
-          (import "wasos_v0" "fs_read" (func $fs_read (param i64 i64 i32 i32) (result i32)))
-          (import "wasos_v0" "fs_write" (func $fs_write (param i64 i32 i32) (result i32)))
-          (import "wasos_v0" "fs_dir_close" (func $dir_close (param i64) (result i32)))
-          (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+          (import "wasos_v1" "input_poll" (func $input_poll (param i32) (result i32)))
+          (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+          (import "wasos_v1" "handle_close" (func $dir_close (param i64) (result i32)))
+          (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
           (memory (export "memory") 2)
           (global $dh (mut i64) (i64.const 0))
           (global $fh (mut i64) (i64.const 0))
+          (global $next_req (mut i64) (i64.const 1))
+          (global $pick_req_id (mut i64) (i64.const 0))
           (data (i32.const 0) "sub/b.txt")
           (data (i32.const 32) "sub")
           (data (i32.const 64) "nuevo.txt")
           (data (i32.const 96) "escrito!")
-          (data (i32.const 256) "0000000000")
-          (func $log_i32 (param $v i32)
-            (i32.store (i32.const 256) (i32.add (i32.const 48) (i32.const 0)))
-            (if (i32.lt_s (local.get $v) (i32.const 0))
+          (func $dir_open (param $rights i32) (result i64)
+            (local $req i64)
+            (local.set $req (global.get $next_req))
+            (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+            (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+            (i64.store (i32.const 8192) (local.get $req))
+            (i32.store16 (i32.const 8200) (i32.const 2))
+            (i64.store (i32.const 8224) (i64.extend_i32_u (local.get $rights)))
+            (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+              (then (return (i64.const -1)))
+            )
+            (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
               (then
-                (i32.store8 (i32.const 256) (i32.const 45))
-                (i32.store8 (i32.const 257) (i32.add (i32.const 48) (i32.sub (i32.const 0) (local.get $v))))
-                (drop (call $log (i32.const 256) (i32.const 2)))
-              )
-              (else
-                (i32.store8 (i32.const 256) (i32.add (i32.const 48) (i32.div_u (local.get $v) (i32.const 10))))
-                (i32.store8 (i32.const 257) (i32.add (i32.const 48) (i32.rem_u (local.get $v) (i32.const 10))))
-                (drop (call $log (i32.const 256) (i32.const 2)))
+                (global.set $pick_req_id (local.get $req))
+                (return (i64.const 0))
               )
             )
+            (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+              (then (return (i64.extend_i32_s (i32.load (i32.const 8264)))))
+            )
+            (i64.load (i32.const 8272))
+          )
+          (func $dir_poll (result i64)
+            (if (i32.gt_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+              (then
+                (global.set $pick_req_id (i64.const 0))
+                (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+                  (then (return (i64.extend_i32_s (i32.load (i32.const 8264)))))
+                )
+                (return (i64.load (i32.const 8272)))
+              )
+            )
+            (if (i64.ne (global.get $pick_req_id) (i64.const 0))
+              (then (return (i64.const 0)))
+            )
+            (i64.const -3)
+          )
+          (func $dir_list (param $dh i64) (param $sp i32) (param $sl i32) (param $op i32) (param $oc i32) (result i32)
+            (local $req i64)
+            (local.set $req (global.get $next_req))
+            (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+            (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+            (i64.store (i32.const 8192) (local.get $req))
+            (i32.store16 (i32.const 8200) (i32.const 5))
+            (i64.store (i32.const 8208) (local.get $dh))
+            (i32.store (i32.const 8240) (local.get $sp))
+            (i32.store (i32.const 8244) (local.get $sl))
+            (i32.store (i32.const 8248) (local.get $op))
+            (i32.store (i32.const 8252) (local.get $oc))
+            (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+              (then (return (i32.const -1)))
+            )
+            (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+              (then (return (i32.const -5)))
+            )
+            (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+              (then (return (i32.load (i32.const 8264))))
+            )
+            (i32.wrap_i64 (i64.load (i32.const 8272)))
+          )
+          (func $dir_open_file (param $dh i64) (param $pp i32) (param $pl i32) (param $rights i32) (result i64)
+            (local $req i64)
+            (local.set $req (global.get $next_req))
+            (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+            (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+            (i64.store (i32.const 8192) (local.get $req))
+            (i32.store16 (i32.const 8200) (i32.const 6))
+            (i64.store (i32.const 8208) (local.get $dh))
+            (i64.store (i32.const 8224) (i64.extend_i32_u (local.get $rights)))
+            (i32.store (i32.const 8240) (local.get $pp))
+            (i32.store (i32.const 8244) (local.get $pl))
+            (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+              (then (return (i64.const -1)))
+            )
+            (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+              (then (return (i64.const -5)))
+            )
+            (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+              (then (return (i64.extend_i32_s (i32.load (i32.const 8264)))))
+            )
+            (i64.load (i32.const 8272))
+          )
+          (func $fs_read (param $h i64) (param $off i64) (param $out_ptr i32) (param $out_cap i32) (result i32)
+            (local $req i64)
+            (local.set $req (global.get $next_req))
+            (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+            (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+            (i64.store (i32.const 8192) (local.get $req))
+            (i32.store16 (i32.const 8200) (i32.const 3))
+            (i64.store (i32.const 8208) (local.get $h))
+            (i64.store (i32.const 8216) (local.get $off))
+            (i32.store (i32.const 8248) (local.get $out_ptr))
+            (i32.store (i32.const 8252) (local.get $out_cap))
+            (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+              (then (return (i32.const -1)))
+            )
+            (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+              (then (return (i32.const -5)))
+            )
+            (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+              (then (return (i32.load (i32.const 8264))))
+            )
+            (i32.wrap_i64 (i64.load (i32.const 8272)))
+          )
+          (func $fs_export (param $h i64) (param $ptr i32) (param $len i32) (result i32)
+    (local $req i64)
+    (local.set $req (global.get $next_req))
+    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+    (i64.store (i32.const 8192) (local.get $req))
+    (i32.store16 (i32.const 8200) (i32.const 4))
+    (i32.store16 (i32.const 8202) (i32.const 1))
+    (i64.store (i32.const 8208) (local.get $h))
+    (i32.store (i32.const 8240) (local.get $ptr))
+    (i32.store (i32.const 8244) (local.get $len))
+    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+      (then (return (i32.const -1)))
+    )
+    (drop (call $io_poll (i32.const 8256) (i32.const 1)))
+    (if (i32.lt_s (i32.load (i32.const 8264)) (i32.const 0))
+      (then (return (i32.load (i32.const 8264))))
+    )
+    (i32.wrap_i64 (i64.load (i32.const 8272)))
+  )
+  (func $fs_write (param $h i64) (param $ptr i32) (param $len i32) (result i32)
+            (local $req i64)
+            (local.set $req (global.get $next_req))
+            (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+            (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+            (i64.store (i32.const 8192) (local.get $req))
+            (i32.store16 (i32.const 8200) (i32.const 4))
+            (i64.store (i32.const 8208) (local.get $h))
+            (i32.store (i32.const 8240) (local.get $ptr))
+            (i32.store (i32.const 8244) (local.get $len))
+            (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+              (then (return (i32.const -1)))
+            )
+            (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+              (then (return (i32.const -5)))
+            )
+            (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+              (then (return (i32.load (i32.const 8264))))
+            )
+            (i32.wrap_i64 (i64.load (i32.const 8272)))
+          )
+          (func $log_i64 (param $v i64)
+            (local $neg i32)
+            (local $n i64)
+            (local $pos i32)
+            (local.set $pos (i32.const 288))
+            (if (i64.lt_s (local.get $v) (i64.const 0))
+              (then
+                (local.set $neg (i32.const 1))
+                (local.set $n (i64.sub (i64.const 0) (local.get $v)))
+              )
+              (else
+                (local.set $n (local.get $v))
+              )
+            )
+            (if (i64.eqz (local.get $n))
+              (then
+                (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
+                (i32.store8 (local.get $pos) (i32.const 48))
+              )
+              (else
+                (block $done
+                  (loop $lp
+                    (br_if $done (i64.eqz (local.get $n)))
+                    (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
+                    (i32.store8 (local.get $pos) (i32.add (i32.const 48) (i32.wrap_i64 (i64.rem_u (local.get $n) (i64.const 10)))))
+                    (local.set $n (i64.div_u (local.get $n) (i64.const 10)))
+                    (br $lp)
+                  )
+                )
+              )
+            )
+            (if (local.get $neg)
+              (then
+                (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
+                (i32.store8 (local.get $pos) (i32.const 45))
+              )
+            )
+            (drop (call $log (local.get $pos) (i32.sub (i32.const 288) (local.get $pos))))
+          )
+          (func $log_i32 (param $v i32)
+            (call $log_i64 (i64.extend_i32_s (local.get $v)))
           )
           (func (export "wasos_init") (param i32 i32))
           (func (export "wasos_frame") (param $dt i32)
@@ -1750,13 +2288,13 @@ mod fs_abi_tests {
             (drop (call $input_poll (i32.const 384)))
             (if (i32.eq (local.get $dt) (i32.const 1))
               (then
-                (call $log_i32 (i32.wrap_i64 (call $dir_open (i32.const 1))))
+                (call $log_i64 (call $dir_open (i32.const 1)))
               )
             )
             (if (i32.eq (local.get $dt) (i32.const 2))
               (then
                 (global.set $dh (call $dir_poll))
-                (call $log_i32 (i32.wrap_i64 (global.get $dh)))
+                (call $log_i64 (global.get $dh))
                 (local.set $rc (call $dir_list (global.get $dh) (i32.const 0) (i32.const 0) (i32.const 512) (i32.const 1024)))
                 (call $log_i32 (i32.load (i32.const 512)))
                 (local.set $rc (call $dir_list (global.get $dh) (i32.const 32) (i32.const 3) (i32.const 512) (i32.const 1024)))
@@ -1767,7 +2305,7 @@ mod fs_abi_tests {
                 (local.set $wh (call $dir_open_file (global.get $dh) (i32.const 64) (i32.const 9) (i32.const 1)))
                 (call $log_i32 (call $fs_write (local.get $wh) (i32.const 96) (i32.const 8)))
                 (call $log_i32 (call $dir_close (global.get $dh)))
-                ;; Lectura tras revocar la carpeta -> -7 (Revoked) en cascada.
+                ;; Lectura tras revocar la carpeta -> -12 (Closed/Revoked) en cascada.
                 (call $log_i32 (call $fs_read (global.get $fh) (i64.const 0) (i32.const 2048) (i32.const 64)))
               )
             )
@@ -1797,7 +2335,7 @@ mod fs_abi_tests {
             c: 0,
         };
         let r1 = host.step_abi_app(s1.id(), inst, 1, 10, vec![key]).unwrap();
-        assert_eq!(r1.logs, vec!["00"], "debe quedar pendiente: {:?}", r1.logs);
+        assert_eq!(r1.logs, vec!["0"], "debe quedar pendiente: {:?}", r1.logs);
 
         let req = host.pending_pick_request(s1.id(), inst).unwrap();
         assert_eq!(req.kind, wasos_protocol::FilePickKind::Dir);
@@ -1814,7 +2352,7 @@ mod fs_abi_tests {
         let r2 = host.step_abi_app(s1.id(), inst, 2, 20, vec![]).unwrap();
         assert_eq!(
             r2.logs,
-            vec!["01", "02", "01", "10", "08", "00", "-7"],
+            vec!["4294967296", "2", "1", "10", "8", "0", "-12"],
             "logs inesperados: {:?}",
             r2.logs
         );
@@ -1835,59 +2373,187 @@ mod fs_abi_tests {
         let wasm = wat::parse_str(
         r#"
         (module
-          (import "wasos_v0" "input_poll" (func $input_poll (param i32) (result i32)))
-          (import "wasos_v0" "fs_pick_open" (func $file_open (param i32) (result i64)))
-          (import "wasos_v0" "fs_dir_pick_open" (func $dir_open (param i32) (result i64)))
-          (import "wasos_v0" "fs_dir_pick_poll" (func $dir_poll (result i64)))
-          (import "wasos_v0" "fs_dir_list" (func $dir_list (param i64 i32 i32 i32 i32) (result i32)))
-          (import "wasos_v0" "fs_dir_open_file" (func $dir_open_file (param i64 i32 i32 i32) (result i64)))
-          (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+          (import "wasos_v1" "input_poll" (func $input_poll (param i32) (result i32)))
+          (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+          (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
           (memory (export "memory") 1)
           (global $dh (mut i64) (i64.const 0))
+          (global $next_req (mut i64) (i64.const 1))
+          (global $pick_req_id (mut i64) (i64.const 0))
           (data (i32.const 0) "nota.txt")
-          (data (i32.const 16) "000")
-          (func $log_i32 (param $v i32)
-            (if (i32.lt_s (local.get $v) (i32.const 0))
+          (func $file_open (param $rights i32) (result i64)
+            (local $req i64)
+            (local.set $req (global.get $next_req))
+            (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+            (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+            (i64.store (i32.const 8192) (local.get $req))
+            (i32.store16 (i32.const 8200) (i32.const 1))
+            (i64.store (i32.const 8224) (i64.extend_i32_u (local.get $rights)))
+            (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+              (then (return (i64.const -1)))
+            )
+            (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+              (then (return (i64.const 0)))
+            )
+            (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+              (then (return (i64.extend_i32_s (i32.load (i32.const 8264)))))
+            )
+            (i64.load (i32.const 8272))
+          )
+          (func $dir_open (param $rights i32) (result i64)
+            (local $req i64)
+            (local.set $req (global.get $next_req))
+            (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+            (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+            (i64.store (i32.const 8192) (local.get $req))
+            (i32.store16 (i32.const 8200) (i32.const 2))
+            (i64.store (i32.const 8224) (i64.extend_i32_u (local.get $rights)))
+            (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+              (then (return (i64.const -1)))
+            )
+            (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
               (then
-                (i32.store8 (i32.const 16) (i32.const 45))
-                (i32.store8 (i32.const 17) (i32.add (i32.const 48) (i32.sub (i32.const 0) (local.get $v))))
-                (drop (call $log (i32.const 16) (i32.const 2)))
-              )
-              (else
-                (i32.store8 (i32.const 16) (i32.add (i32.const 48) (local.get $v)))
-                (drop (call $log (i32.const 16) (i32.const 1)))
+                (global.set $pick_req_id (local.get $req))
+                (return (i64.const 0))
               )
             )
+            (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+              (then (return (i64.extend_i32_s (i32.load (i32.const 8264)))))
+            )
+            (i64.load (i32.const 8272))
+          )
+          (func $dir_poll (result i64)
+            (if (i32.gt_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+              (then
+                (global.set $pick_req_id (i64.const 0))
+                (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+                  (then (return (i64.extend_i32_s (i32.load (i32.const 8264)))))
+                )
+                (return (i64.load (i32.const 8272)))
+              )
+            )
+            (if (i64.ne (global.get $pick_req_id) (i64.const 0))
+              (then (return (i64.const 0)))
+            )
+            (i64.const -3)
+          )
+          (func $dir_list (param $dh i64) (param $sp i32) (param $sl i32) (param $op i32) (param $oc i32) (result i32)
+            (local $req i64)
+            (local.set $req (global.get $next_req))
+            (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+            (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+            (i64.store (i32.const 8192) (local.get $req))
+            (i32.store16 (i32.const 8200) (i32.const 5))
+            (i64.store (i32.const 8208) (local.get $dh))
+            (i32.store (i32.const 8240) (local.get $sp))
+            (i32.store (i32.const 8244) (local.get $sl))
+            (i32.store (i32.const 8248) (local.get $op))
+            (i32.store (i32.const 8252) (local.get $oc))
+            (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+              (then (return (i32.const -1)))
+            )
+            (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+              (then (return (i32.const -5)))
+            )
+            (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+              (then (return (i32.load (i32.const 8264))))
+            )
+            (i32.wrap_i64 (i64.load (i32.const 8272)))
+          )
+          (func $dir_open_file (param $dh i64) (param $pp i32) (param $pl i32) (param $rights i32) (result i64)
+            (local $req i64)
+            (local.set $req (global.get $next_req))
+            (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+            (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+            (i64.store (i32.const 8192) (local.get $req))
+            (i32.store16 (i32.const 8200) (i32.const 6))
+            (i64.store (i32.const 8208) (local.get $dh))
+            (i64.store (i32.const 8224) (i64.extend_i32_u (local.get $rights)))
+            (i32.store (i32.const 8240) (local.get $pp))
+            (i32.store (i32.const 8244) (local.get $pl))
+            (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+              (then (return (i64.const -1)))
+            )
+            (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+              (then (return (i64.const -5)))
+            )
+            (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+              (then (return (i64.extend_i32_s (i32.load (i32.const 8264)))))
+            )
+            (i64.load (i32.const 8272))
+          )
+          (func $log_i64 (param $v i64)
+            (local $neg i32)
+            (local $n i64)
+            (local $pos i32)
+            (local.set $pos (i32.const 48))
+            (if (i64.lt_s (local.get $v) (i64.const 0))
+              (then
+                (local.set $neg (i32.const 1))
+                (local.set $n (i64.sub (i64.const 0) (local.get $v)))
+              )
+              (else
+                (local.set $n (local.get $v))
+              )
+            )
+            (if (i64.eqz (local.get $n))
+              (then
+                (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
+                (i32.store8 (local.get $pos) (i32.const 48))
+              )
+              (else
+                (block $done
+                  (loop $lp
+                    (br_if $done (i64.eqz (local.get $n)))
+                    (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
+                    (i32.store8 (local.get $pos) (i32.add (i32.const 48) (i32.wrap_i64 (i64.rem_u (local.get $n) (i64.const 10)))))
+                    (local.set $n (i64.div_u (local.get $n) (i64.const 10)))
+                    (br $lp)
+                  )
+                )
+              )
+            )
+            (if (local.get $neg)
+              (then
+                (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
+                (i32.store8 (local.get $pos) (i32.const 45))
+              )
+            )
+            (drop (call $log (local.get $pos) (i32.sub (i32.const 48) (local.get $pos))))
+          )
+          (func $log_i32 (param $v i32)
+            (call $log_i64 (i64.extend_i32_s (local.get $v)))
           )
           (func (export "wasos_init") (param i32 i32))
           (func (export "wasos_frame") (param $dt i32)
             (drop (call $input_poll (i32.const 384)))
-            ;; dt=1: sin gesto -> -9
+            ;; dt=1: sin gesto -> -2 (PermissionDenied)
             (if (i32.eq (local.get $dt) (i32.const 1))
-              (then (call $log_i32 (i32.wrap_i64 (call $dir_open (i32.const 0)))))
+              (then (call $log_i64 (call $dir_open (i32.const 0))))
             )
-            ;; dt=2: Export -> -5 (no consume), luego Read OK (0), luego apilar file_open -> -9 (gesto ya consumido)
+            ;; dt=2: Export -> -2 (no consume), luego Read OK (0), luego apilar file_open -> -2 (gesto ya consumido)
             (if (i32.eq (local.get $dt) (i32.const 2))
               (then
-                (call $log_i32 (i32.wrap_i64 (call $dir_open (i32.const 2))))
-                (call $log_i32 (i32.wrap_i64 (call $dir_open (i32.const 0))))
-                (call $log_i32 (i32.wrap_i64 (call $file_open (i32.const 0))))
+                (call $log_i64 (call $dir_open (i32.const 2)))
+                (call $log_i64 (call $dir_open (i32.const 0)))
+                (call $log_i64 (call $file_open (i32.const 0)))
               )
             )
-            ;; dt=3: intento de apilar file_open con dir_pick pendiente (con gesto nuevo) -> -11 Pending
+            ;; dt=3: intento de apilar file_open con dir_pick pendiente (con gesto nuevo) -> -5 Busy
             (if (i32.eq (local.get $dt) (i32.const 3))
-              (then (call $log_i32 (i32.wrap_i64 (call $file_open (i32.const 0)))))
+              (then (call $log_i64 (call $file_open (i32.const 0))))
             )
-            ;; dt=4: recoger carpeta Read, intentar Write -> -5, y list OOB -> -2
+            ;; dt=4: recoger carpeta Read, intentar Write -> -2, y list OOB -> -10
             (if (i32.eq (local.get $dt) (i32.const 4))
               (then
                 (global.set $dh (call $dir_poll))
-                (call $log_i32 (i32.wrap_i64 (global.get $dh)))
-                (call $log_i32 (i32.wrap_i64 (call $dir_open_file (global.get $dh) (i32.const 0) (i32.const 8) (i32.const 1))))
+                (call $log_i64 (global.get $dh))
+                (call $log_i64 (call $dir_open_file (global.get $dh) (i32.const 0) (i32.const 8) (i32.const 1)))
                 (call $log_i32 (call $dir_list (global.get $dh) (i32.const 0) (i32.const 0) (i32.const 65536) (i32.const 32)))
               )
             )
-            ;; dt=5: tras navegación (nueva generación) la carpeta queda revocada -> -7
+            ;; dt=5: tras navegación (nueva generación) la carpeta queda revocada -> -12 (Closed)
             (if (i32.eq (local.get $dt) (i32.const 5))
               (then
                 (call $log_i32 (call $dir_list (global.get $dh) (i32.const 0) (i32.const 0) (i32.const 64) (i32.const 256)))
@@ -1920,14 +2586,13 @@ mod fs_abi_tests {
         };
 
         let r1 = host.step_abi_app(s1.id(), inst, 1, 10, vec![]).unwrap();
-        assert_eq!(r1.logs, vec!["-9"]);
+        assert_eq!(r1.logs, vec!["-2"]);
 
         let r2 = host.step_abi_app(s1.id(), inst, 2, 20, vec![key]).unwrap();
-        assert_eq!(r2.logs, vec!["-5", "0", "-9"]);
+        assert_eq!(r2.logs, vec!["-2", "0", "-2"]);
 
         let r3 = host.step_abi_app(s1.id(), inst, 3, 30, vec![key]).unwrap();
-        // `-11` = b'-' seguido de b'0' + 11 = ';' en el helper de 1 dígito.
-        assert_eq!(r3.logs, vec!["-;"]);
+        assert_eq!(r3.logs, vec!["-5"]);
 
         let req = host.pending_pick_request(s1.id(), inst).unwrap();
         host.complete_picked_dir(
@@ -1941,7 +2606,7 @@ mod fs_abi_tests {
         .unwrap();
 
         let r4 = host.step_abi_app(s1.id(), inst, 4, 40, vec![]).unwrap();
-        assert_eq!(r4.logs, vec!["1", "-5", "-2"]);
+        assert_eq!(r4.logs, vec!["4294967296", "-2", "-10"]);
 
         // Cambiar de generación revoca el DirHandle.
         let _g2 = host
@@ -1952,7 +2617,7 @@ mod fs_abi_tests {
             )
             .unwrap();
         let r5 = host.step_abi_app(s1.id(), inst, 5, 50, vec![]).unwrap();
-        assert_eq!(r5.logs, vec!["-7"]);
+        assert_eq!(r5.logs, vec!["-12"]);
         assert_eq!(host.fs_active_dir_grants().unwrap(), 0);
         host.shutdown();
     }

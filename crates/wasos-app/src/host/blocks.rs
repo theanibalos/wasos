@@ -133,6 +133,7 @@ pub(crate) trait BlocksBackend {
         transport: Arc<dyn RangeTransport + Send + Sync>,
         uses_https: bool,
     ) -> Result<ResourceId, BlockError>;
+    fn revoke_network_origin(&mut self, caller: SessionId, origin: &str);
     fn revoke_verified_resource(
         &mut self,
         caller: SessionId,
@@ -281,6 +282,9 @@ impl Host {
         let (_, backend) = blocks.as_mut().ok_or(BlockError::Unavailable)?;
         if !self.sessions.borrow().contains_key(&session.0) {
             return Err(BlockError::Unavailable);
+        }
+        if self.network_blocked(session, url) {
+            return Err(BlockError::WrongOwner);
         }
         backend.read_block(session, url, range, expected_hash, transport)
     }
@@ -484,7 +488,19 @@ impl Host {
         if !self.sessions.borrow().contains_key(&session.0) {
             return Err(BlockError::Unavailable);
         }
+        let mode = self.session_egress_mode(session);
+        if self.network_blocked(session, &url)
+            || mode.is_airgap()
+            || (mode == wasos_protocol::EgressMode::LoopbackOnly
+                && (!super::net::is_strict_loopback_net_url(&url) || !addr.ip().is_loopback()))
+            || (!origin.is_local()
+                && self.public_enabled(session, generation)
+                && !wasos_protocol::is_public_ip(addr.ip()))
+        {
+            return Err(BlockError::WrongOwner);
+        }
         self.verify_nav_binding(session, origin, generation)?;
+        self.record_resource(session, &url, 0);
         let pack_size = {
             let blocks = self.blocks.borrow();
             let (_, backend) = blocks.as_ref().ok_or(BlockError::Unavailable)?;
@@ -560,6 +576,12 @@ impl Host {
             let (_, backend) = blocks.as_ref().ok_or(BlockError::Unavailable)?;
             backend.validate_static_index(index_bytes, &url, root, size)?
         };
+        if from_https {
+            if self.network_blocked(session, &url) {
+                return Err(BlockError::WrongOwner);
+            }
+            self.record_resource(session, &url, 0);
+        }
         let bound = reader.open_bound_reader(url.path_and_query(), pack_size)?;
         let transport: Arc<dyn RangeTransport + Send + Sync> =
             Arc::new(BoundRangeTransportAdapter {

@@ -1,11 +1,11 @@
-# Instrucciones para crear apps con `wasos-sdk` (`wasos_v0`)
+# Instrucciones para crear apps con `wasos-sdk` (`wasos_v1`)
 
 Este archivo es autocontenido: contiene todo lo necesario para que una persona o un agente de IA desarrolle una aplicación `.wasm` válida para WasOS usando únicamente esta carpeta `sdk/` (sin necesitar el código fuente del navegador).
 
 ## 1. Contrato mínimo y reglas estrictas
 
 - **Plantillas sin WASI, `env` ni `std`.** Para portar código existente, consulta [COMPATIBILITY.md](COMPATIBILITY.md). Comprueba las dependencias transitivas antes de elegir plantilla o adaptar un toolkit gráfico.
-- **Monohilo obligatorio:** `wasos-sdk` rechaza en tiempo de compilación `wasm32` con `target_feature = "atomics"`.
+- **Monohilo por defecto.** Solo si el host autoriza el perfil pesado, usa [template-threads](template-threads/README.md) con la feature `threads`. No actives atomics en las plantillas estándar.
 - **Sin `unsafe` ni `extern "C"` en la app:** implementa el trait `wasos_sdk::App` y exporta con `wasos_sdk::export_app!(MiApp, MiApp::new());`.
   - Si la app solo usa `surface_present`, `input_poll`, `input_capture` y `nav_request` (sin imports asíncronos ni red/archivos/media), puedes añadir `, on_demand` para exportar `wasos_on_demand()`.
 - **Exports obligatorios en el `.wasm` resultante:**
@@ -45,11 +45,11 @@ Elige el motor según la aplicación. La [plantilla GPU](template-gpu/src/lib.rs
 - **`Canvas`:** además de `clear`, `set_pixel` y `fill_rect`, dispone de `draw_text(x, y, text, scale, color)` y `Canvas::text_width(text, scale)` (fuente bitmap 3×5 sin heap; soporta `\n`, `A-Z`, `0-9`, `: - + . ! / _ % ?`), `copy_within` (copia interna con soporte de solapamiento vertical y horizontal sin heap), `scroll_y`, `blit_row`, `get_pixel`, `pixels` y `pixels_mut`.
 - **`gpu` (`GP07`):** además de los pipelines gráficos clásicos, dispone de `BufferUsage::Storage`, `TextureFormat::Depth32Float`, `BindEntryKind` / `BindGroupEntry`, `create_render_target`, `create_bind_group`, `create_bind_group_pipeline`, `create_compute_pipeline` y los comandos `CommandBuffer::{begin_render_pass_offscreen, end_render_pass, set_viewport, set_bind_group, begin_compute_pass, set_compute_pipeline, dispatch_workgroups, end_compute_pass}` (con validación Naga y `CompareFunction::LessEqual` para aristas CAD coplanares sin *z-fighting*).
 
-## 3. Mapa completo de los 83 imports estándar de `wasos_v0`
+## 3. Mapa completo de la ABI `wasos_v1` (histórico: `wasos_v0` tenía 83 imports)
 
-Todos están envueltos de forma segura en `wasos-sdk` (`wasos-sdk/src/raw.rs` + `wasos-sdk/src/lib.rs`). El validador del host (`validate.rs`) admite además `thread_spawn` y `thread_join` (total **85**) únicamente bajo perfil pesado con `wasm-threads` (`THR01`).
+La ABI tiene 20 imports estándar y 2 opcionales de hilos, 22 en total. El SDK agrupa las operaciones de la tabla mediante estos imports. Usa `threads::parallel` para el cálculo auxiliar bajo el perfil pesado.
 
-| Módulo `wasos_sdk` | Imports `wasos_v0` | Total | Notas |
+| Módulo `wasos_sdk` | Operaciones (antes `wasos_v0`) | Total | Notas |
 | --- | --- | --- | --- |
 | Raíz | `surface_present`, `time_now_ms`, `random_get`, `log`, `nav_request` | 5 | Helpers: `App`, `export_app!`, `use_default_allocator!`, `Canvas` (`draw_text`, `text_width`, `copy_within`, `scroll_y`, `blit_row`), `rgba`, `heap`; `random_get` CSPRNG (máx. 64 KiB) |
 | `input` | `input_poll`, `input_capture`, `gamepad_state` | 3 | `input::poll() -> Option<Event>`, `input::capture(enable)`, `input::gamepad_state(pad)` |
@@ -167,7 +167,7 @@ Si tu aplicación carga recursos progresivamente mediante `.wasman`, abre la URL
 
 ## 8. Checklist antes de entregar una app
 
-- [ ] No contiene `extern "C"`, `unsafe`, WASI ni imports fuera de `wasos_v0`.
+- [ ] No contiene `extern "C"`, `unsafe`, WASI ni imports fuera de `wasos_v1`.
 - [ ] No realiza red, archivos, recursos ni portapapeles dentro de `App::init`.
 - [ ] `nav_request` se invoca en el mismo frame del gesto de usuario.
 - [ ] Maneja `Event::Resize` para aspecto, layout y hit-testing del puntero.

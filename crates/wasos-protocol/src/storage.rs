@@ -2,7 +2,7 @@
 
 use crate::{SessionId, VerifiedOrigin};
 
-/// Códigos de retorno de la ABI `wasos_v0` para almacenamiento clave-valor por origen (`KV01`).
+/// Códigos de retorno de la ABI `wasos_v1` para almacenamiento clave-valor por origen (`KV01`).
 pub const STORAGE_ABI_OK: i32 = 0;
 pub const STORAGE_ABI_NOT_FOUND: i32 = -1;
 pub const STORAGE_ABI_INVALID_KEY: i32 = -2;
@@ -161,7 +161,7 @@ pub trait StorageBridge {
     fn origin_bytes(&self, origin: &VerifiedOrigin) -> Result<u64, StorageError>;
 }
 
-/// Puente ABI `wasos_v0` de almacenamiento clave-valor cuyo `VerifiedOrigin` deriva siempre el host.
+/// Puente ABI `wasos_v1` de almacenamiento clave-valor cuyo `VerifiedOrigin` deriva siempre el host.
 pub trait StorageAbiBridge {
     fn get(&self, session: SessionId, key: &str) -> Result<Option<Vec<u8>>, StorageError>;
     fn set(&mut self, session: SessionId, key: &str, value: &[u8]) -> Result<(), StorageError>;

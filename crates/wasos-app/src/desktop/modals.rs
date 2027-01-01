@@ -307,6 +307,8 @@ pub(super) fn build_security_popover_spec(
         tab_vram_bytes,
         origin_cache_bytes,
         gpu_available: host.is_gpu_process(),
+        network_available: host.network_panel_available(tab.session),
+        network_rows: None,
         gpu_rows: None,
     }
 }

@@ -118,11 +118,9 @@ fn build_depth_wireframe_wasm() -> Vec<u8> {
 
     wat::parse_str(format!(
         r#"(module
-        (import "wasos_v0" "gpu_create_shader" (func $shader (param i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_create_pipeline" (func $pipe (param i32 i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_create_buffer" (func $buf (param i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_write_buffer" (func $wbuf (param i32 i32 i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_submit" (func $submit (param i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_create" (func $gpu_create (param i32 i32 i32) (result i64)))
+        (import "wasos_v1" "gpu_write" (func $gpu_write (param i64 i64 i32 i32 i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_submit" (func $submit (param i32 i32 i32) (result i64)))
         (memory (export "memory") 1)
         (data (i32.const 0) "{near_red}")
         (data (i32.const 144) "{far_blue}")
@@ -132,6 +130,17 @@ fn build_depth_wireframe_wasm() -> Vec<u8> {
         (data (i32.const 512) "{wgsl}")
         (data (i32.const 1021) "{cmds}")
         (func $ok (param i32) (if (local.get 0) (then unreachable)))
+        (func $buf (param $u i32) (param $sz i32) (result i32)
+            (i32.store (i32.const 2048) (local.get $u))
+            (i32.store (i32.const 2052) (local.get $sz))
+            (i32.wrap_i64 (call $gpu_create (i32.const 1) (i32.const 2048) (i32.const 8))))
+        (func $pipe (param $sh i32) (param $lay i32) (param $fl i32) (result i32)
+            (i32.store (i32.const 2048) (local.get $sh))
+            (i32.store (i32.const 2052) (local.get $lay))
+            (i32.store (i32.const 2056) (local.get $fl))
+            (i32.wrap_i64 (call $gpu_create (i32.const 6) (i32.const 2048) (i32.const 12))))
+        (func $wbuf (param $h i32) (param $off i32) (param $ptr i32) (param $len i32) (result i32)
+            (call $gpu_write (i64.extend_i32_u (local.get $h)) (i64.extend_i32_u (local.get $off)) (local.get $ptr) (local.get $len) (i32.const 0) (i32.const 0)))
         (func (export "wasos_init") (param i32 i32)
             (local $sh i32)
             (local $p_tri i32)
@@ -141,7 +150,7 @@ fn build_depth_wireframe_wasm() -> Vec<u8> {
             (local $v_grn i32)
             (local $v_yel i32)
             (local $ub i32)
-            (local.set $sh (call $shader (i32.const 512) (i32.const {wgsl_len})))
+            (local.set $sh (i32.wrap_i64 (call $gpu_create (i32.const 5) (i32.const 512) (i32.const {wgsl_len}))))
             (local.set $p_tri (call $pipe (local.get $sh) (i32.const 1) (i32.const {flags_tri})))
             (local.set $p_ln (call $pipe (local.get $sh) (i32.const 1) (i32.const {flags_line})))
             (local.set $v_red (call $buf (i32.const 1) (i32.const 144)))
@@ -162,7 +171,7 @@ fn build_depth_wireframe_wasm() -> Vec<u8> {
             (i32.store (i32.const 1101) (local.get $v_grn))
             (i32.store (i32.const 1119) (local.get $v_yel)))
         (func (export "wasos_frame") (param i32)
-            (call $ok (call $submit (i32.const 1021) (i32.const 111)))))"#,
+            (call $ok (i32.wrap_i64 (call $submit (i32.const 1021) (i32.const 111) (i32.const 0))))))"#,
         near_red = esc(&near_red),
         far_blue = esc(&far_blue),
         front_edge = esc(&front_edge),
@@ -187,11 +196,13 @@ fn build_alloc_buf_wasm(bytes: i32, expect_code: i32, trap_on_frame: bool) -> Ve
     };
     wat::parse_str(format!(
         r#"(module
-        (import "wasos_v0" "gpu_create_buffer" (func $buf (param i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_create" (func $gpu_create (param i32 i32 i32) (result i64)))
         (memory (export "memory") 1)
         (func (export "wasos_init") (param i32 i32)
             (local $h i32)
-            (local.set $h (call $buf (i32.const 1) (i32.const {bytes})))
+            (i32.store (i32.const 512) (i32.const 1))
+            (i32.store (i32.const 516) (i32.const {bytes}))
+            (local.set $h (i32.wrap_i64 (call $gpu_create (i32.const 1) (i32.const 512) (i32.const 8))))
             {init_check})
         (func (export "wasos_frame") (param i32)
             {frame_body}))"#
@@ -330,8 +341,12 @@ fn gpu_multi_tab_vram_quota_and_cleanup_attack() {
     // Pestaña A reserva 2x 256 KiB (llena su cuota de 512 KiB) e intenta 64 KiB extra -> QuotaExceeded (-4).
     let wasm_a_ok_then_fail = wat::parse_str(
         r#"(module
-        (import "wasos_v0" "gpu_create_buffer" (func $buf (param i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_create" (func $gpu_create (param i32 i32 i32) (result i64)))
         (memory (export "memory") 1)
+        (func $buf (param $u i32) (param $sz i32) (result i32)
+            (i32.store (i32.const 512) (local.get $u))
+            (i32.store (i32.const 516) (local.get $sz))
+            (i32.wrap_i64 (call $gpu_create (i32.const 1) (i32.const 512) (i32.const 8))))
         (func (export "wasos_init") (param i32 i32)
             (if (i32.le_s (call $buf (i32.const 1) (i32.const 262144)) (i32.const 0)) (then unreachable))
             (if (i32.le_s (call $buf (i32.const 1) (i32.const 262144)) (i32.const 0)) (then unreachable))
@@ -349,8 +364,12 @@ fn gpu_multi_tab_vram_quota_and_cleanup_attack() {
     // Pestaña B reserva otros 512 KiB (alcanza techo global de 1 MiB).
     let wasm_b = wat::parse_str(
         r#"(module
-        (import "wasos_v0" "gpu_create_buffer" (func $buf (param i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_create" (func $gpu_create (param i32 i32 i32) (result i64)))
         (memory (export "memory") 1)
+        (func $buf (param $u i32) (param $sz i32) (result i32)
+            (i32.store (i32.const 512) (local.get $u))
+            (i32.store (i32.const 516) (local.get $sz))
+            (i32.wrap_i64 (call $gpu_create (i32.const 1) (i32.const 512) (i32.const 8))))
         (func (export "wasos_init") (param i32 i32)
             (if (i32.le_s (call $buf (i32.const 1) (i32.const 262144)) (i32.const 0)) (then unreachable))
             (if (i32.le_s (call $buf (i32.const 1) (i32.const 262144)) (i32.const 0)) (then unreachable)))

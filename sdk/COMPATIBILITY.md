@@ -35,9 +35,9 @@ Evita `on_demand` mientras haya operaciones que requieran sondeo. Mantén las so
 ## Dónde termina el SDK
 
 - **Interfaz gráfica.** En el repositorio completo, [egui_wasos.rs](../examples/egui_demo/egui_wasos.rs) muestra controles propios, entrada y dibujo GPU. [La demo](../examples/egui_demo/main.rs) muestra cómo se ensamblan. Es una referencia con llamadas directas a la ABI. El SDK no exporta ese módulo ni ofrece compatibilidad directa con aplicaciones `egui` o `eframe`.
-- **Hilos.** El SDK Rust es monohilo y rechaza `atomics` en wasm32. El host reserva `thread_spawn` y `thread_join` para módulos preparados para memoria compartida con soporte de hilos habilitado en el perfil pesado. Elegir ese perfil no convierte la plantilla en multihilo.
+- **Hilos.** El SDK estándar requiere wasm32 monohilo. [template-threads](template-threads/README.md) habilita un auxiliar de cálculo con memoria compartida y la feature `threads`. Requiere autorización del perfil pesado. No convierte una biblioteca basada en pthreads en un módulo WasOS.
 - **WASI.** Las plantillas usan `wasm32-unknown-unknown`. La opción explícita `wasi-lite` del host cubre un subconjunto de `wasi_snapshot_preview1` para reloj, salida, aleatoriedad, argumentos, entorno y salida del proceso. No concede acceso general a disco ni red. Una dependencia que exige WASI completo requiere adaptación.
-- **Versiones.** Conserva juntos SDK y plantilla de la misma revisión. Comprueba el módulo en cada versión de WasOS que declares compatible. El nombre `wasos_v0` por sí solo no garantiza que estén disponibles todas las funciones o permisos.
+- **Versiones.** Conserva juntos SDK y plantilla de la misma revisión. Comprueba el módulo en cada versión de WasOS que declares compatible. El nombre `wasos_v1` por sí solo no garantiza que estén disponibles todas las funciones o permisos.
 
 ## Verificar el port
 
@@ -49,6 +49,6 @@ cargo tree -p wasos-template-alloc --target wasm32-unknown-unknown -e features
 cargo build -p wasos-template-alloc --target wasm32-unknown-unknown --release --locked
 ```
 
-El resultado por defecto es `target/wasm32-unknown-unknown/release/wasos_template_alloc.wasm`. Si tienes WABT, usa `wasm-objdump -x` sobre el archivo para revisar imports y exports. En una app estándar del SDK comprueba que solo se importan funciones de `wasos_v0` y que se exportan `memory`, `wasos_init` y `wasos_frame`.
+El resultado por defecto es `target/wasm32-unknown-unknown/release/wasos_template_alloc.wasm`. Si tienes WABT, usa `wasm-objdump -x` sobre el archivo para revisar imports y exports. En una app estándar del SDK comprueba que solo se importan funciones de `wasos_v1` y que se exportan `memory`, `wasos_init` y `wasos_frame`.
 
 Abre el archivo en la versión objetivo de WasOS. Prueba una entrada válida y comprueba el resultado. Repite con cancelación, permiso denegado y una entrada que supere el límite de la aplicación. Verifica que la interfaz sigue respondiendo y que puedes iniciar una operación nueva. Registra la versión del host, el perfil utilizado y las pruebas pendientes.

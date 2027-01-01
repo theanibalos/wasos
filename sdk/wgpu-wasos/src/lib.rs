@@ -145,8 +145,8 @@ impl Gateway {
         }
         let mut buf = [0u8; 20];
         let rc = wasos_sdk::media::video_planes(media_handle, &mut buf);
-        if rc != 0 {
-            return Err(if rc == 1 {
+        if rc != 1 {
+            return Err(if rc == 0 {
                 Error::Unavailable
             } else {
                 Error::Invalid

@@ -25,7 +25,7 @@
 | `8` | `wasos-input` | `InputRouter` | `input` | `crates/wasos-protocol/src/input.rs` | `crates/wasos-app/src/wiring/input.rs` | `crates/wasos-app/src/host/input.rs` | — |
 | `9` | `wasos-fs` | `FileService` | `fs` | `crates/wasos-protocol/src/fs.rs` | `crates/wasos-app/src/wiring/fs.rs` | `crates/wasos-app/src/host/fs.rs` | `libc` |
 | `10` | `wasos-net` | `NetService` | `net` | `crates/wasos-protocol/src/net.rs` | `crates/wasos-app/src/wiring/net.rs` | `crates/wasos-app/src/host/net.rs` | — |
-| `11` | `wasos-https` | `HttpsService` | `https` | `crates/wasos-protocol/src/https.rs` | `crates/wasos-app/src/wiring/https.rs` | `crates/wasos-app/src/host/https.rs` | `rustls`, `rustls-pki-types` |
+| `11` | `wasos-https` | `HttpsService` | `https` | `crates/wasos-protocol/src/https.rs` | `crates/wasos-app/src/wiring/https.rs` | `crates/wasos-app/src/host/https.rs` | `libc`, `rustls`, `rustls-pki-types` |
 | `12` | `wasos-nav` | `NavManager` | `nav` | `crates/wasos-protocol/src/nav.rs` | `crates/wasos-app/src/wiring/nav.rs` | `crates/wasos-app/src/host/nav.rs` | — |
 | `13` | `wasos-cache` | `ContentCache` | `cache` | `crates/wasos-protocol/src/cache.rs` | `crates/wasos-app/src/wiring/cache.rs` | `crates/wasos-app/src/host/cache.rs` | `blake3`, `libc` |
 | `14` | `wasos-blocks` | `BlockReader` | `blocks` | `crates/wasos-protocol/src/blocks.rs` | `crates/wasos-app/src/wiring/blocks.rs` | `crates/wasos-app/src/host/blocks.rs` | `bao` |
@@ -83,7 +83,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
 | `manifest` | `crates/wasos-app/tests/manifest.rs` |
 | `media` | `crates/wasos-app/tests/media.rs`, `crates/wasos-app/tests/media/`, `crates/wasos-app/tests/media_images_rh11.rs`, `crates/wasos-app/tests/media_ops_rh26.rs`, `crates/wasos-app/tests/media_rh13_rh14.rs`, `crates/wasos-protocol/tests/media.rs` |
 | `nav` | `crates/wasos-app/tests/nav.rs`, `crates/wasos-nav/tests/`, `crates/wasos-protocol/tests/nav.rs` |
-| `net` | `crates/wasos-app/tests/net.rs`, `crates/wasos-net/tests/`, `crates/wasos-protocol/tests/net.rs` |
+| `net` | `crates/wasos-app/tests/net.rs`, `crates/wasos-app/tests/net/`, `crates/wasos-net/tests/`, `crates/wasos-protocol/tests/net.rs` |
 | `shell` | `crates/wasos-app/tests/shell.rs`, `crates/wasos-protocol/tests/shell.rs`, `crates/wasos-shell/tests/` |
 | `storage` | `crates/wasos-app/tests/storage.rs`, `crates/wasos-protocol/tests/storage.rs`, `crates/wasos-storage/tests/` |
 | `surface` | `crates/wasos-app/tests/surface.rs`, `crates/wasos-protocol/tests/surface.rs`, `crates/wasos-surface/tests/` |
@@ -111,7 +111,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
 - `manifest.rs`: `ManifestError`, `ManifestResource`, `ResourceManifest`
 - `media.rs`: `MediaAbiInfo`, `MediaAbiFrameMeta`, `MediaAbiVideoPlanes`, `MediaAbiBridge`, `MediaPacketHeader`, `MediaPacketMeta`, `MediaDecodedMeta`, `MediaBufferLease` (+28)
 - `nav.rs`: `NavMode`, `NavGeneration`, `NavError`, `AppRoute`, `HistoryEntry`, `NavLimits`
-- `net.rs`: `EgressMode`, `NetError`, `NetUrl`, `NetMethod`, `RequestKind`, `NetRequest`, `NetResponse`, `NetLimits` (+24)
+- `net.rs`: `EgressMode`, `NetError`, `NetUrl`, `NetMethod`, `RequestKind`, `NetRequest`, `NetResponse`, `NetLimits` (+27)
 - `shell.rs`: `TabId`, `ShellError`, `BackgroundTabPolicy`, `BackgroundTabScheduler`, `Rect`, `VerifiedOrigin`
 - `storage.rs`: `StorageError`, `StorageLimits`, `StorageStats`, `StorageKey`, `StorageBridge`, `StorageAbiBridge`
 - `surface.rs`: `SurfaceId`, `ColorRgba`, `DrawCommand`, `SurfaceError`, `SurfaceLimits`
@@ -144,19 +144,21 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
   - `media/`: trait `MediaImageJob`, `MediaStreamHandle`, `MediaBackend`; pub fn `media_open_mp4_fixture`, `resolve_media_helper_path_with`, `set_async_media_open`, `has_media_backend`, `media_stats`, `configure_media_helper` (+40)
   - `mod.rs`: pub fn `provider_ids`, `active_sessions`, `open_session`, `shutdown`, `id`, `take_result`
   - `nav.rs`: trait `NavBackend`; pub fn `bind_manifest`, `nav_stats`, `host_navigate`, `app_route`, `nav_reload`, `nav_back` (+7)
-  - `net.rs`: trait `NetBackend`; pub fn `net_stats`, `net_grant_count`, `set_session_egress_mode`, `cycle_session_egress_mode`, `set_session_airgap`, `toggle_session_airgap` (+27)
+  - `net.rs`: trait `NetBackend`; pub fn `net_stats`, `net_grant_count`, `set_session_egress_mode`, `cycle_session_egress_mode`, `set_session_airgap`, `toggle_session_airgap` (+32)
   - `shell.rs`: trait `ShellBackend`; pub fn `open_tab`, `open_tab_job`, `take_tab_result`, `activate_tab`, `close_tab`, `active_tab_id` (+5)
   - `shutdown.rs`: pub fn —
   - `storage.rs`: trait `StorageBackend`; pub fn `is_persistent_origin`, `has_storage_backend`, `storage_is_persistent`, `storage_clear_ephemeral_session`, `storage_stats`, `storage_get` (+7)
   - `surface.rs`: trait `SurfaceBackend`; pub fn `surface_stats`, `create_surface`, `create_tab_surface`, `surface_initialized`, `surface_frame_seq`, `present_surface` (+8)
   - `worker.rs`: pub fn `open`, `remove_worker`, `execute`, `run`
 
-## Contrato guest `wasos_v0` (`crates/wasos-worker/src/abi/`)
+## Contrato guest `wasos_v1` (`crates/wasos-worker/src/abi/v1/`)
 
-- Exports requeridos: `wasos_init` `(i32, i32) -> ()`
+- Exports requeridos: `memory` `memory`, `wasos_init` `(i32, i32) -> ()`, `wasos_frame` `(i32) -> ()`
 - Imports permitidos:
-  - `thread_spawn` `(i32) -> i32`
-  - `thread_join` `(i32) -> i32`
+  - `io_submit` `(i32, i32) -> i32`
+  - `io_poll` `(i32, i32) -> i32`
+  - `io_cancel` `(i64) -> i32`
+  - `handle_close` `(i64) -> i32`
   - `surface_present` `(i32, i32, i32) -> i32`
   - `input_poll` `(i32) -> i32`
   - `input_capture` `(i32) -> i32`
@@ -165,81 +167,16 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
   - `random_get` `(i32, i32) -> i32`
   - `log` `(i32, i32) -> i32`
   - `nav_request` `(i32, i32, i32) -> i32`
-  - `gpu_create_buffer` `(i32, i32) -> i32`
-  - `gpu_write_buffer` `(i32, i32, i32, i32) -> i32`
-  - `gpu_read_buffer` `(i32, i32, i32, i32) -> i32`
-  - `gpu_upload_from_file` `(i64, i64, i32, i32, i32) -> i32`
-  - `gpu_create_texture` `(i32, i32, i32) -> i32`
-  - `gpu_write_texture` `(i32, i32, i32, i32) -> i32`
-  - `gpu_write_texture_region` `(i32, i32, i32, i32, i32, i32, i32, i32) -> i32`
-  - `gpu_copy_buffer` `(i32, i32, i32, i32, i32) -> i32`
-  - `gpu_copy_texture` `(i32, i32, i32, i32, i32, i32, i32, i32) -> i32`
-  - `gpu_create_texture_pipeline` `(i32, i32, i32, i32, i32) -> i32`
-  - `gpu_create_render_target` `(i32, i32, i32) -> i32`
-  - `gpu_create_bind_group` `(i32, i32) -> i32`
-  - `gpu_create_bind_group_pipeline` `(i32, i32, i32, i32, i32) -> i32`
-  - `gpu_create_compute_pipeline` `(i32, i32, i32, i32, i32) -> i32`
-  - `gpu_create_shader` `(i32, i32) -> i32`
-  - `gpu_create_pipeline` `(i32, i32, i32) -> i32`
-  - `gpu_submit` `(i32, i32) -> i32`
   - `gpu_caps` `(i32, i32) -> i32`
-  - `gpu_submit_tracked` `(i32, i32) -> i64`
-  - `gpu_poll_ticket` `(i64) -> i32`
-  - `gpu_read_start` `(i32, i32, i32) -> i64`
-  - `gpu_read_texture_start` `(i32, i32, i32, i32, i32) -> i64`
-  - `gpu_read_poll` `(i64) -> i32`
-  - `gpu_read_take` `(i64, i32, i32) -> i32`
-  - `gpu_read_cancel` `(i64) -> i32`
-  - `gpu_destroy` `(i32) -> i32`
-  - `resource_info` `(i32, i32) -> i32`
-  - `resource_read_start` `(i64, i64, i32) -> i64`
-  - `resource_read_poll` `(i64, i32, i32) -> i32`
-  - `resource_read_cancel` `(i64) -> i32`
-  - `audio_open` `(i32, i32, i32, i32) -> i32`
-  - `audio_write_pcm` `(i32, i32, i32) -> i32`
-  - `audio_clock_ms` `(i32) -> i64`
-  - `audio_close` `(i32) -> i32`
-  - `fetch_start` `(i32, i32, i32, i32, i32) -> i64`
-  - `fetch_poll` `(i64, i32, i32) -> i32`
-  - `fetch_cancel` `(i64) -> i32`
-  - `ws_open` `(i32, i32) -> i64`
-  - `ws_send` `(i64, i32, i32, i32) -> i32`
-  - `ws_recv` `(i64, i32, i32) -> i32`
-  - `ws_close` `(i64) -> i32`
-  - `fs_pick_open` `(i32) -> i64`
-  - `fs_pick_poll` `() -> i64`
-  - `fs_pick_cancel` `() -> i32`
-  - `fs_read` `(i64, i64, i32, i32) -> i32`
-  - `fs_write` `(i64, i32, i32) -> i32`
-  - `fs_close` `(i64) -> i32`
-  - `fs_dir_pick_open` `(i32) -> i64`
-  - `fs_dir_pick_poll` `() -> i64`
-  - `fs_dir_pick_cancel` `() -> i32`
-  - `fs_dir_list` `(i64, i32, i32, i32, i32) -> i32`
-  - `fs_dir_open_file` `(i64, i32, i32, i32) -> i64`
-  - `fs_dir_close` `(i64) -> i32`
-  - `clipboard_read` `(i32, i32) -> i32`
-  - `clipboard_write` `(i32, i32) -> i32`
-  - `media_open` `(i64) -> i64`
-  - `media_open_url` `(i32, i32) -> i64`
-  - `media_decode_image` `(i32, i32, i32, i32, i32, i32, i32) -> i32`
-  - `media_info` `(i64, i32, i32) -> i32`
-  - `media_set_paused` `(i64, i32) -> i32`
-  - `media_set_volume` `(i64, i32) -> i32`
-  - `media_video_planes` `(i64, i32, i32) -> i32`
-  - `media_seek` `(i64, i64) -> i32`
-  - `media_poll_frame` `(i64, i32, i32) -> i32`
-  - `media_release_frame` `(i64, i64, i64) -> i32`
-  - `media_close` `(i64) -> i32`
-  - `storage_get` `(i32, i32, i32, i32) -> i32`
-  - `storage_set` `(i32, i32, i32, i32) -> i32`
-  - `storage_delete` `(i32, i32) -> i32`
-  - `local_listen` `(i32, i32, i32) -> i64`
-  - `local_accept` `(i64) -> i64`
-  - `local_recv` `(i64, i32, i32) -> i32`
-  - `local_send` `(i64, i32, i32) -> i32`
-  - `local_close_conn` `(i64) -> i32`
-  - `local_close_listener` `(i64) -> i32`
+  - `gpu_create` `(i32, i32, i32) -> i64`
+  - `gpu_write` `(i64, i64, i32, i32, i32, i32) -> i32`
+  - `gpu_copy` `(i64, i64, i32, i32) -> i32`
+  - `gpu_submit` `(i32, i32, i32) -> i64`
+  - `audio_write_pcm` `(i64, i32, i32) -> i32`
+  - `audio_clock_ms` `(i64) -> i64`
+  - `media_ctrl` `(i64, i32, i64, i32, i32) -> i32`
+  - `thread_spawn` `(i32) -> i32`
+  - `thread_join` `(i32) -> i32`
 
 ## Dependencias externas confinadas
 
@@ -257,6 +194,7 @@ Puntos de entrada por nombre de dominio o prefijo `dominio_` y suites del provee
 | `wasos-gpu` | `dependencies` | `ash` | `0.38` |
 | `wasos-gpu` | `dependencies` | `libc` | `0.2` |
 | `wasos-gpu` | `dependencies` | `wgpu` | `31 (std,vulkan,wgsl)` |
+| `wasos-https` | `dependencies` | `libc` | `0.2` |
 | `wasos-https` | `dependencies` | `rustls` | `0.23 (aws_lc_rs,prefer-post-quantum,std,tls12)` |
 | `wasos-https` | `dependencies` | `rustls-pki-types` | `1 (std)` |
 | `wasos-media` | `dependencies` | `libc` | `0.2` |

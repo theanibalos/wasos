@@ -196,3 +196,9 @@ Tras GQ13 y [GP09](evidence/GP09.md). Prueba física en `gpu_window` con las mis
 
 - `gq14_physical_progress` mantiene una sesión interactiva mientras otra edita y exporta por teselas. Comprobar píxeles, progreso, transporte, p95 de latencia, memoria y liberación al cerrar. Registrar hardware y controlador.
 - `gq14_device_loss_attack` interrumpe el auxiliar con operaciones pendientes. Exigir rechazo de resultados antiguos y presentación nueva de una sesión CPU. Repetir sin proveedor. Documentar límites físicos del controlador. Dejar abierto si falta una GPU.
+
+### THR02
+
+Tras [THR01](evidence/THR01.md), habilitar cálculo paralelo opcional en el SDK Rust. Solo el host concede el perfil pesado. Un trabajo por vez con datos escalares, pila independiente y plazo del frame. Sin permisos nuevos. Ante fallo de unión no reutilizar la pila. El host conserva la cancelación y retirada al cerrar la sesión. Al quitar la feature deben permanecer idénticos los binarios estándar.
+
+Verificar en Debian con `wasos-app --test abi_process --all-features` los casos `sdk_threads_parallel` (resultado y reutilización) y `sdk_threads_denied` (rechazo estándar y concurrencia anidada), la regresión THR01 y gate. Documentar la compilación, comparar binarios y comprobar que el cierre libera los auxiliares.

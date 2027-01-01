@@ -382,6 +382,13 @@ impl WsOriginPolicy {
         target.is_ok_and(|t| &t == origin)
     }
 
+    pub fn authorize_public(origin: &VerifiedOrigin, url: &WsUrl) -> Result<(), WsError> {
+        if origin.is_local() || url.is_plain_loopback() {
+            return Err(WsError::UnauthorizedOrigin);
+        }
+        Self::validate_destination(url)
+    }
+
     pub fn authorize(
         origin: &VerifiedOrigin,
         grants: &BTreeSet<(String, u16)>,
@@ -400,6 +407,10 @@ impl WsOriginPolicy {
                 return Err(WsError::UnauthorizedOrigin);
             }
         }
+        Self::validate_destination(url)
+    }
+
+    fn validate_destination(url: &WsUrl) -> Result<(), WsError> {
         if let Ok(ip) = url.host().parse::<IpAddr>()
             && !is_public_ip(ip)
         {

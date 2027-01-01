@@ -2135,6 +2135,7 @@ name = "wasos-app"
 version = "0.2.2"
 dependencies = [
  "serde_json",
+ "wasos-abi",
  "wasos-alpha",
  "wasos-audio",
  "wasos-beta",
@@ -2228,6 +2229,7 @@ dependencies = [
 name = "wasos-https"
 version = "0.2.2"
 dependencies = [
+ "libc",
  "rustls",
  "rustls-pki-types",
  "wasos-protocol",

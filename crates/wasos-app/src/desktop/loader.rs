@@ -32,13 +32,14 @@ pub(super) fn resolve_target(url: &NetUrl) -> Result<SocketAddr, LoadError> {
     let Ok(addrs) = (url.host(), url.port()).to_socket_addrs() else {
         return Err(LoadError::DnsFailed);
     };
+    let mut first = None;
     for addr in addrs {
         if !is_public_ip(addr.ip()) {
             return Err(LoadError::ForbiddenDestination);
         }
-        return Ok(addr);
+        first.get_or_insert(addr);
     }
-    Err(LoadError::DnsFailed)
+    first.ok_or(LoadError::DnsFailed)
 }
 
 pub(super) fn is_web_url(raw: &str) -> bool {

@@ -99,9 +99,9 @@ impl IoQueueEngine {
 
     /// Cancela todas las operaciones pendientes (cierre/drop/error de init).
     pub(crate) fn cancel_all(&mut self, st: &mut AbiHostState) {
-        let keys: Vec<u64> = self.in_flight.keys().copied().collect();
-        for req_id in keys {
-            let _ = cancel_single(st, req_id, false);
+        let ops = std::mem::take(&mut self.in_flight);
+        for (_, op) in ops {
+            cancel_kind(st, op.kind);
         }
         self.completions.clear();
     }
@@ -112,12 +112,9 @@ fn read_u32_le(bytes: &[u8], off: usize) -> Option<u32> {
     Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
-fn cancel_single(st: &mut AbiHostState, req_id: u64, emit_cq: bool) -> AbiStatus {
-    let Some(op) = st.v1_io.in_flight.remove(&req_id) else {
-        return AbiStatus::NotFound;
-    };
+fn cancel_kind(st: &mut AbiHostState, kind: PendingKind) {
     let session = st.session;
-    match op.kind {
+    match kind {
         PendingKind::FsPickFile(_) => {
             if let Some(bridge_ptr) = st.fs_bridge {
                 // SAFETY: `HostBridgeScope` mantiene válido `fs_bridge`.
@@ -150,6 +147,13 @@ fn cancel_single(st: &mut AbiHostState, req_id: u64, emit_cq: bool) -> AbiStatus
         }
         PendingKind::GpuWaitTicket { .. } => {}
     }
+}
+
+fn cancel_single(st: &mut AbiHostState, req_id: u64, emit_cq: bool) -> AbiStatus {
+    let Some(op) = st.v1_io.in_flight.remove(&req_id) else {
+        return AbiStatus::NotFound;
+    };
+    cancel_kind(st, op.kind);
     if emit_cq {
         st.v1_io.complete(req_id, AbiStatus::Canceled, 0, 0);
     }
@@ -264,15 +268,13 @@ fn dispatch_entry(caller: &mut Caller<'_, AbiHostState>, entry: SqEntry) {
                     .complete(entry.req_id, AbiStatus::Unavailable, 0, 0);
                 return;
             };
-            {
-                let st = caller.data_mut();
-                st.user_activated = false;
-                st.activation_used_in_frame = true;
-            }
             // SAFETY: `HostBridgeScope` mantiene válido `fs_bridge`.
             match unsafe { (&mut *bridge_ptr).start_pick_dir(session, rights) } {
                 Ok(DirPickPoll::Pending) => {
-                    caller.data_mut().v1_io.in_flight.insert(
+                    let st = caller.data_mut();
+                    st.user_activated = false;
+                    st.activation_used_in_frame = true;
+                    st.v1_io.in_flight.insert(
                         entry.req_id,
                         InFlightOp {
                             generation,
@@ -281,13 +283,15 @@ fn dispatch_entry(caller: &mut Caller<'_, AbiHostState>, entry: SqEntry) {
                     );
                 }
                 Ok(DirPickPoll::Cancelled) => {
-                    caller
-                        .data_mut()
-                        .v1_io
-                        .complete(entry.req_id, AbiStatus::Canceled, 0, 0);
+                    let st = caller.data_mut();
+                    st.user_activated = false;
+                    st.activation_used_in_frame = true;
+                    st.v1_io.complete(entry.req_id, AbiStatus::Canceled, 0, 0);
                 }
                 Ok(DirPickPoll::Ready(dh)) => {
                     let st = caller.data_mut();
+                    st.user_activated = false;
+                    st.activation_used_in_frame = true;
                     match st.v1_handles.insert_dir(dh, rights) {
                         Ok(id) => st.v1_io.complete(entry.req_id, AbiStatus::Ok, id, 0),
                         Err(status) => {
@@ -1169,13 +1173,20 @@ fn dispatch_entry(caller: &mut Caller<'_, AbiHostState>, entry: SqEntry) {
             }
         }
         IoOp::GpuReadTexture => {
-            let Some((gh, _)) = caller.data().v1_handles.get_gpu(entry.handle) else {
+            let Some((gh, readonly)) = caller.data().v1_handles.get_gpu(entry.handle) else {
                 caller
                     .data_mut()
                     .v1_io
                     .complete(entry.req_id, AbiStatus::InvalidArg, 0, 0);
                 return;
             };
+            if readonly {
+                caller
+                    .data_mut()
+                    .v1_io
+                    .complete(entry.req_id, AbiStatus::PermissionDenied, 0, 0);
+                return;
+            }
             let Some(bridge_ptr) = caller.data().gpu_bridge else {
                 caller
                     .data_mut()
@@ -2058,7 +2069,9 @@ pub(super) fn register(linker: &mut Linker<AbiHostState>) -> Result<(), AbiError
                     return AbiStatus::MemoryFault.as_i32();
                 }
 
-                poll_in_flight(&mut caller);
+                if caller.data().v1_io.completions.len() < max_count {
+                    poll_in_flight(&mut caller);
+                }
 
                 let mut written = 0usize;
                 while written < max_count {

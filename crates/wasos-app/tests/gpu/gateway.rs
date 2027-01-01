@@ -50,14 +50,16 @@ fn gw03_forged_caps_attack() {
         .unwrap();
     host.activate_tab(a).unwrap();
     let wasm=wat::parse_str(r#"(module
-      (import "wasos_v0" "gpu_create_buffer" (func $buf (param i32 i32)(result i32)))
+      (import "wasos_v1" "gpu_create" (func $gpu_create (param i32 i32 i32) (result i64)))
       (memory (export "memory") 1)
       (global (export "wasos_gpu_profile") i32 (i32.const 16))
       (func (export "wasos_init")(param i32 i32)
         (if (i32.ne (i32.load (i32.const 20)) (i32.const 67108864)) (then unreachable)))
       (func (export "wasos_frame")(param i32)
         (i32.store (i32.const 20)(i32.const -1))
-        (if (i32.ne (call $buf (i32.const 1)(i32.const 16777220))(i32.const -4))(then unreachable))))"#).unwrap();
+        (i32.store (i32.const 512)(i32.const 1))
+        (i32.store (i32.const 516)(i32.const 16777220))
+        (if (i64.ne (call $gpu_create (i32.const 1)(i32.const 512)(i32.const 8))(i64.const -4))(then unreachable))))"#).unwrap();
     let app = host.spawn_abi_app(s, &wasm, 32, 32).unwrap();
     host.revoke_session_gpu_limits(s);
     assert_eq!(
@@ -78,7 +80,7 @@ fn run_batch(data: &[u8], body: &str, valid: bool, forwarded: bool) {
     let hex: String = data.iter().map(|b| format!("\\{b:02x}")).collect();
     let wasm = wat::parse_str(format!(
         r#"(module
-      (import "wasos_v0" "gpu_submit" (func $submit(param i32 i32)(result i32)))
+      (import "wasos_v1" "gpu_submit" (func $submit(param i32 i32 i32)(result i64)))
       (memory (export "memory") 2)
       (data (i32.const 0) "{hex}")
       (func (export "wasos_init")(param i32 i32))
@@ -150,7 +152,7 @@ fn gw04_submit_at_limit() {
     assert_eq!(data.len(), 65536);
     run_batch(
         &data,
-        "(if (call $submit (i32.const 0)(i32.const 65536))(then unreachable))",
+        "(if (i64.ne (call $submit (i32.const 0)(i32.const 65536)(i32.const 0))(i64.const 0))(then unreachable))",
         true,
         true,
     );
@@ -177,9 +179,9 @@ fn gw04_oversize_submit_attack() {
         ));
         assert_eq!(cursor.position(), 20);
     }
-    run_batch(&[0x82,254,255],"(if (i32.ne (call $submit(i32.const 0)(i32.const 65537))(i32.const -4))(then unreachable))
-        (if (i32.ne (call $submit(i32.const 2147483647)(i32.const 65536))(i32.const -2))(then unreachable))
-        (if (i32.ne (call $submit(i32.const 0)(i32.const -1))(i32.const -2))(then unreachable))",false,false);
+    run_batch(&[0x82,254,255],"(if (i64.ne (call $submit(i32.const 0)(i32.const 65537)(i32.const 0))(i64.const -4))(then unreachable))
+        (if (i64.ne (call $submit(i32.const 2147483647)(i32.const 65536)(i32.const 0))(i64.const -10))(then unreachable))
+        (if (i64.ne (call $submit(i32.const 0)(i32.const -1)(i32.const 0))(i64.const -1))(then unreachable))",false,false);
 }
 
 fn guest(package: &str) -> Vec<u8> {
@@ -334,7 +336,7 @@ fn gw06_instance_overflow_attack() {
     );
     run_batch(
         &encode_gpu_commands(&[draw(0, 201)]),
-        "(if (i32.ne (call $submit(i32.const 0)(i32.const 12))(i32.const -4))(then unreachable))",
+        "(if (i64.ne (call $submit(i32.const 0)(i32.const 12)(i32.const 0))(i64.const -4))(then unreachable))",
         false,
         true,
     );
@@ -458,7 +460,7 @@ fn gw10_retired_protocol_attack() {
         bytes[..4].copy_from_slice(&[version, 17, 0, 1]);
         run_batch(
             &bytes,
-            "(if (i32.ne (call $submit(i32.const 0)(i32.const 20))(i32.const -3))(then unreachable))",
+            "(if (i64.ne (call $submit(i32.const 0)(i32.const 20)(i32.const 0))(i64.const -1))(then unreachable))",
             false,
             false,
         );
@@ -478,12 +480,12 @@ fn gw04_session_limit_before_dispatch() {
     host.activate_tab(tab).unwrap();
     let wasm = wat::parse_str(
         r#"(module
-     (import "wasos_v0" "gpu_submit" (func $submit(param i32 i32)(result i32)))
+     (import "wasos_v1" "gpu_submit" (func $submit(param i32 i32 i32)(result i64)))
      (memory (export "memory") 1)
      (data (i32.const 0) "\82\11\00\01")
      (func (export "wasos_init")(param i32 i32))
      (func (export "wasos_frame")(param i32)
-      (if (i32.ne (call $submit(i32.const 0)(i32.const 20))(i32.const -4))(then unreachable))))"#,
+      (if (i64.ne (call $submit(i32.const 0)(i32.const 20)(i32.const 0))(i64.const -4))(then unreachable))))"#,
     )
     .unwrap();
     let app = host.spawn_abi_app(s, &wasm, 64, 64).unwrap();

@@ -29,7 +29,7 @@ fn desktop_cpu_composition() {
     // App Wasm mínima que pinta un cuadro RGBA sólido (0x11, 0xAA, 0xEE, 0xFF) vía surface_present.
     let solid_wasm = wat::parse_str(
         r#"(module
-            (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+            (import "wasos_v1" "surface_present" (func $present (param i32 i32 i32) (result i32)))
             (memory (export "memory") 8)
             (global $w (mut i32) (i32.const 0))
             (global $h (mut i32) (i32.const 0))

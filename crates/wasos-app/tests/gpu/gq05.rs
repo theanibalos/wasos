@@ -86,7 +86,7 @@ fn gq05_stale_completion_attack() {
     host.activate_tab(cpu_tab).unwrap();
     let counter = wat::parse_str(
         r#"(module
-        (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+        (import "wasos_v1" "surface_present" (func $present (param i32 i32 i32) (result i32)))
         (memory (export "memory") 1)
         (func (export "wasos_init") (param i32 i32)
             (i32.store (i32.const 0) (i32.const 0xff000000)))

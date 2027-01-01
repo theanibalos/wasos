@@ -14,7 +14,7 @@ struct ManagedInstance {
     instance: AbiInstance,
 }
 
-/// Gestor multi-sesión acotado de instancias `wasos_v0` (provider 15).
+/// Gestor multi-sesión acotado de instancias `wasos_v1` (provider 15).
 pub struct AbiManager {
     limits: AbiLimits,
     engine: Option<Engine>,

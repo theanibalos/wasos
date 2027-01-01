@@ -43,6 +43,7 @@ impl InflightFetch {
 
 pub struct FetchExecutor {
     limits: FetchLimits,
+    dns: crate::DnsSlots,
     next_id: u64,
     inflight: BTreeMap<FetchRequestId, InflightFetch>,
     stale: VecDeque<(FetchRequestId, SessionId)>,
@@ -64,9 +65,13 @@ impl Drop for FetchExecutor {
 }
 
 impl FetchExecutor {
+    pub(super) fn active(&self, id: FetchRequestId) -> bool {
+        self.inflight.contains_key(&id)
+    }
     pub fn new(limits: FetchLimits) -> Self {
         Self {
             limits,
+            dns: Default::default(),
             next_id: 1,
             inflight: BTreeMap::new(),
             stale: VecDeque::new(),
@@ -116,8 +121,29 @@ impl FetchExecutor {
         resolver: &dyn FetchDnsResolver,
         transport: Arc<dyn FetchTransport>,
     ) -> Result<FetchRequestId, FetchError> {
+        self.start_fetch_with_dns(
+            session, origin, generation, grants, req, resolver, transport, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_fetch_with_dns(
+        &mut self,
+        session: SessionId,
+        origin: VerifiedOrigin,
+        generation: NavGeneration,
+        grants: &BTreeSet<(String, u16)>,
+        req: FetchRequest,
+        resolver: &dyn FetchDnsResolver,
+        transport: Arc<dyn FetchTransport>,
+        deferred: Option<Arc<dyn FetchDnsResolver>>,
+    ) -> Result<FetchRequestId, FetchError> {
         req.validate(&self.limits)?;
-        FetchOriginPolicy::authorize(&origin, grants, &req.url)?;
+        if deferred.is_some() {
+            FetchOriginPolicy::authorize_resource(&origin, &req.url, true)?;
+        } else {
+            FetchOriginPolicy::authorize(&origin, grants, &req.url)?;
+        }
 
         if self.inflight.len() >= self.limits.max_inflight_total {
             return Err(FetchError::QuotaExceeded);
@@ -131,13 +157,33 @@ impl FetchExecutor {
             return Err(FetchError::QuotaExceeded);
         }
 
-        let literal_ip = req.url.host().parse::<IpAddr>().ok();
-        let ips = match literal_ip {
-            Some(ip) => vec![ip],
-            None => resolver.resolve(req.url.host())?,
+        let target = &req.url;
+        let resolve = |origin: &VerifiedOrigin,
+                       target: &wasos_protocol::NetUrl,
+                       resolver: &dyn FetchDnsResolver| {
+            let ips = match target.host().parse::<IpAddr>() {
+                Ok(ip) => vec![ip],
+                Err(_) => resolver.resolve(target.host())?,
+            };
+            FetchOriginPolicy::validate_resolved_ips(origin, target, &ips)?;
+            Ok::<_, FetchError>(SocketAddr::new(ips[0], target.port()))
         };
-        FetchOriginPolicy::validate_resolved_ips(&origin, &req.url, &ips)?;
-        let pinned = SocketAddr::new(ips[0], req.url.port());
+        let pin = if let Some(dns) = deferred
+            && target.host().parse::<IpAddr>().is_err()
+        {
+            let slot = self
+                .dns
+                .reserve(
+                    session,
+                    self.limits.max_inflight_total,
+                    self.limits.max_inflight_per_session,
+                )
+                .ok_or(FetchError::QuotaExceeded)?;
+            crate::Pin::Pending(dns, slot)
+        } else {
+            let addr = resolve(&origin, target, resolver)?;
+            crate::Pin::Ready(addr)
+        };
 
         let reserved = req.body.len();
         let next_reserved = self
@@ -167,7 +213,14 @@ impl FetchExecutor {
                     worker_done.store(true, Ordering::Release);
                     return;
                 }
-                let outcome = transport.send_fetch(pinned, &req, limits, &worker_cancelled);
+                let outcome = pin
+                    .resolve(req.url.host(), req.url.port())
+                    .and_then(|pinned| {
+                        if worker_cancelled.load(Ordering::Acquire) {
+                            return Err(FetchError::Cancelled);
+                        }
+                        transport.send_fetch(pinned, &req, limits, &worker_cancelled)
+                    });
                 if !worker_cancelled.load(Ordering::Acquire)
                     && let Ok(mut slot) = worker_result.lock()
                 {

@@ -3,7 +3,7 @@ use wasos_protocol::{BlockError, ByteRange, ReadPoll, ReadRequestId, ResourceId}
 #[test]
 fn idle_marker_attack() {
     let marker = r#"(func (export "wasos_on_demand") unreachable)"#;
-    let clock = r#"(import "wasos_v0" "time_now_ms" (func (result i64)))"#;
+    let clock = r#"(import "wasos_v1" "time_now_ms" (func (result i64)))"#;
     let mut manager = AbiManager::default();
     for (imports, export, body, expected) in [
         ("", "", "", Ok(false)),
@@ -89,13 +89,13 @@ fn compile(wat_src: &str) -> Vec<u8> {
 }
 
 #[test]
-fn abi_v0_frame() {
+fn abi_v1_frame() {
     let guest = compile(
         r#"(module
-                (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
-                (import "wasos_v0" "input_poll" (func $poll (param i32) (result i32)))
-                (import "wasos_v0" "time_now_ms" (func $now (result i64)))
-                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (import "wasos_v1" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+                (import "wasos_v1" "input_poll" (func $poll (param i32) (result i32)))
+                (import "wasos_v1" "time_now_ms" (func $now (result i64)))
+                (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
                 (memory (export "memory") 1)
                 (data (i32.const 128) "tick")
                 (global $w (mut i32) (i32.const 0))
@@ -153,17 +153,21 @@ fn abi_v0_frame() {
 }
 
 #[test]
-fn abi_v0_reject() {
+fn abi_v1_reject() {
     let forbidden = [
         r#"(module (import "env" "foo" (func))
                 (memory (export "memory") 1)
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_frame") (param i32)))"#,
-        r#"(module (import "wasos_v0" "unknown" (func))
+        r#"(module (import "wasos_v1" "unknown" (func))
                 (memory (export "memory") 1)
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_frame") (param i32)))"#,
-        r#"(module (import "wasos_v0" "input_poll" (func (param i64) (result i32)))
+        r#"(module (import "wasos_v1" "input_poll" (func (param i64) (result i32)))
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)))"#,
+        r#"(module (import "wasos_v0" "time_now_ms" (func (result i64)))
                 (memory (export "memory") 1)
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_frame") (param i32)))"#,
@@ -232,9 +236,9 @@ fn abi_v0_reject() {
 
     let oob = compile(&format!(
         r#"(module
-                (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
-                (import "wasos_v0" "input_poll" (func $poll (param i32) (result i32)))
-                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (import "wasos_v1" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+                (import "wasos_v1" "input_poll" (func $poll (param i32) (result i32)))
+                (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
                 (memory (export "memory") 1)
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_frame") (param i32)
@@ -274,6 +278,34 @@ fn abi_v0_reject() {
     assert!(report.logs.is_empty());
 }
 
+#[test]
+fn abi_v0_import_rejected_with_forbidden_import() {
+    let retired_v0_modules = [
+        r#"(module (import "wasos_v0" "surface_present" (func (param i32 i32 i32) (result i32)))
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)))"#,
+        r#"(module (import "wasos_v0" "gpu_create_buffer" (func (param i32 i32) (result i32)))
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)))"#,
+        r#"(module (import "wasos_v0" "resource_info" (func (param i32 i32) (result i32)))
+                (memory (export "memory") 1)
+                (func (export "wasos_init") (param i32 i32))
+                (func (export "wasos_frame") (param i32)))"#,
+    ];
+    let limits = AbiLimits::default();
+    for src in retired_v0_modules {
+        let wasm = compile(src);
+        assert_eq!(
+            ValidatedAbiModule::parse(&wasm).unwrap_err(),
+            AbiError::ForbiddenImport
+        );
+        let err = crate::diagnose_abi_module(&wasm, &limits).unwrap_err();
+        assert!(err.contains("wasos_v0"), "got: {err}");
+    }
+}
+
 fn minimal_app(trap_on_frame: bool) -> Vec<u8> {
     let body = if trap_on_frame {
         "unreachable"
@@ -287,7 +319,7 @@ fn minimal_app(trap_on_frame: bool) -> Vec<u8> {
     };
     compile(&format!(
         r#"(module
-                (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+                (import "wasos_v1" "surface_present" (func $present (param i32 i32 i32) (result i32)))
                 (memory (export "memory") 1)
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_frame") (param i32) {body}))"#
@@ -376,8 +408,8 @@ fn abi_nav_request_valid() {
 
     let guest = compile(
         r#"(module
-                (import "wasos_v0" "input_poll" (func $poll (param i32) (result i32)))
-                (import "wasos_v0" "nav_request" (func $nav (param i32 i32 i32) (result i32)))
+                (import "wasos_v1" "input_poll" (func $poll (param i32) (result i32)))
+                (import "wasos_v1" "nav_request" (func $nav (param i32 i32 i32) (result i32)))
                 (memory (export "memory") 1)
                 (data (i32.const 128) "/blog.wasm?post=2")
                 (data (i32.const 256) "https://pay.example/checkout.wasm")
@@ -455,7 +487,7 @@ fn abi_nav_request_attack() {
 
     let silent_redirect = compile(
         r#"(module
-                (import "wasos_v0" "nav_request" (func $nav (param i32 i32 i32) (result i32)))
+                (import "wasos_v1" "nav_request" (func $nav (param i32 i32 i32) (result i32)))
                 (memory (export "memory") 1)
                 (data (i32.const 128) "/evil.wasm")
                 (func (export "wasos_init") (param i32 i32)
@@ -493,8 +525,8 @@ fn abi_nav_request_attack() {
     // Doble disparo con un solo clic, esquema http:// y puntero OOB.
     let bad_target = compile(
         r#"(module
-                (import "wasos_v0" "input_poll" (func $poll (param i32) (result i32)))
-                (import "wasos_v0" "nav_request" (func $nav (param i32 i32 i32) (result i32)))
+                (import "wasos_v1" "input_poll" (func $poll (param i32) (result i32)))
+                (import "wasos_v1" "nav_request" (func $nav (param i32 i32 i32) (result i32)))
                 (memory (export "memory") 1)
                 (data (i32.const 128) "http://evil.com/a.wasm")
                 (data (i32.const 200) "/ok.wasm")
@@ -511,8 +543,8 @@ fn abi_nav_request_attack() {
                             (if (i32.ge_s (call $nav (i32.const 128) (i32.const 22) (i32.const 0)) (i32.const 0))
                                 (then (unreachable))
                             )
-                            ;; Primera válida consume activación (devuelve 1).
-                            (if (i32.ne (call $nav (i32.const 200) (i32.const 8) (i32.const 0)) (i32.const 1))
+                            ;; Primera válida consume activación (devuelve 0 / AbiStatus::Ok).
+                            (if (i32.ne (call $nav (i32.const 200) (i32.const 8) (i32.const 0)) (i32.const 0))
                                 (then (unreachable))
                             )
                             ;; Segunda en el mismo clic debe rechazarse (< 0).
@@ -641,36 +673,64 @@ impl ResourceBridge for FakeResourceBridge {
 fn abi_resource_valid() {
     let guest = compile(
         r#"(module
-                (import "wasos_v0" "resource_info" (func $info (param i32 i32) (result i32)))
-                (import "wasos_v0" "resource_read_start" (func $start (param i64 i64 i32) (result i64)))
-                (import "wasos_v0" "resource_read_poll" (func $poll (param i64 i32 i32) (result i32)))
-                (import "wasos_v0" "resource_read_cancel" (func $cancel (param i64) (result i32)))
-                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_submit" (func $submit (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_poll" (func $poll (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_cancel" (func $cancel (param i64) (result i32)))
+                (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
                 (memory (export "memory") 1)
                 (data (i32.const 256) "pend")
                 (data (i32.const 264) "done")
                 (data (i32.const 272) "gone")
-                (global $req (mut i64) (i64.const 0))
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_frame") (param $step i32)
-                    (local $rc i32)
+                    (local $n i32)
                     (if (i32.eq (local.get $step) (i32.const 0))
                         (then
-                            (if (i32.ne (call $info (i32.const 0) (i32.const 0)) (i32.const 1))
+                            ;; SqEntry ResourceInfo (op=10, req_id=1, out_ptr=0, out_cap=16)
+                            (memory.fill (i32.const 1024) (i32.const 0) (i32.const 64))
+                            (i64.store (i32.const 1024) (i64.const 1))
+                            (i32.store16 (i32.const 1032) (i32.const 10))
+                            (i32.store (i32.const 1080) (i32.const 0))
+                            (i32.store (i32.const 1084) (i32.const 16))
+                            (if (i32.ne (call $submit (i32.const 1024) (i32.const 1)) (i32.const 1))
                                 (then (unreachable)))
-                            (global.set $req (call $start (i64.load (i32.const 0)) (i64.const 0) (i32.const 8)))
-                            (if (i64.le_s (global.get $req) (i64.const 0))
+                            (if (i32.ne (call $poll (i32.const 1152) (i32.const 1)) (i32.const 1))
+                                (then (unreachable)))
+                            (if (i32.ne (i32.load (i32.const 1160)) (i32.const 0))
+                                (then (unreachable)))
+                            (if (i64.ne (i64.load (i32.const 1168)) (i64.const 1))
+                                (then (unreachable)))
+                            ;; SqEntry ResourceRead (op=11, req_id=2, handle=res_id, offset=0, arg0=8, out_ptr=64, out_cap=8)
+                            (memory.fill (i32.const 1024) (i32.const 0) (i32.const 64))
+                            (i64.store (i32.const 1024) (i64.const 2))
+                            (i32.store16 (i32.const 1032) (i32.const 11))
+                            (i64.store (i32.const 1040) (i64.load (i32.const 0)))
+                            (i64.store (i32.const 1056) (i64.const 8))
+                            (i32.store (i32.const 1080) (i32.const 64))
+                            (i32.store (i32.const 1084) (i32.const 8))
+                            (if (i32.ne (call $submit (i32.const 1024) (i32.const 1)) (i32.const 1))
                                 (then (unreachable)))))
-                    (local.set $rc (call $poll (global.get $req) (i32.const 64) (i32.const 8)))
-                    (if (i32.eq (local.get $rc) (i32.const 0))
-                        (then (drop (call $log (i32.const 256) (i32.const 4)))))
-                    (if (i32.eq (local.get $rc) (i32.const 8))
+                    (local.set $n (call $poll (i32.const 1152) (i32.const 1)))
+                    (if (i32.eq (local.get $step) (i32.const 3))
                         (then
+                            (if (i32.ne (local.get $n) (i32.const 0))
+                                (then (unreachable)))
+                            ;; Entrega única: la operación ya completada no está en vuelo (-3 NotFound).
+                            (if (i32.ne (call $cancel (i64.const 2)) (i32.const -3))
+                                (then (unreachable)))
+                            (drop (call $log (i32.const 272) (i32.const 4)))
+                            (return)))
+                    (if (i32.eq (local.get $n) (i32.const 0))
+                        (then (drop (call $log (i32.const 256) (i32.const 4)))))
+                    (if (i32.eq (local.get $n) (i32.const 1))
+                        (then
+                            (if (i32.ne (i32.load (i32.const 1160)) (i32.const 0))
+                                (then (unreachable)))
+                            (if (i64.ne (i64.load (i32.const 1168)) (i64.const 8))
+                                (then (unreachable)))
                             (if (i32.ne (i32.load8_u (i32.const 64)) (i32.const 0x5A))
                                 (then (unreachable)))
-                            (drop (call $log (i32.const 264) (i32.const 4)))))
-                    (if (i32.eq (local.get $rc) (i32.const -8))
-                        (then (drop (call $log (i32.const 272) (i32.const 4))))))
+                            (drop (call $log (i32.const 264) (i32.const 4))))))
             )"#,
     );
 
@@ -699,7 +759,7 @@ fn abi_resource_valid() {
             .logs,
         vec!["done"]
     );
-    // Entrega única: un cuarto poll devuelve NotFound (-8).
+    // Entrega única: un cuarto poll devuelve 0 y io_cancel(2) devuelve NotFound (-3).
     assert_eq!(
         mgr.step_frame_with_bridges(sid, id, 3, 4, Vec::new(), None, Some(&mut bridge))
             .unwrap()
@@ -714,19 +774,19 @@ fn abi_resource_valid() {
 #[test]
 fn abi_resource_attack() {
     let bad_sigs = [
-        r#"(module (import "wasos_v0" "resource_info" (func (param i64 i32) (result i32)))
+        r#"(module (import "wasos_v1" "io_submit" (func (param i64 i32) (result i32)))
                 (memory (export "memory") 1)
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_frame") (param i32)))"#,
-        r#"(module (import "wasos_v0" "resource_read_start" (func (param i32 i32 i32) (result i64)))
+        r#"(module (import "wasos_v1" "io_poll" (func (param i32 i64) (result i32)))
                 (memory (export "memory") 1)
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_frame") (param i32)))"#,
-        r#"(module (import "wasos_v0" "resource_read_poll" (func (param i64 i32 i64) (result i32)))
+        r#"(module (import "wasos_v1" "io_cancel" (func (param i32) (result i32)))
                 (memory (export "memory") 1)
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_frame") (param i32)))"#,
-        r#"(module (import "wasos_v0" "resource_read_cancel" (func (param i32) (result i32)))
+        r#"(module (import "wasos_v1" "handle_close" (func (param i32) (result i32)))
                 (memory (export "memory") 1)
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_frame") (param i32)))"#,
@@ -738,48 +798,97 @@ fn abi_resource_attack() {
         );
     }
 
-    // Ausencia de bridge -> -6, OOB -> -2, out_cap insuficiente -> -3 sin consumir, corrupción -> -3 sin escribir.
+    // Ausencia de bridge -> -8 (Unavailable), OOB -> -10 (MemoryFault),
+    // out_cap insuficiente en ResourceInfo -> -4 (QuotaExceeded), corrupción -> -1 (InvalidArg) sin tocar 0xA5.
     let guest = compile(
         r#"(module
-                (import "wasos_v0" "resource_info" (func $info (param i32 i32) (result i32)))
-                (import "wasos_v0" "resource_read_start" (func $start (param i64 i64 i32) (result i64)))
-                (import "wasos_v0" "resource_read_poll" (func $poll (param i64 i32 i32) (result i32)))
-                (import "wasos_v0" "resource_read_cancel" (func $cancel (param i64) (result i32)))
+                (import "wasos_v1" "io_submit" (func $submit (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_poll" (func $poll (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_cancel" (func $cancel (param i64) (result i32)))
                 (memory (export "memory") 1)
                 (data (i32.const 64) "\A5\A5\A5\A5\A5\A5\A5\A5")
-                (global $req (mut i64) (i64.const 0))
+                (func $prep_info (param $req i64) (param $out_ptr i32) (param $out_cap i32)
+                    (memory.fill (i32.const 1024) (i32.const 0) (i32.const 64))
+                    (i64.store (i32.const 1024) (local.get $req))
+                    (i32.store16 (i32.const 1032) (i32.const 10))
+                    (i32.store (i32.const 1080) (local.get $out_ptr))
+                    (i32.store (i32.const 1084) (local.get $out_cap)))
+                (func $prep_read (param $req i64) (param $h i64) (param $out_ptr i32) (param $out_cap i32)
+                    (memory.fill (i32.const 1024) (i32.const 0) (i32.const 64))
+                    (i64.store (i32.const 1024) (local.get $req))
+                    (i32.store16 (i32.const 1032) (i32.const 11))
+                    (i64.store (i32.const 1040) (local.get $h))
+                    (i64.store (i32.const 1056) (i64.const 8))
+                    (i32.store (i32.const 1080) (local.get $out_ptr))
+                    (i32.store (i32.const 1084) (local.get $out_cap)))
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_frame") (param $mode i32)
                     (if (i32.eq (local.get $mode) (i32.const 0))
                         (then
-                            (if (i32.ne (call $info (i32.const 0) (i32.const 0)) (i32.const -6))
+                            (call $prep_info (i64.const 1) (i32.const 0) (i32.const 16))
+                            (if (i32.ne (call $submit (i32.const 1024) (i32.const 1)) (i32.const 1))
                                 (then (unreachable)))
-                            (if (i64.ne (call $start (i64.const 1) (i64.const 0) (i32.const 4)) (i64.const -6))
+                            (if (i32.ne (call $poll (i32.const 1152) (i32.const 1)) (i32.const 1))
                                 (then (unreachable)))
-                            (if (i32.ne (call $poll (i64.const 1) (i32.const 64) (i32.const 4)) (i32.const -6))
+                            (if (i32.ne (i32.load (i32.const 1160)) (i32.const -8))
                                 (then (unreachable)))
-                            (if (i32.ne (call $cancel (i64.const 1)) (i32.const -6))
+                            (call $prep_read (i64.const 2) (i64.const 1) (i32.const 64) (i32.const 4))
+                            (if (i32.ne (call $submit (i32.const 1024) (i32.const 1)) (i32.const 1))
+                                (then (unreachable)))
+                            (if (i32.ne (call $poll (i32.const 1152) (i32.const 1)) (i32.const 1))
+                                (then (unreachable)))
+                            (if (i32.ne (i32.load (i32.const 1160)) (i32.const -8))
+                                (then (unreachable)))
+                            (if (i32.ne (call $cancel (i64.const 1)) (i32.const -3))
                                 (then (unreachable)))))
                     (if (i32.eq (local.get $mode) (i32.const 1))
                         (then
-                            (if (i32.ne (call $info (i32.const 0) (i32.const 65530)) (i32.const -2))
+                            (call $prep_info (i64.const 3) (i32.const 65530) (i32.const 16))
+                            (if (i32.ne (call $submit (i32.const 1024) (i32.const 1)) (i32.const 1))
                                 (then (unreachable)))
-                            (if (i32.ne (call $info (i32.const 0) (i32.const 0)) (i32.const 1))
+                            (if (i32.ne (call $poll (i32.const 1152) (i32.const 1)) (i32.const 1))
                                 (then (unreachable)))
-                            (global.set $req (call $start (i64.load (i32.const 0)) (i64.const 0) (i32.const 8)))
-                            (if (i32.ne (call $poll (global.get $req) (i32.const 65532) (i32.const 8)) (i32.const -2))
+                            (if (i32.ne (i32.load (i32.const 1160)) (i32.const -10))
                                 (then (unreachable)))
-                            (if (i32.ne (call $poll (global.get $req) (i32.const 64) (i32.const 4)) (i32.const -3))
+                            (call $prep_info (i64.const 4) (i32.const 0) (i32.const 4))
+                            (if (i32.ne (call $submit (i32.const 1024) (i32.const 1)) (i32.const 1))
                                 (then (unreachable)))
-                            ;; Sigue viva tras -2/-3; al sondear con 8 bytes recibe -3 por corrupción sin tocar 0xA5.
-                            (if (i32.ne (call $poll (global.get $req) (i32.const 64) (i32.const 8)) (i32.const -3))
+                            (if (i32.ne (call $poll (i32.const 1152) (i32.const 1)) (i32.const 1))
+                                (then (unreachable)))
+                            (if (i32.ne (i32.load (i32.const 1160)) (i32.const -4))
+                                (then (unreachable)))
+                            (call $prep_info (i64.const 5) (i32.const 0) (i32.const 16))
+                            (if (i32.ne (call $submit (i32.const 1024) (i32.const 1)) (i32.const 1))
+                                (then (unreachable)))
+                            (if (i32.ne (call $poll (i32.const 1152) (i32.const 1)) (i32.const 1))
+                                (then (unreachable)))
+                            (if (i32.ne (i32.load (i32.const 1160)) (i32.const 0))
+                                (then (unreachable)))
+                            ;; out_cap insuficiente -> -1 (InvalidArg)
+                            (call $prep_read (i64.const 6) (i64.load (i32.const 0)) (i32.const 64) (i32.const 4))
+                            (if (i32.ne (call $submit (i32.const 1024) (i32.const 1)) (i32.const 1))
+                                (then (unreachable)))
+                            (if (i32.ne (call $poll (i32.const 1152) (i32.const 1)) (i32.const 1))
+                                (then (unreachable)))
+                            (if (i32.ne (i32.load (i32.const 1160)) (i32.const -1))
+                                (then (unreachable)))
+                            ;; Corrupción -> -1 (InvalidArg) sin tocar 0xA5
+                            (call $prep_read (i64.const 7) (i64.load (i32.const 0)) (i32.const 64) (i32.const 8))
+                            (if (i32.ne (call $submit (i32.const 1024) (i32.const 1)) (i32.const 1))
+                                (then (unreachable)))
+                            (if (i32.ne (call $poll (i32.const 1152) (i32.const 1)) (i32.const 1))
+                                (then (unreachable)))
+                            (if (i32.ne (i32.load (i32.const 1160)) (i32.const -1))
                                 (then (unreachable)))
                             (if (i32.ne (i32.load8_u (i32.const 64)) (i32.const 0xA5))
                                 (then (unreachable)))))
                     (if (i32.eq (local.get $mode) (i32.const 2))
                         (then
-                            (drop (call $info (i32.const 0) (i32.const 0)))
-                            (global.set $req (call $start (i64.load (i32.const 0)) (i64.const 0) (i32.const 8))))))
+                            (call $prep_info (i64.const 8) (i32.const 0) (i32.const 16))
+                            (drop (call $submit (i32.const 1024) (i32.const 1)))
+                            (drop (call $poll (i32.const 1152) (i32.const 1)))
+                            (call $prep_read (i64.const 9) (i64.load (i32.const 0)) (i32.const 64) (i32.const 8))
+                            (drop (call $submit (i32.const 1024) (i32.const 1))))))
             )"#,
     );
     let mut mgr = AbiManager::new();
@@ -803,12 +912,25 @@ fn abi_resource_attack() {
     // Trap en wasos_init cancela lectura recién iniciada.
     let init_trap = compile(
         r#"(module
-                (import "wasos_v0" "resource_info" (func $info (param i32 i32) (result i32)))
-                (import "wasos_v0" "resource_read_start" (func $start (param i64 i64 i32) (result i64)))
+                (import "wasos_v1" "io_submit" (func $submit (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_poll" (func $poll (param i32 i32) (result i32)))
                 (memory (export "memory") 1)
                 (func (export "wasos_init") (param i32 i32)
-                    (drop (call $info (i32.const 0) (i32.const 0)))
-                    (drop (call $start (i64.load (i32.const 0)) (i64.const 0) (i32.const 8)))
+                    (memory.fill (i32.const 1024) (i32.const 0) (i32.const 64))
+                    (i64.store (i32.const 1024) (i64.const 1))
+                    (i32.store16 (i32.const 1032) (i32.const 10))
+                    (i32.store (i32.const 1080) (i32.const 0))
+                    (i32.store (i32.const 1084) (i32.const 16))
+                    (drop (call $submit (i32.const 1024) (i32.const 1)))
+                    (drop (call $poll (i32.const 1152) (i32.const 1)))
+                    (memory.fill (i32.const 1024) (i32.const 0) (i32.const 64))
+                    (i64.store (i32.const 1024) (i64.const 2))
+                    (i32.store16 (i32.const 1032) (i32.const 11))
+                    (i64.store (i32.const 1040) (i64.load (i32.const 0)))
+                    (i64.store (i32.const 1056) (i64.const 8))
+                    (i32.store (i32.const 1080) (i32.const 64))
+                    (i32.store (i32.const 1084) (i32.const 8))
+                    (drop (call $submit (i32.const 1024) (i32.const 1)))
                     (unreachable))
                 (func (export "wasos_frame") (param i32)))"#,
     );
@@ -857,7 +979,7 @@ fn abi_diagnose_reports_specific_errors() {
 
 #[test]
 fn gpu_batch_is_compute_only_distinguishes_compute_and_render() {
-    use super::gpu::batch_is_compute_only;
+    use super::v1::gpu_media::batch_is_compute_only;
     use wasos_protocol::{GpuCommand, GpuHandle, encode_gpu_commands};
 
     let compute_only = encode_gpu_commands(&[
@@ -915,11 +1037,11 @@ fn random_get_unavailable() {
     let mut manager = AbiManager::default();
     let bytes = compile(
         r#"(module
-        (import "wasos_v0" "random_get" (func $rand (param i32 i32) (result i32)))
+        (import "wasos_v1" "random_get" (func $rand (param i32 i32) (result i32)))
         (memory (export "memory") 1)
         (func (export "wasos_init") (param i32 i32))
         (func (export "wasos_frame") (param i32)
-            (if (i32.ne (call $rand (i32.const 0) (i32.const 8)) (i32.const -3)) (then unreachable))))"#,
+            (if (i32.ne (call $rand (i32.const 0) (i32.const 8)) (i32.const -8)) (then unreachable))))"#,
     );
     let id = manager.spawn(SessionId(1), &bytes, 1, 1).unwrap();
     manager.step_frame(SessionId(1), id, 16, 0, vec![]).unwrap();
@@ -932,7 +1054,7 @@ fn random_get_fills_buffer_with_wasi_lite_disabled() {
     assert!(!manager.limits().wasi_lite_enabled());
     let bytes = compile(
         r#"(module
-            (import "wasos_v0" "random_get" (func $rand (param i32 i32) (result i32)))
+            (import "wasos_v1" "random_get" (func $rand (param i32 i32) (result i32)))
             (memory (export "memory") 1)
             (func (export "wasos_init") (param i32 i32))
             (func (export "wasos_frame") (param i32)
@@ -968,15 +1090,15 @@ fn random_get_rejects_oversize_negative_and_oob() {
     let mut manager = AbiManager::default();
     let bytes = compile(
         r#"(module
-            (import "wasos_v0" "random_get" (func $rand (param i32 i32) (result i32)))
+            (import "wasos_v1" "random_get" (func $rand (param i32 i32) (result i32)))
             (memory (export "memory") 1)
             (func (export "wasos_init") (param i32 i32))
             (func (export "wasos_frame") (param i32)
-                (if (i32.ne (call $rand (i32.const 0) (i32.const 65537)) (i32.const -1)) (then (unreachable)))
-                (if (i32.ne (call $rand (i32.const 0) (i32.const -1)) (i32.const -2)) (then (unreachable)))
-                (if (i32.ne (call $rand (i32.const -1) (i32.const 8)) (i32.const -2)) (then (unreachable)))
-                (if (i32.ne (call $rand (i32.const 65530) (i32.const 16)) (i32.const -2)) (then (unreachable)))
-                (if (i32.ne (call $rand (i32.const 2147483647) (i32.const 16)) (i32.const -2)) (then (unreachable)))))"#,
+                (if (i32.ne (call $rand (i32.const 0) (i32.const 65537)) (i32.const -4)) (then (unreachable)))
+                (if (i32.ne (call $rand (i32.const 0) (i32.const -1)) (i32.const -1)) (then (unreachable)))
+                (if (i32.ne (call $rand (i32.const -1) (i32.const 8)) (i32.const -10)) (then (unreachable)))
+                (if (i32.ne (call $rand (i32.const 65530) (i32.const 16)) (i32.const -10)) (then (unreachable)))
+                (if (i32.ne (call $rand (i32.const 2147483647) (i32.const 16)) (i32.const -10)) (then (unreachable)))))"#,
     );
     let id = manager.spawn(SessionId(1), &bytes, 1, 1).unwrap();
     let res = manager.step_frame(SessionId(1), id, 16, 0, vec![]);
@@ -985,7 +1107,7 @@ fn random_get_rejects_oversize_negative_and_oob() {
 
     let bad_sig = compile(
         r#"(module
-            (import "wasos_v0" "random_get" (func (param i32) (result i32)))
+            (import "wasos_v1" "random_get" (func (param i32) (result i32)))
             (memory (export "memory") 1)
             (func (export "wasos_init") (param i32 i32))
             (func (export "wasos_frame") (param i32)))"#,

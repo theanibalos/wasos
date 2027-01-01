@@ -64,7 +64,10 @@ fn forbidden_edges(metadata: &Value) -> Vec<(&str, &str)> {
             let Some(&to) = names.get(dep["pkg"].as_str().unwrap()) else {
                 continue;
             };
-            if from != "wasos-app" && (from == "wasos-protocol" || to != "wasos-protocol") {
+            if from != "wasos-app"
+                && (from == "wasos-protocol"
+                    || (to != "wasos-protocol" && !(from == "wasos-worker" && to == "wasos-abi")))
+            {
                 violations.push((from, to));
             }
         }

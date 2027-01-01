@@ -5,7 +5,7 @@ use crate::nav::{AppRoute, NavMode};
 use crate::net::NetUrl;
 use crate::shell::{TabId, VerifiedOrigin, is_disallowed_format_or_control};
 
-pub const ABI_MODULE: &str = "wasos_v0";
+pub const ABI_MODULE: &str = "wasos_v1";
 pub const WASI_LITE_MODULE: &str = "wasi_snapshot_preview1";
 pub const ABI_DEFAULT_WASI_LITE: bool = false;
 pub const ABI_MAX_RANDOM_BYTES: usize = 64 * 1024;

@@ -13,7 +13,7 @@ use std::{
 };
 use wasos_protocol::{AppRoute, EgressMode, VerifiedOrigin};
 
-fn host_with_helper() -> wasos_app::Host {
+pub(super) fn host_with_helper() -> wasos_app::Host {
     let host = wasos_app::boot().unwrap();
     let output = Command::new("bash")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -35,7 +35,7 @@ fn host_with_helper() -> wasos_app::Host {
     host
 }
 
-fn sample_mp4() -> Vec<u8> {
+pub(super) fn sample_mp4() -> Vec<u8> {
     let output = Command::new("ffmpeg")
         .args([
             "-v",
@@ -68,14 +68,43 @@ fn sample_mp4() -> Vec<u8> {
 
 fn opener_path(port: u16, path: &str, allowed: bool) -> Vec<u8> {
     let url = format!("http://127.0.0.1:{port}{path}");
+    opener_url(&url, allowed)
+}
+pub(super) fn opener_url(url: &str, allowed: bool) -> Vec<u8> {
     let reject = if allowed { "le_s" } else { "gt_s" };
     wat::parse_str(format!(
         r#"(module
-    (import "wasos_v0" "media_open_url" (func $open (param i32 i32)(result i64)))
-    (import "wasos_v0" "media_seek" (func $seek (param i64 i64)(result i32)))
+    (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+    (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
     (memory (export "memory") 1)
     (data (i32.const 0) "{url}")
     (global $h (mut i64) (i64.const 0))
+    (global $next_req (mut i64) (i64.const 1))
+    (func $open (param $ptr i32) (param $len i32) (result i64)
+      (local $req i64)
+      (local.set $req (global.get $next_req))
+      (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+      (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+      (i64.store (i32.const 8192) (local.get $req))
+      (i32.store16 (i32.const 8200) (i32.const 41))
+      (i32.store (i32.const 8240) (local.get $ptr))
+      (i32.store (i32.const 8244) (local.get $len))
+      (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0)) (then (return (i64.const -1))))
+      (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0)) (then (return (i64.const -5))))
+      (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0)) (then (return (i64.extend_i32_s (i32.load (i32.const 8264))))))
+      (i64.load (i32.const 8272)))
+    (func $seek (param $h i64) (param $pos i64) (result i32)
+      (local $req i64)
+      (local.set $req (global.get $next_req))
+      (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+      (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+      (i64.store (i32.const 8192) (local.get $req))
+      (i32.store16 (i32.const 8200) (i32.const 43))
+      (i64.store (i32.const 8208) (local.get $h))
+      (i64.store (i32.const 8224) (local.get $pos))
+      (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0)) (then (return (i32.const -1))))
+      (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0)) (then (return (i32.const -5))))
+      (i32.load (i32.const 8264)))
     (func (export "wasos_init")(param i32 i32)
       (global.set $h (call $open (i32.const 0)(i32.const {})))
       (if (i64.{reject} (global.get $h)(i64.const 0))(then unreachable)))
@@ -295,7 +324,7 @@ fn stream_airgap_before_dns_and_revocation() {
 }
 
 #[test]
-fn stream_real_mp4_seek_and_revoke() {
+pub(super) fn stream_real_mp4_seek_and_revoke() {
     let host = host_with_helper();
     let data = sample_mp4();
     let data_len = data.len();
@@ -441,7 +470,7 @@ fn stream_neighbor_progress() {
 }
 
 #[test]
-fn stream_stale_reply_rejected() {
+pub(super) fn stream_stale_reply_rejected() {
     let host = host_with_helper();
     let data = Arc::new(sample_mp4());
     let server_data = Arc::clone(&data);
@@ -570,11 +599,30 @@ fn stream_images_pending_and_limits() {
             let session = host.open_session().unwrap();
             let sid = session.id();
             let wasm=wat::parse_str(format!(r#"(module
-              (import "wasos_v0" "media_decode_image" (func $decode (param i32 i32 i32 i32 i32 i32 i32)(result i32)))
-              (import "wasos_v0" "log" (func $log (param i32 i32)(result i32)))
+              (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+              (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+              (import "wasos_v1" "log" (func $log (param i32 i32)(result i32)))
               (memory (export "memory") 1)
               (data (i32.const 0) "done")
               (data (i32.const 64) "{bytes}")
+              (global $next_req (mut i64) (i64.const 1))
+              (func $decode (param $sp i32) (param $sl i32) (param $mw i32) (param $mh i32) (param $op i32) (param $oc i32) (param $mp i32) (result i32)
+                (local $req i64)
+                (local.set $req (global.get $next_req))
+                (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                (memory.fill (i32.const 57344) (i32.const 0) (i32.const 96))
+                (i64.store (i32.const 57344) (local.get $req))
+                (i32.store16 (i32.const 57352) (i32.const 42))
+                (i64.store (i32.const 57376) (i64.extend_i32_u (local.get $mw)))
+                (i64.store (i32.const 57384) (i64.extend_i32_u (local.get $mh)))
+                (i32.store (i32.const 57392) (local.get $sp))
+                (i32.store (i32.const 57396) (local.get $sl))
+                (i32.store (i32.const 57400) (local.get $op))
+                (i32.store (i32.const 57404) (local.get $oc))
+                (if (i32.lt_s (call $io_submit (i32.const 57344) (i32.const 1)) (i32.const 0)) (then (return (i32.const -1))))
+                (if (i32.le_s (call $io_poll (i32.const 57408) (i32.const 1)) (i32.const 0)) (then (return (i32.const -5))))
+                (if (i32.lt_s (i32.load (i32.const 57416)) (i32.const 0)) (then (return (i32.load (i32.const 57416)))))
+                (i32.wrap_i64 (i64.load (i32.const 57424))))
               (func $call (result i32)(call $decode (i32.const 64)(i32.const {})(i32.const {limit})(i32.const 64)(i32.const 32768)(i32.const 16384)(i32.const 16)))
               (func (export "wasos_init")(param i32 i32)(if (call $call)(then unreachable)))
               (func (export "wasos_frame")(param i32)(local $n i32)
@@ -701,12 +749,40 @@ fn opener_with_pause(port: u16, path: &str) -> Vec<u8> {
     let url = format!("http://127.0.0.1:{port}{path}");
     wat::parse_str(format!(
         r#"(module
-    (import "wasos_v0" "media_open_url" (func $open (param i32 i32)(result i64)))
-    (import "wasos_v0" "media_set_paused" (func $pause (param i64 i32)(result i32)))
-    (import "wasos_v0" "media_seek" (func $seek (param i64 i64)(result i32)))
+    (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+    (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+    (import "wasos_v1" "media_ctrl" (func $media_ctrl (param i64 i32 i64 i32 i32) (result i32)))
     (memory (export "memory") 1)
     (data (i32.const 0) "{url}")
     (global $h (mut i64) (i64.const 0))
+    (global $next_req (mut i64) (i64.const 1))
+    (func $open (param $ptr i32) (param $len i32) (result i64)
+      (local $req i64)
+      (local.set $req (global.get $next_req))
+      (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+      (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+      (i64.store (i32.const 8192) (local.get $req))
+      (i32.store16 (i32.const 8200) (i32.const 41))
+      (i32.store (i32.const 8240) (local.get $ptr))
+      (i32.store (i32.const 8244) (local.get $len))
+      (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0)) (then (return (i64.const -1))))
+      (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0)) (then (return (i64.const -5))))
+      (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0)) (then (return (i64.extend_i32_s (i32.load (i32.const 8264))))))
+      (i64.load (i32.const 8272)))
+    (func $pause (param $h i64) (param $p i32) (result i32)
+      (call $media_ctrl (local.get $h) (i32.const 2) (i64.extend_i32_s (local.get $p)) (i32.const 0) (i32.const 0)))
+    (func $seek (param $h i64) (param $pos i64) (result i32)
+      (local $req i64)
+      (local.set $req (global.get $next_req))
+      (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+      (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+      (i64.store (i32.const 8192) (local.get $req))
+      (i32.store16 (i32.const 8200) (i32.const 43))
+      (i64.store (i32.const 8208) (local.get $h))
+      (i64.store (i32.const 8224) (local.get $pos))
+      (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0)) (then (return (i32.const -1))))
+      (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0)) (then (return (i32.const -5))))
+      (i32.load (i32.const 8264)))
     (func (export "wasos_init")(param i32 i32)
       (global.set $h (call $open (i32.const 0)(i32.const {})))
       (if (i64.le_s (global.get $h)(i64.const 0))(then unreachable)))

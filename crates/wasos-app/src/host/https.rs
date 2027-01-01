@@ -126,6 +126,9 @@ impl Host {
         addr: SocketAddr,
         url: &NetUrl,
     ) -> Result<DownloadResult, HttpsError> {
+        if self.network_blocked(session, url) {
+            return Err(HttpsError::Unavailable);
+        }
         let egress = self.session_egress_mode(session);
         match egress {
             wasos_protocol::EgressMode::Airgap => return Err(HttpsError::Unavailable),
@@ -134,14 +137,26 @@ impl Host {
                     return Err(HttpsError::Unavailable);
                 }
             }
-            wasos_protocol::EgressMode::Standard => {}
+            wasos_protocol::EgressMode::Standard => {
+                if self
+                    .current_nav_binding(session)
+                    .is_ok_and(|(_, g)| self.public_enabled(session, g))
+                    && (url.is_plain_loopback()
+                        || !wasos_protocol::is_public_ip(addr.ip())
+                        || addr.port() != url.port())
+                {
+                    return Err(HttpsError::Unavailable);
+                }
+            }
         }
         let mut https = self.https.borrow_mut();
         let (_, backend) = https.as_mut().ok_or(HttpsError::Unavailable)?;
         if !self.sessions.borrow().contains_key(&session.0) {
             return Err(HttpsError::Unavailable);
         }
-        backend.download(session, addr, url)
+        let result = backend.download(session, addr, url);
+        self.record_resource(session, url, result.as_ref().map_or(0, |r| r.body.len()));
+        result
     }
 
     pub(in crate::host) fn https_download_block_bytes(

@@ -414,6 +414,8 @@ pub struct SecurityPopoverSpec {
     pub tab_vram_bytes: u64,
     pub origin_cache_bytes: u64,
     pub gpu_available: bool,
+    pub network_available: bool,
+    pub network_rows: Option<Vec<String>>,
     pub gpu_rows: Option<Vec<String>>,
 }
 
@@ -427,6 +429,8 @@ pub enum SecurityPopoverHit {
     ToggleComputeGpu,
     PurgeAot,
     PurgeOriginCache,
+    OpenNetworkMenu,
+    NetworkRow(usize),
     OpenGpuMenu,
     GpuRow(usize),
     Outside,
@@ -606,6 +610,13 @@ fn gpu_row(layout: &SecurityPopoverLayout, index: usize) -> RectF {
     }
 }
 
+fn network_button(layout: &SecurityPopoverLayout) -> RectF {
+    RectF {
+        x: layout.gpu_btn.x - 51.0,
+        w: 46.0,
+        ..layout.gpu_btn
+    }
+}
 impl SecurityPopoverSpec {
     pub fn hit(&self, w: u32, h: u32, chrome: u32, x: f32, y: f32) -> SecurityPopoverHit {
         let hit = hit_test_security_popover(w, h, chrome, x, y);
@@ -616,6 +627,17 @@ impl SecurityPopoverSpec {
             return SecurityPopoverHit::Outside;
         };
         let (x, y) = (x - layout.rect.x, y - layout.rect.y);
+        if let Some(rows) = &self.network_rows {
+            return (0..rows.len().min(6))
+                .find(|&i| gpu_row(&layout, i).contains(x, y))
+                .map_or(SecurityPopoverHit::Card, SecurityPopoverHit::NetworkRow);
+        }
+        if self.network_available
+            && self.gpu_rows.is_none()
+            && network_button(&layout).contains(x, y)
+        {
+            return SecurityPopoverHit::OpenNetworkMenu;
+        }
         if let Some(rows) = &self.gpu_rows {
             return (0..rows.len().min(6))
                 .find(|&i| gpu_row(&layout, i).contains(x, y))
@@ -665,7 +687,34 @@ pub fn render_security_popover_rgba(
         p.card_border,
     );
 
-    let show_gpu = spec.gpu_available && spec.gpu_rows.is_none();
+    let show_buttons = spec.network_rows.is_none() && spec.gpu_rows.is_none();
+    let show_gpu = spec.gpu_available && show_buttons;
+    let show_net = spec.network_available && show_buttons;
+    if show_net {
+        let r = network_button(layout);
+        c.fill_rounded_rect(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            theme.radii.md,
+            if hover == Some(SecurityPopoverHit::OpenNetworkMenu) {
+                p.control_hover
+            } else {
+                p.control_bg
+            },
+        );
+        c.draw_text(
+            r.x + 10.0,
+            r.y + 7.0,
+            "Red",
+            11.4,
+            FontWeight::SemiBold,
+            p.text_primary,
+            r.x,
+            r.x + r.w,
+        );
+    }
     if show_gpu {
         let r = layout.gpu_btn;
         let bg = if hover == Some(SecurityPopoverHit::OpenGpuMenu) {
@@ -691,7 +740,9 @@ pub fn render_security_popover_rgba(
     c.draw_text(
         pad,
         14.0,
-        if spec.gpu_rows.is_some() {
+        if spec.network_rows.is_some() {
+            "Red de esta pestaña"
+        } else if spec.gpu_rows.is_some() {
             "Tarjeta gráfica del host"
         } else if show_gpu {
             "Seguridad"
@@ -702,7 +753,9 @@ pub fn render_security_popover_rgba(
         FontWeight::SemiBold,
         p.text_primary,
         pad,
-        if show_gpu {
+        if show_net {
+            network_button(layout).x - 4.0
+        } else if show_gpu {
             layout.gpu_btn.x - 4.0
         } else {
             layout.close_btn.x - 6.0
@@ -732,11 +785,15 @@ pub fn render_security_popover_rgba(
         },
     );
 
-    if let Some(rows) = &spec.gpu_rows {
+    if let Some(rows) = spec.network_rows.as_ref().or(spec.gpu_rows.as_ref()) {
         c.draw_text(
             pad,
             35.0,
-            "El cambio requiere reiniciar WasOS",
+            if spec.network_rows.is_some() {
+                "Actividad de red · Datos temporales"
+            } else {
+                "El cambio requiere reiniciar WasOS"
+            },
             10.8,
             FontWeight::Regular,
             p.text_secondary,
@@ -746,7 +803,9 @@ pub fn render_security_popover_rgba(
         for (i, label) in rows.iter().take(6).enumerate() {
             let r = gpu_row(layout, i);
             let selected = label.starts_with("Actual · ");
-            let bg = if hover == Some(SecurityPopoverHit::GpuRow(i)) {
+            let bg = if hover == Some(SecurityPopoverHit::GpuRow(i))
+                || hover == Some(SecurityPopoverHit::NetworkRow(i))
+            {
                 p.control_hover
             } else if selected {
                 p.ok_bg
@@ -754,6 +813,24 @@ pub fn render_security_popover_rgba(
                 p.control_bg
             };
             c.fill_rounded_rect(r.x, r.y, r.w, r.h, theme.radii.md, bg);
+            if let Some((name, stats)) = label.split_once('\n') {
+                for (line, y, color) in [
+                    (name, r.y + 3.0, p.text_primary),
+                    (stats, r.y + 18.0, p.text_secondary),
+                ] {
+                    c.draw_text(
+                        r.x + 9.0,
+                        y,
+                        &clip_text_with_ellipsis(line, 10.8, r.w - 18.0),
+                        10.8,
+                        FontWeight::Regular,
+                        color,
+                        r.x + 6.0,
+                        r.x + r.w - 6.0,
+                    );
+                }
+                continue;
+            }
             c.draw_text(
                 r.x + 9.0,
                 r.y + (r.h - 11.4) * 0.5,

@@ -756,7 +756,7 @@ pub extern "C" fn wasos_frame(dt_ms: i32) {
                         st.media_handle,
                         p_buf.as_mut_ptr() as i32,
                         MEDIA_ABI_VIDEO_PLANES_BYTES,
-                    ) == MEDIA_ABI_OK
+                    ) == 1
                 {
                     let planes = [
                         read_u32_le(&p_buf, 0),

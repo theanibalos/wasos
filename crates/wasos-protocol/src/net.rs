@@ -270,59 +270,15 @@ pub trait NetTransport {
 }
 
 pub fn is_public_ip(ip: std::net::IpAddr) -> bool {
-    use std::net::{IpAddr, Ipv4Addr};
     match ip {
-        IpAddr::V4(v4) => is_public_ipv4(v4),
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_public_ipv4(v4);
-            }
-            let segs = v6.segments();
-            if segs[0..6] == [0, 0, 0, 0, 0, 0] {
-                let v4 = Ipv4Addr::new(
-                    (segs[6] >> 8) as u8,
-                    segs[6] as u8,
-                    (segs[7] >> 8) as u8,
-                    segs[7] as u8,
-                );
-                return !v6.is_unspecified() && !v6.is_loopback() && is_public_ipv4(v4);
-            }
-            if segs[0] == 0x0064
-                && segs[1] == 0xff9b
-                && segs[2] == 0
-                && segs[3] == 0
-                && segs[4] == 0
-                && segs[5] == 0
-            {
-                let v4 = Ipv4Addr::new(
-                    (segs[6] >> 8) as u8,
-                    segs[6] as u8,
-                    (segs[7] >> 8) as u8,
-                    segs[7] as u8,
-                );
-                return is_public_ipv4(v4);
-            }
-            let is_ula = (segs[0] & 0xfe00) == 0xfc00;
-            let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
-            let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
-            let is_doc = segs[0] == 0x2001 && segs[1] == 0x0db8;
-            let is_discard = segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
-            let is_local_nat64 = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 1;
-            let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
-            let is_benchmark = segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0;
-            let is_6to4 = segs[0] == 0x2002;
-            !v6.is_unspecified()
-                && !v6.is_loopback()
-                && !v6.is_multicast()
-                && !is_ula
-                && !is_link_local
-                && !is_site_local
-                && !is_doc
-                && !is_discard
-                && !is_local_nat64
-                && !is_teredo
-                && !is_benchmark
-                && !is_6to4
+        std::net::IpAddr::V4(v4) => is_public_ipv4(v4),
+        std::net::IpAddr::V6(v6) => {
+            let [a, b, ..] = v6.segments();
+            // Unicast global nativo. Excluir asignaciones especiales, túneles y documentación.
+            (a & 0xe000) == 0x2000
+                && !(a == 0x2001 && (b < 0x200 || b == 0xdb8))
+                && a != 0x2002
+                && !(a == 0x3fff && b < 0x1000)
         }
     }
 }
@@ -332,6 +288,7 @@ fn is_public_ipv4(v4: std::net::Ipv4Addr) -> bool {
     let is_this_net = a == 0;
     let is_cgnat = a == 100 && (b & 0xc0) == 64;
     let is_ietf_protocol = a == 192 && b == 0 && c == 0;
+    let is_relay = [a, b, c] == [192, 88, 99];
     let is_test_net_1 = a == 192 && b == 0 && c == 2;
     let is_benchmark = a == 198 && (b & 0xfe) == 18;
     let is_test_net_2 = a == 198 && b == 51 && c == 100;
@@ -346,6 +303,7 @@ fn is_public_ipv4(v4: std::net::Ipv4Addr) -> bool {
         && !is_this_net
         && !is_cgnat
         && !is_ietf_protocol
+        && !is_relay
         && !is_test_net_1
         && !is_benchmark
         && !is_test_net_2
@@ -790,6 +748,17 @@ impl FetchOriginPolicy {
         target.is_ok_and(|t| &t == origin)
     }
 
+    pub fn authorize_resource(
+        origin: &VerifiedOrigin,
+        url: &NetUrl,
+        public: bool,
+    ) -> Result<(), FetchError> {
+        if public && !origin.is_local() && !url.is_plain_loopback() {
+            return Self::validate_destination(url);
+        }
+        Self::authorize(origin, &BTreeSet::new(), url)
+    }
+
     pub fn authorize(
         origin: &VerifiedOrigin,
         grants: &BTreeSet<(String, u16)>,
@@ -808,6 +777,10 @@ impl FetchOriginPolicy {
                 return Err(FetchError::UnauthorizedOrigin);
             }
         }
+        Self::validate_destination(url)
+    }
+
+    fn validate_destination(url: &NetUrl) -> Result<(), FetchError> {
         if let Ok(ip) = url.host().parse::<IpAddr>()
             && !is_public_ip(ip)
         {
@@ -830,7 +803,11 @@ impl FetchOriginPolicy {
             }
             return Ok(());
         }
-        if ips.iter().any(|ip| !is_public_ip(*ip)) {
+        Self::validate_public_ips(ips)
+    }
+
+    pub fn validate_public_ips(ips: &[IpAddr]) -> Result<(), FetchError> {
+        if ips.is_empty() || ips.iter().any(|ip| !is_public_ip(*ip)) {
             return Err(FetchError::BlockedDestination);
         }
         Ok(())
@@ -1036,4 +1013,52 @@ pub trait LocalServerBridge {
         session: SessionId,
         listener: LocalListenerId,
     ) -> Result<bool, LocalServerError>;
+}
+
+/// Instantánea de actividad de aplicación para el host. Sin rutas ni cabeceras.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetworkRow {
+    pub requests: u64,
+    pub channels: u64,
+    pub sent: u64,
+    pub received: u64,
+    pub rejected: u64,
+    pub reason: Option<&'static str>,
+    pub blocked: bool,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetworkPanel {
+    pub origins: std::collections::BTreeMap<String, NetworkRow>,
+    pub other: NetworkRow,
+    pub threshold: Option<u64>,
+    pub bytes: u64,
+}
+#[derive(Clone, Debug)]
+pub enum NetworkAction {
+    Clear,
+    Threshold(Option<u64>),
+    Block(String, bool),
+}
+
+pub fn network_origin_key(scheme: &str, host: &str, port: u16) -> String {
+    let host = host.trim_end_matches('.');
+    if host.contains(':') {
+        format!("{scheme}://[{host}]:{port}")
+    } else {
+        format!("{scheme}://{host}:{port}")
+    }
+}
+
+impl NetUrl {
+    pub fn network_origin(&self) -> String {
+        network_origin_key(
+            if self.is_plain_loopback() {
+                "http"
+            } else {
+                "https"
+            },
+            self.host(),
+            self.port(),
+        )
+    }
 }

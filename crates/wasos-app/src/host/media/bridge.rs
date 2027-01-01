@@ -119,6 +119,7 @@ impl MediaAbiBridge for HostMediaAbiBridge<'_> {
                 last_leased_pts_ms: None,
                 next_guest_lease_id: 1,
                 remote: None,
+                hls: None,
                 source_file: Some(file),
             },
         );
@@ -138,7 +139,12 @@ impl MediaAbiBridge for HostMediaAbiBridge<'_> {
             .as_ref()
             .map_err(|_| MediaError::StaleGeneration)?;
         let nav_gen = *nav_gen;
-        super::streaming::authorize(origin, self.host.session_egress_mode(session), url)?;
+        super::streaming::authorize_url(
+            self.host.public_enabled(session, nav_gen),
+            origin,
+            self.host.session_egress_mode(session),
+            url,
+        )?;
         if self.host.net.borrow().is_none() || self.host.https.borrow().is_none() {
             return Err(MediaError::Unavailable);
         }
@@ -194,6 +200,7 @@ impl MediaAbiBridge for HostMediaAbiBridge<'_> {
                 last_leased_pts_ms: None,
                 next_guest_lease_id: 1,
                 remote: None,
+                hls: None,
                 source_file: None,
             },
         );
@@ -350,6 +357,9 @@ impl MediaAbiBridge for HostMediaAbiBridge<'_> {
             .ok_or(MediaError::DecoderNotFound)?;
         if slot.owner != session {
             return Err(MediaError::WrongOwner);
+        }
+        if slot.hls.is_some() {
+            return Err(MediaError::Unsupported);
         }
         if slot.state == MediaStreamState::Opening {
             return Err(MediaError::InvalidState);

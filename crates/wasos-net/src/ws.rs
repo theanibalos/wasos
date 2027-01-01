@@ -60,6 +60,7 @@ impl ActiveChannel {
 
 pub struct WsExecutor {
     limits: WsLimits,
+    dns: crate::DnsSlots,
     next_id: u64,
     channels: BTreeMap<WsChannelId, ActiveChannel>,
     stale: VecDeque<(WsChannelId, SessionId)>,
@@ -81,9 +82,13 @@ impl Drop for WsExecutor {
 }
 
 impl WsExecutor {
+    pub(super) fn active(&self, id: WsChannelId) -> bool {
+        self.channels.contains_key(&id)
+    }
     pub fn new(limits: WsLimits) -> Self {
         Self {
             limits,
+            dns: Default::default(),
             next_id: 1,
             channels: BTreeMap::new(),
             stale: VecDeque::new(),
@@ -143,8 +148,29 @@ impl WsExecutor {
         resolver: Option<&dyn FetchDnsResolver>,
         transport: Arc<dyn WsTransport>,
     ) -> Result<WsChannelId, WsError> {
+        self.open_ws_with_dns(
+            session, origin, generation, grants, url, resolver, transport, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_ws_with_dns(
+        &mut self,
+        session: SessionId,
+        origin: VerifiedOrigin,
+        generation: NavGeneration,
+        grants: &BTreeSet<(String, u16)>,
+        url: WsUrl,
+        resolver: Option<&dyn FetchDnsResolver>,
+        transport: Arc<dyn WsTransport>,
+        deferred: Option<Arc<dyn FetchDnsResolver>>,
+    ) -> Result<WsChannelId, WsError> {
         url.validate_len(&self.limits)?;
-        WsOriginPolicy::authorize(&origin, grants, &url)?;
+        if deferred.is_some() {
+            WsOriginPolicy::authorize_public(&origin, &url)?;
+        } else {
+            WsOriginPolicy::authorize(&origin, grants, &url)?;
+        }
 
         if self.channels.len() >= self.limits.max_channels_total {
             return Err(WsError::QuotaExceeded);
@@ -158,20 +184,33 @@ impl WsExecutor {
             return Err(WsError::QuotaExceeded);
         }
 
-        let literal_ip = url.host().parse::<IpAddr>().ok();
-        let ips = match literal_ip {
-            Some(ip) => vec![ip],
-            None => match resolver {
-                Some(r) => r
-                    .resolve(url.host())
+        let target = &url;
+        let resolve = |origin: &VerifiedOrigin, target: &WsUrl, resolver: &dyn FetchDnsResolver| {
+            let ips = match target.host().parse::<IpAddr>() {
+                Ok(ip) => vec![ip],
+                Err(_) => resolver
+                    .resolve(target.host())
                     .map_err(|_| WsError::TransportFailed)?,
-                None => SystemDnsResolver
-                    .resolve(url.host())
-                    .map_err(|_| WsError::TransportFailed)?,
-            },
+            };
+            WsOriginPolicy::validate_resolved_ips(origin, target, &ips)?;
+            Ok::<_, WsError>(SocketAddr::new(ips[0], target.port()))
         };
-        WsOriginPolicy::validate_resolved_ips(&origin, &url, &ips)?;
-        let pinned = SocketAddr::new(ips[0], url.port());
+        let pin = if let Some(dns) = deferred
+            && target.host().parse::<IpAddr>().is_err()
+        {
+            let slot = self
+                .dns
+                .reserve(
+                    session,
+                    self.limits.max_channels_total,
+                    self.limits.max_channels_per_session,
+                )
+                .ok_or(WsError::QuotaExceeded)?;
+            crate::Pin::Pending(dns, slot)
+        } else {
+            let addr = resolve(&origin, target, resolver.unwrap_or(&SystemDnsResolver))?;
+            crate::Pin::Ready(addr)
+        };
 
         let id = WsChannelId(self.next_id);
         self.next_id = self.next_id.checked_add(1).ok_or(WsError::QuotaExceeded)?;
@@ -185,7 +224,23 @@ impl WsExecutor {
         std::thread::Builder::new()
             .name("wasos-ws".to_owned())
             .spawn(move || {
-                let mut conn = match transport.connect(pinned, &url, limits, &worker_cancelled) {
+                if worker_cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                let mut conn = match pin
+                    .resolve(url.host(), url.port())
+                    .map_err(|e| match e {
+                        wasos_protocol::FetchError::BlockedDestination => {
+                            WsError::BlockedDestination
+                        }
+                        _ => WsError::TransportFailed,
+                    })
+                    .and_then(|pinned| {
+                        if worker_cancelled.load(Ordering::Acquire) {
+                            return Err(WsError::Cancelled);
+                        }
+                        transport.connect(pinned, &url, limits, &worker_cancelled)
+                    }) {
                     Ok(c) => c,
                     Err(err) => {
                         if let Ok(mut buf) = worker_buffers.lock() {

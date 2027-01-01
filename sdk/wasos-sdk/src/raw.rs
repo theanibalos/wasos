@@ -6,6 +6,11 @@
 #[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "wasos_v1")]
 unsafe extern "C" {
+    #[cfg(feature = "threads")]
+    pub fn thread_spawn(arg: i32) -> i32;
+    #[cfg(feature = "threads")]
+    pub fn thread_join(id: i32) -> i32;
+
     // Cola asíncrona única (3)
     pub fn io_submit(sq_ptr: i32, count: i32) -> i32;
     pub fn io_poll(cq_ptr: i32, max_count: i32) -> i32;

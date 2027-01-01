@@ -104,7 +104,7 @@ pub fn boot() -> Result<Host, DuplicateProvider> {
     Ok(host)
 }
 
-/// Arranque por defecto del escritorio: aísla cada instancia `wasos_v0` en un proceso hijo
+/// Arranque por defecto del escritorio: aísla cada instancia `wasos_v1` en un proceso hijo
 /// (proveedor `20`) y reserva el proveedor local (`15`) a pruebas o diagnóstico explícito
 /// mediante `WASOS_ABI_LOCAL=1`. No aplica fallback automático ante fallo del hijo.
 pub fn boot_desktop() -> Result<Host, DuplicateProvider> {

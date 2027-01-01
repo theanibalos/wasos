@@ -88,6 +88,63 @@ fn register_gpu_result(
     }
 }
 
+/// Devuelve `true` cuando un lote GPU `0x82` ya validado contiene
+/// únicamente pases de cómputo (`BeginComputePass ... EndComputePass`),
+/// sin comandos de renderizado.
+pub(crate) fn batch_is_compute_only(bytes: &[u8]) -> bool {
+    let Some(body) = bytes.get(3..) else {
+        return false;
+    };
+    if body.is_empty() {
+        return false;
+    }
+    let mut pos = 0usize;
+    let mut in_compute = false;
+    let mut saw_compute = false;
+    while pos < body.len() {
+        let op = body[pos];
+        pos += 1;
+        match op {
+            13 => {
+                in_compute = true;
+                saw_compute = true;
+            }
+            16 if in_compute => {
+                in_compute = false;
+            }
+            14 if in_compute => {
+                let Some(next) = pos.checked_add(4) else {
+                    return false;
+                };
+                if next > body.len() {
+                    return false;
+                }
+                pos = next;
+            }
+            12 if in_compute => {
+                let Some(next) = pos.checked_add(8) else {
+                    return false;
+                };
+                if next > body.len() {
+                    return false;
+                }
+                pos = next;
+            }
+            15 if in_compute => {
+                let Some(next) = pos.checked_add(12) else {
+                    return false;
+                };
+                if next > body.len() {
+                    return false;
+                }
+                pos = next;
+            }
+            _ => return false,
+        }
+    }
+    saw_compute && !in_compute
+}
+
 pub(super) fn register(linker: &mut Linker<AbiHostState>) -> Result<(), AbiError> {
     linker
         .func_wrap(
@@ -555,9 +612,18 @@ pub(super) fn register(linker: &mut Linker<AbiHostState>) -> Result<(), AbiError
                 let Ok(clen) = usize::try_from(cmd_len) else {
                     return AbiStatus::InvalidArg.as_i32() as i64;
                 };
+                if clen == 0 {
+                    return AbiStatus::InvalidArg.as_i32() as i64;
+                }
+                if clen > wasos_protocol::GPU_MAX_CMD_BYTES {
+                    return AbiStatus::QuotaExceeded.as_i32() as i64;
+                }
                 let Some(cmds) = guest_read_vec(&mut caller, cmd_ptr, clen) else {
                     return AbiStatus::MemoryFault.as_i32() as i64;
                 };
+                if cmds.first().copied() != Some(wasos_protocol::GPU_BATCH_VERSION) {
+                    return AbiStatus::InvalidArg.as_i32() as i64;
+                }
                 let Some(bridge_ptr) = caller.data().gpu_bridge else {
                     return AbiStatus::Unavailable.as_i32() as i64;
                 };
@@ -576,7 +642,7 @@ pub(super) fn register(linker: &mut Linker<AbiHostState>) -> Result<(), AbiError
                         Err(e) => return map_gpu_err(e).as_i32() as i64,
                     }
                 };
-                if !super::super::gpu::batch_is_compute_only(&cmds) {
+                if !batch_is_compute_only(&cmds) {
                     caller.data_mut().gpu_submitted = true;
                 }
                 ret
@@ -685,6 +751,18 @@ pub(super) fn register(linker: &mut Linker<AbiHostState>) -> Result<(), AbiError
                         };
                         if cap < MEDIA_ABI_FRAME_META_BYTES {
                             return AbiStatus::QuotaExceeded.as_i32();
+                        }
+                        let Some(mem_len) = super::super::guest_memory_len(&mut caller) else {
+                            return AbiStatus::MemoryFault.as_i32();
+                        };
+                        let Ok(start) = usize::try_from(out_ptr) else {
+                            return AbiStatus::MemoryFault.as_i32();
+                        };
+                        let Some(end) = start.checked_add(MEDIA_ABI_FRAME_META_BYTES) else {
+                            return AbiStatus::MemoryFault.as_i32();
+                        };
+                        if end > mem_len {
+                            return AbiStatus::MemoryFault.as_i32();
                         }
                         // SAFETY: `HostBridgeScope` mantiene válido `media_bridge`.
                         let meta =

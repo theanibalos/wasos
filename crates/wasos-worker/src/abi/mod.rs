@@ -1,15 +1,7 @@
-//! Implementación de la ABI `wasos_v0` dividida por dominio.
+//! Implementación de la ABI `wasos_v1`.
 
-mod audio;
-mod blocks;
 mod epoch;
-mod fs;
-mod gpu;
 mod manager;
-mod media;
-mod net;
-mod storage;
-mod surface;
 mod threads;
 mod v1;
 mod validate;
@@ -18,7 +10,7 @@ mod wasi_lite;
 pub(crate) use epoch::EpochTicker;
 pub use manager::AbiManager;
 pub(crate) use threads::GuestThreadPool;
-pub use validate::{AbiVersion, ValidatedAbiModule, diagnose_abi_module};
+pub use validate::{ValidatedAbiModule, diagnose_abi_module};
 
 /// Calcula una huella determinista de 32 bytes para invalidar caché AOT ante cambios
 /// de versión de Wasmtime, arquitectura, SO o configuración del `Engine`.
@@ -54,10 +46,8 @@ use wasmtime::{
 };
 use wasos_protocol::{
     ABI_MODULE, AbiError, AbiEvent, AbiFrameReport, AbiLimits, AbiNavRequest, AudioBridge,
-    AudioStreamId, ClipboardBridge, DirHandle, FetchBridge, FetchRequestId, FileHandle, FileRights,
-    FsBridge, GamepadSnapshot, GpuBridge, GpuHandle, LocalConnId, LocalListenerId,
-    LocalServerBridge, MediaAbiBridge, ReadRequestId, ResourceBridge, SessionId, StorageAbiBridge,
-    WsBridge, WsChannelId,
+    ClipboardBridge, FetchBridge, FsBridge, GamepadSnapshot, GpuBridge, GpuHandle,
+    LocalServerBridge, MediaAbiBridge, ResourceBridge, SessionId, StorageAbiBridge, WsBridge,
 };
 
 pub const ABI_PROVIDER_ID: u64 = 15;
@@ -81,32 +71,17 @@ pub(super) struct AbiHostState {
     pub(super) pending_pointer_capture: Option<bool>,
     pub(super) gpu_bridge: Option<*mut dyn GpuBridge>,
     pub(super) gpu_submitted: bool,
-    // Al destruir un plano el servicio también retira sus pipelines dependientes.
-    pub(super) owned_gpu_handles: Vec<(GpuHandle, [GpuHandle; 3])>,
     // Planos de vídeo cedidos por `media_video_planes` en modo solo lectura.
     pub(super) readonly_gpu_handles: Vec<GpuHandle>,
     pub(super) resource_bridge: Option<*mut dyn ResourceBridge>,
-    pub(super) owned_read_requests: Vec<ReadRequestId>,
     pub(super) audio_bridge: Option<*mut dyn AudioBridge>,
-    pub(super) owned_audio_streams: Vec<AudioStreamId>,
     pub(super) fetch_bridge: Option<*mut dyn FetchBridge>,
-    pub(super) owned_fetch_requests: Vec<FetchRequestId>,
     pub(super) ws_bridge: Option<*mut dyn WsBridge>,
-    pub(super) owned_ws_channels: Vec<WsChannelId>,
     pub(super) fs_bridge: Option<*mut dyn FsBridge>,
-    pub(super) owned_file_handles: Vec<(i64, FileHandle, FileRights)>,
-    pub(super) pending_file_pick_rights: Option<FileRights>,
-    pub(super) next_file_token: i64,
-    pub(super) owned_dir_handles: Vec<(i64, DirHandle, FileRights)>,
-    pub(super) pending_dir_pick_rights: Option<FileRights>,
-    pub(super) next_dir_token: i64,
     pub(super) clipboard_bridge: Option<*mut dyn ClipboardBridge>,
     pub(super) media_bridge: Option<*mut dyn MediaAbiBridge>,
-    pub(super) owned_media_handles: Vec<i64>,
     pub(super) storage_bridge: Option<*mut dyn StorageAbiBridge>,
     pub(super) local_server_bridge: Option<*mut dyn LocalServerBridge>,
-    pub(super) owned_local_listeners: Vec<LocalListenerId>,
-    pub(super) owned_local_conns: Vec<LocalConnId>,
     pub(super) v1_handles: v1::HandleTable,
     pub(super) v1_io: v1::IoQueueEngine,
     pub(super) shared_memory: Option<SharedMemory>,
@@ -135,16 +110,6 @@ impl Drop for HostBridgeScope<'_> {
         st.storage_bridge = None;
         st.local_server_bridge = None;
     }
-}
-
-pub(super) fn guest_bytes<'a>(
-    caller: &'a mut Caller<'_, AbiHostState>,
-    ptr: i32,
-    len: i32,
-) -> Option<&'a [u8]> {
-    let start = usize::try_from(ptr).ok()?;
-    let end = start.checked_add(usize::try_from(len).ok()?)?;
-    guest_memory(caller)?.data(&*caller).get(start..end)
 }
 
 pub(crate) struct AbiInstance {
@@ -254,20 +219,7 @@ impl AbiInstance {
         };
 
         let mut linker: Linker<AbiHostState> = Linker::new(engine);
-        let abi_version = detect_module_abi_version(&module);
-        if abi_version == AbiVersion::V1 {
-            v1::register_v1_hostcalls(&mut linker)?;
-        } else {
-            surface::register_core_hostcalls(&mut linker)?;
-            surface::register_thread_hostcalls(&mut linker)?;
-            gpu::register_gpu_hostcalls(&mut linker)?;
-            blocks::register_block_hostcalls(&mut linker)?;
-            audio::register_audio_hostcalls(&mut linker)?;
-            net::register_net_hostcalls(&mut linker)?;
-            fs::register_fs_and_clipboard_hostcalls(&mut linker)?;
-            media::register_media_hostcalls(&mut linker)?;
-            storage::register_storage_hostcalls(&mut linker)?;
-        }
+        v1::register_v1_hostcalls(&mut linker)?;
         wasi_lite::register_wasi_lite_hostcalls(&mut linker, limits.wasi_lite_enabled())?;
 
         let (shared_memory, thread_pool, thread_module) =
@@ -298,30 +250,16 @@ impl AbiInstance {
             pending_pointer_capture: None,
             gpu_bridge: None,
             gpu_submitted: false,
-            owned_gpu_handles: Vec::new(),
             readonly_gpu_handles: Vec::new(),
             resource_bridge: None,
-            owned_read_requests: Vec::new(),
             audio_bridge: None,
-            owned_audio_streams: Vec::new(),
             fetch_bridge: None,
-            owned_fetch_requests: Vec::new(),
             ws_bridge: None,
-            owned_ws_channels: Vec::new(),
             fs_bridge: None,
-            owned_file_handles: Vec::new(),
-            pending_file_pick_rights: None,
-            next_file_token: 1,
-            owned_dir_handles: Vec::new(),
-            pending_dir_pick_rights: None,
-            next_dir_token: 1,
             clipboard_bridge: None,
             media_bridge: None,
-            owned_media_handles: Vec::new(),
             storage_bridge: None,
             local_server_bridge: None,
-            owned_local_listeners: Vec::new(),
-            owned_local_conns: Vec::new(),
             v1_handles: v1::HandleTable::new(),
             v1_io: v1::IoQueueEngine::new(),
             shared_memory: shared_memory.clone(),
@@ -333,13 +271,13 @@ impl AbiInstance {
         };
         let mut store = Store::new(engine, state);
         if let Some(shared_mem) = shared_memory {
-            let mem_mod = if abi_version == AbiVersion::V1 {
-                wasos_abi::ABI_V1_MODULE
-            } else {
-                ABI_MODULE
-            };
             linker
-                .define(&store, mem_mod, "memory", Extern::SharedMemory(shared_mem))
+                .define(
+                    &store,
+                    ABI_MODULE,
+                    "memory",
+                    Extern::SharedMemory(shared_mem),
+                )
                 .map_err(|_| AbiError::ExecutionFailed)?;
         }
         store.limiter(|st| &mut st.store_limits);
@@ -456,20 +394,7 @@ impl AbiInstance {
         let _ = limits.validate_surface_bytes(width, height)?;
 
         let mut linker: Linker<AbiHostState> = Linker::new(engine);
-        let abi_version = detect_module_abi_version(module);
-        if abi_version == AbiVersion::V1 {
-            v1::register_v1_hostcalls(&mut linker)?;
-        } else {
-            surface::register_core_hostcalls(&mut linker)?;
-            surface::register_thread_hostcalls(&mut linker)?;
-            gpu::register_gpu_hostcalls(&mut linker)?;
-            blocks::register_block_hostcalls(&mut linker)?;
-            audio::register_audio_hostcalls(&mut linker)?;
-            net::register_net_hostcalls(&mut linker)?;
-            fs::register_fs_and_clipboard_hostcalls(&mut linker)?;
-            media::register_media_hostcalls(&mut linker)?;
-            storage::register_storage_hostcalls(&mut linker)?;
-        }
+        v1::register_v1_hostcalls(&mut linker)?;
         wasi_lite::register_wasi_lite_hostcalls(&mut linker, limits.wasi_lite_enabled())?;
 
         let (shared_memory, thread_pool, thread_module) =
@@ -500,30 +425,16 @@ impl AbiInstance {
             pending_pointer_capture: None,
             gpu_bridge: None,
             gpu_submitted: false,
-            owned_gpu_handles: Vec::new(),
             readonly_gpu_handles: Vec::new(),
             resource_bridge: None,
-            owned_read_requests: Vec::new(),
             audio_bridge: None,
-            owned_audio_streams: Vec::new(),
             fetch_bridge: None,
-            owned_fetch_requests: Vec::new(),
             ws_bridge: None,
-            owned_ws_channels: Vec::new(),
             fs_bridge: None,
-            owned_file_handles: Vec::new(),
-            pending_file_pick_rights: None,
-            next_file_token: 1,
-            owned_dir_handles: Vec::new(),
-            pending_dir_pick_rights: None,
-            next_dir_token: 1,
             clipboard_bridge: None,
             media_bridge: None,
-            owned_media_handles: Vec::new(),
             storage_bridge: None,
             local_server_bridge: None,
-            owned_local_listeners: Vec::new(),
-            owned_local_conns: Vec::new(),
             v1_handles: v1::HandleTable::new(),
             v1_io: v1::IoQueueEngine::new(),
             shared_memory: shared_memory.clone(),
@@ -535,13 +446,13 @@ impl AbiInstance {
         };
         let mut store = Store::new(engine, state);
         if let Some(shared_mem) = shared_memory {
-            let mem_mod = if abi_version == AbiVersion::V1 {
-                wasos_abi::ABI_V1_MODULE
-            } else {
-                ABI_MODULE
-            };
             linker
-                .define(&store, mem_mod, "memory", Extern::SharedMemory(shared_mem))
+                .define(
+                    &store,
+                    ABI_MODULE,
+                    "memory",
+                    Extern::SharedMemory(shared_mem),
+                )
                 .map_err(|_| AbiError::ExecutionFailed)?;
         }
         store.limiter(|st| &mut st.store_limits);
@@ -730,70 +641,6 @@ impl AbiInstance {
                     med_ptr.map(|p| unsafe { &mut *p }),
                     loc_ptr.map(|p| unsafe { &mut *p }),
                 );
-                if let Some(bridge_ptr) = scope.store.data().gpu_bridge {
-                    let handles = std::mem::take(&mut scope.store.data_mut().owned_gpu_handles);
-                    for (h, _) in handles.into_iter().rev() {
-                        // SAFETY: `bridge_ptr` sigue vivo mientras `scope` no se haya soltado.
-                        let _ = unsafe { (&mut *bridge_ptr).destroy_handle(owner, h) };
-                    }
-                }
-                if let Some(bridge_ptr) = scope.store.data().resource_bridge {
-                    let reqs = std::mem::take(&mut scope.store.data_mut().owned_read_requests);
-                    for r in reqs.into_iter().rev() {
-                        // SAFETY: `bridge_ptr` sigue vivo mientras `scope` no se haya soltado.
-                        let _ = unsafe { (&mut *bridge_ptr).cancel_read(owner, r) };
-                    }
-                }
-                if let Some(bridge_ptr) = scope.store.data().audio_bridge {
-                    let streams = std::mem::take(&mut scope.store.data_mut().owned_audio_streams);
-                    for s in streams.into_iter().rev() {
-                        // SAFETY: `bridge_ptr` sigue vivo mientras `scope` no se haya soltado.
-                        let _ = unsafe { (&mut *bridge_ptr).close_stream(owner, s) };
-                    }
-                }
-                if let Some(bridge_ptr) = scope.store.data().fetch_bridge {
-                    let reqs = std::mem::take(&mut scope.store.data_mut().owned_fetch_requests);
-                    for r in reqs.into_iter().rev() {
-                        // SAFETY: `bridge_ptr` sigue vivo mientras `scope` no se haya soltado.
-                        let _ = unsafe { (&mut *bridge_ptr).cancel_fetch(owner, r) };
-                    }
-                }
-                if let Some(bridge_ptr) = scope.store.data().ws_bridge {
-                    let chs = std::mem::take(&mut scope.store.data_mut().owned_ws_channels);
-                    for c in chs.into_iter().rev() {
-                        // SAFETY: `bridge_ptr` sigue vivo mientras `scope` no se haya soltado.
-                        let _ = unsafe { (&mut *bridge_ptr).close_ws(owner, c) };
-                    }
-                }
-                if let Some(bridge_ptr) = scope.store.data().fs_bridge {
-                    let had_pending_dir_pick = scope
-                        .store
-                        .data_mut()
-                        .pending_dir_pick_rights
-                        .take()
-                        .is_some();
-                    if had_pending_dir_pick {
-                        // SAFETY: `bridge_ptr` sigue vivo mientras `scope` no se haya soltado.
-                        let _ = unsafe { (&mut *bridge_ptr).cancel_pick_dir(owner) };
-                    }
-                    let dirs = std::mem::take(&mut scope.store.data_mut().owned_dir_handles);
-                    for (_, d, _) in dirs.into_iter().rev() {
-                        // SAFETY: `bridge_ptr` sigue vivo mientras `scope` no se haya soltado.
-                        let _ = unsafe { (&mut *bridge_ptr).revoke_dir(owner, d) };
-                    }
-                    let handles = std::mem::take(&mut scope.store.data_mut().owned_file_handles);
-                    for (_, h, _) in handles.into_iter().rev() {
-                        // SAFETY: `bridge_ptr` sigue vivo mientras `scope` no se haya soltado.
-                        let _ = unsafe { (&mut *bridge_ptr).revoke_file(owner, h) };
-                    }
-                }
-                if let Some(bridge_ptr) = scope.store.data().media_bridge {
-                    let handles = std::mem::take(&mut scope.store.data_mut().owned_media_handles);
-                    for h in handles.into_iter().rev() {
-                        // SAFETY: `bridge_ptr` sigue vivo mientras `scope` no se haya soltado.
-                        let _ = unsafe { (&mut *bridge_ptr).close(owner, h as u64) };
-                    }
-                }
             }
             res
         };
@@ -1117,29 +964,7 @@ impl AbiInstance {
     ) {
         let mut v1_io = std::mem::take(&mut self.store.data_mut().v1_io);
         let mut v1_handles = std::mem::take(&mut self.store.data_mut().v1_handles);
-        let handles = std::mem::take(&mut self.store.data_mut().owned_gpu_handles);
         self.store.data_mut().readonly_gpu_handles.clear();
-        let reqs = std::mem::take(&mut self.store.data_mut().owned_read_requests);
-        let streams = std::mem::take(&mut self.store.data_mut().owned_audio_streams);
-        let fetches = std::mem::take(&mut self.store.data_mut().owned_fetch_requests);
-        let channels = std::mem::take(&mut self.store.data_mut().owned_ws_channels);
-        let local_listeners = std::mem::take(&mut self.store.data_mut().owned_local_listeners);
-        let local_conns = std::mem::take(&mut self.store.data_mut().owned_local_conns);
-        let file_handles = std::mem::take(&mut self.store.data_mut().owned_file_handles);
-        let dir_handles = std::mem::take(&mut self.store.data_mut().owned_dir_handles);
-        let had_pending_pick = self
-            .store
-            .data_mut()
-            .pending_file_pick_rights
-            .take()
-            .is_some();
-        let had_pending_dir_pick = self
-            .store
-            .data_mut()
-            .pending_dir_pick_rights
-            .take()
-            .is_some();
-        let media_handles = std::mem::take(&mut self.store.data_mut().owned_media_handles);
         let session = self.store.data().session;
         let mut gpu = gpu;
         let mut resources = resources;
@@ -1180,58 +1005,7 @@ impl AbiInstance {
             let l = local_server.as_deref_mut();
             v1_handles.revoke_all(session, g, a, w, f, m, l);
         }
-        if let Some(bridge) = local_server {
-            for c in local_conns.into_iter().rev() {
-                let _ = bridge.close_conn(session, c);
-            }
-            for l in local_listeners.into_iter().rev() {
-                let _ = bridge.close_listener(session, l);
-            }
-        }
-        if let Some(bridge) = media {
-            for h in media_handles.into_iter().rev() {
-                let _ = bridge.close(session, h as u64);
-            }
-        }
-        if let Some(bridge) = gpu {
-            for (h, _) in handles.into_iter().rev() {
-                let _ = bridge.destroy_handle(session, h);
-            }
-        }
-        if let Some(bridge) = resources {
-            for r in reqs.into_iter().rev() {
-                let _ = bridge.cancel_read(session, r);
-            }
-        }
-        if let Some(bridge) = audio {
-            for s in streams.into_iter().rev() {
-                let _ = bridge.close_stream(session, s);
-            }
-        }
-        if let Some(bridge) = fetch {
-            for f in fetches.into_iter().rev() {
-                let _ = bridge.cancel_fetch(session, f);
-            }
-        }
-        if let Some(bridge) = ws {
-            for c in channels.into_iter().rev() {
-                let _ = bridge.close_ws(session, c);
-            }
-        }
-        if let Some(bridge) = fs {
-            if had_pending_pick {
-                let _ = bridge.cancel_pick_file(session);
-            }
-            if had_pending_dir_pick {
-                let _ = bridge.cancel_pick_dir(session);
-            }
-            for (_, d, _) in dir_handles.into_iter().rev() {
-                let _ = bridge.revoke_dir(session, d);
-            }
-            for (_, h, _) in file_handles.into_iter().rev() {
-                let _ = bridge.revoke_file(session, h);
-            }
-        }
+        let _ = (&mut resources, &mut fetch);
     }
 }
 
@@ -1318,15 +1092,6 @@ impl AbiInstance {
     }
 }
 
-fn detect_module_abi_version(module: &Module) -> AbiVersion {
-    for import in module.imports() {
-        if import.module() == wasos_abi::ABI_V1_MODULE {
-            return AbiVersion::V1;
-        }
-    }
-    AbiVersion::V0
-}
-
 fn prepare_shared_memory_and_pool(
     engine: &Engine,
     module: &Module,
@@ -1342,9 +1107,7 @@ fn prepare_shared_memory_and_pool(
 > {
     let mut imported_shared_ty = None;
     for import in module.imports() {
-        if (import.module() == ABI_MODULE || import.module() == wasos_abi::ABI_V1_MODULE)
-            && import.name() == "memory"
-        {
+        if import.module() == ABI_MODULE && import.name() == "memory" {
             if let ExternType::Memory(mem_ty) = import.ty() {
                 imported_shared_ty = Some(mem_ty);
             } else {

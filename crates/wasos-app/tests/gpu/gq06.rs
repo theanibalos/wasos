@@ -48,7 +48,7 @@ fn gq06_effective_caps() {
     // El guest exporta `wasos_gpu_caps` y lee su copia sin invocar `gpu_caps` por dibujo.
     let wat = format!(
         r#"(module
-        (import "wasos_v0" "gpu_caps" (func $caps (param i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_caps" (func $caps (param i32 i32) (result i32)))
         (memory (export "memory") 1)
         (global (export "wasos_gpu_caps") i32 (i32.const 0))
         (func (export "wasos_init") (param i32 i32)
@@ -123,7 +123,7 @@ fn gq06_effective_caps() {
     // Con el proveedor retirado, el guest recibe una instantánea con operaciones = 0.
     let no_gpu_wat = format!(
         r#"(module
-        (import "wasos_v0" "gpu_caps" (func $caps (param i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_caps" (func $caps (param i32 i32) (result i32)))
         (memory (export "memory") 1)
         (func (export "wasos_init") (param i32 i32)
             (if (i32.ne (call $caps (i32.const 0) (i32.const {sz})) (i32.const {sz}))
@@ -170,8 +170,12 @@ fn gq06_stale_caps_attack() {
     // no debe cambiar ni filtrar memoria ajena.
     let alloc_b = wat::parse_str(
         r#"(module
-        (import "wasos_v0" "gpu_create_buffer" (func $buf (param i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_create" (func $gpu_create (param i32 i32 i32) (result i64)))
         (memory (export "memory") 1)
+        (func $buf (param $u i32) (param $sz i32) (result i32)
+            (i32.store (i32.const 512) (local.get $u))
+            (i32.store (i32.const 516) (local.get $sz))
+            (i32.wrap_i64 (call $gpu_create (i32.const 1) (i32.const 512) (i32.const 8))))
         (func (export "wasos_init") (param i32 i32)
             (if (i32.le_s (call $buf (i32.const 1) (i32.const 1048576)) (i32.const 0))
                 (then unreachable)))
@@ -197,10 +201,14 @@ fn gq06_stale_caps_attack() {
         .unwrap();
     let forge_wat = format!(
         r#"(module
-        (import "wasos_v0" "gpu_caps" (func $caps (param i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_create_buffer" (func $buf (param i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_caps" (func $caps (param i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_create" (func $gpu_create (param i32 i32 i32) (result i64)))
         (memory (export "memory") 1)
         (global (export "wasos_gpu_caps") i32 (i32.const 0))
+        (func $buf (param $u i32) (param $sz i32) (result i32)
+            (i32.store (i32.const 512) (local.get $u))
+            (i32.store (i32.const 516) (local.get $sz))
+            (i32.wrap_i64 (call $gpu_create (i32.const 1) (i32.const 512) (i32.const 8))))
         (func (export "wasos_init") (param i32 i32)
             ;; Confirmar que inicialmente ve heavy_app_profile (64 MiB).
             (if (i64.ne (i64.load (i32.const 20)) (i64.const 67108864)) (then unreachable))

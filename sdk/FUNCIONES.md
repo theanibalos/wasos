@@ -1,8 +1,8 @@
 # Funciones del SDK de WasOS 0.2.7-beta
 
-[Primer programa y ejemplos](GUIA.md) · [Firmas de la ABI para otros lenguajes](../docs/GUIA_APPS.md#2-imports-permitidos-wasos_v0)
+[Primer programa y ejemplos](GUIA.md) · [Especificación de la ABI `wasos_v1`](../docs/ABI_V1.md)
 
-Busca por nombre de Rust o del host. Por ejemplo, importa `use wasos_sdk::fs;` para llamar a `fs::pick_open(fs::FileRights::Read)`. El SDK convierte referencias y longitudes a la ABI. Las tablas cubren las **83 funciones estándar** declaradas en `wasos-sdk/src/raw.rs`. Los dos [imports de hilos](#hilos) pertenecen al perfil opcional (total **85**).
+Busca por nombre de Rust o del host. El SDK traduce las operaciones a 20 imports estándar de `wasos_v1` y dos [imports opcionales de hilos](#hilos).
 
 [Canvas](#canvas) · [Entrada](#entrada) · [GPU](#gpu) · [Archivos](#archivos) · [Portapapeles](#portapapeles) · [Almacenamiento](#almacenamiento) · [Red](#red) · [Recursos](#recursos) · [Audio](#audio) · [Medios](#medios) · [TCP local](#tcp-local)
 
@@ -73,7 +73,7 @@ Crea `Canvas::new(&mut pixeles, ancho, alto)` con espacio para ancho × alto val
 | `gpu::read_cancel(read_id: i64) -> i32` | `gpu_read_cancel` | Cancela lectura/exportación pendiente y libera cupo y staging inmediatamente. |
 | `gpu::destroy(handle: i32) -> i32` | `gpu_destroy` | Libera un recurso propio. 0 al completar. No destruyas los planos de vídeo prestados. |
 
-Especificación portable verificable: [`docs/abi/wasos_v0_gpu.json`](../docs/abi/wasos_v0_gpu.json). Usa `gpu::VertexLayout` según los atributos del vértice, con valores `Pos3Color3`, `Pos3Normal3Color3`, `Pos3Uv2` o `Pos3Normal3Uv2`. Los flags son `PIPELINE_DEPTH_TEST`, `PIPELINE_CULL_BACK`, `PIPELINE_ALPHA_BLEND` y `PIPELINE_LINE_LIST`. Para lectura y carga desde archivo, longitud positiva y tanto longitud como desplazamiento GPU múltiplos de cuatro.
+Especificación portable verificable (`wasos_v1`): [`docs/abi/wasos_v1_gpu.json`](../docs/abi/wasos_v1_gpu.json). En `wasos_v1` las operaciones GPU se consolidan en `gpu_caps`, `gpu_create`, `gpu_write`, `gpu_copy`, `gpu_submit` y las colas asíncronas `io_submit` / `io_poll` / `io_cancel` (con cierre uniforme vía `handle_close`). Usa `gpu::VertexLayout` según los atributos del vértice, con valores `Pos3Color3`, `Pos3Normal3Color3`, `Pos3Uv2` o `Pos3Normal3Uv2`. Los flags son `PIPELINE_DEPTH_TEST`, `PIPELINE_CULL_BACK`, `PIPELINE_ALPHA_BLEND` y `PIPELINE_LINE_LIST`. Para lectura y carga desde archivo, longitud positiva y tanto longitud como desplazamiento GPU múltiplos de cuatro.
 
 ### Grabar comandos
 
@@ -127,6 +127,10 @@ El listado empieza con el número de entradas `u32`. Cada una incluye tipo `u8` 
 
 ## Red
 
+En el laboratorio RED01 el host puede habilitar HTTPS y WSS multiorigen para la navegación actual. La aplicación conserva su identidad y usa las mismas llamadas del SDK. La autorización se pierde al navegar o cambiar el modo de salida. En este perfil, Fetch y WSS resuelven nombres en segundo plano. Consultar también el resultado de la operación para detectar errores DNS o destinos bloqueados. El escritorio aún conserva su política de distribución.
+
+En RED02 el host puede bloquear temporalmente un destino por esquema, nombre y puerto. La aplicación debe gestionar el rechazo o la cancelación sin reintentar en bucle. Las estadísticas y controles pertenecen al host y no requieren cambios en el SDK.
+
 | Rust | Import del host | Resultado y uso |
 | --- | --- | --- |
 | `net::fetch_start(method: i32, url: &str, body: &[u8]) -> i64` | `fetch_start` | ID positivo. Métodos 1 GET, 2 HEAD, 3 POST, 4 PUT, 5 DELETE. |
@@ -166,7 +170,7 @@ El listado empieza con el número de entradas `u32`. Cada una incluye tipo `u8` 
 | Rust | Import del host | Resultado y uso |
 | --- | --- | --- |
 | `media::open(source_handle: i64) -> i64` | `media_open` | ID positivo para una fuente autorizada por el host. |
-| `media::open_url(url: &str) -> i64` | `media_open_url` | Apertura asíncrona por rangos del mismo origen verificado. Solo HTTPS o HTTP en loopback. ESTANCO deniega ambos. Consulta el estado con `info`. Caché de hasta 8 MiB. HLS desactivado. |
+| `media::open_url(url: &str) -> i64` | `media_open_url` | Apertura asíncrona por rangos del mismo origen verificado. Solo HTTPS o HTTP en loopback. ESTANCO deniega ambos. Consulta el estado con `info`. Caché de hasta 8 MiB. HLS desactivado en distribución. |
 | `media::decode_image(encoded: &[u8], max_width: u32, max_height: u32, dst_rgba: &mut [u8]) -> Result<(u32, u32, usize), i32>` | `media_decode_image` | JPEG/WebP a RGBA8. Entrada ≤ 2 MiB, cada lado ≤ 4096 y salida ≤ 4 MiB menos 12 bytes. Si devuelve `Ok((0,0,0))`, repetir con los mismos datos en el siguiente frame. Una imagen pendiente por sesión. |
 | `media::info(handle: i64, out: &mut [u8]) -> i32` | `media_info` | 0 y 48 bytes de información. |
 | `media::set_paused(handle: i64, paused: bool) -> i32` | `media_set_paused` | true pausa, false reanuda. 0 al completar. |
@@ -176,6 +180,8 @@ El listado empieza con el número de entradas `u32`. Cada una incluye tipo `u8` 
 | `media::poll_frame(handle: i64, out: &mut [u8]) -> i32` | `media_poll_frame` | Reserva 32 bytes. 0 listo, 1 pendiente, 2 fin. |
 | `media::release_frame(handle: i64, generation: i64, frame_id: i64) -> i32` | `media_release_frame` | Devuelve una vez el frame listo con su generación e ID de préstamo. 0 al completar. |
 | `media::close(handle: i64) -> i32` | `media_close` | 0 al cerrar el medio. |
+
+En el laboratorio público RED03, `media::open_url` admite también listas HTTPS `.m3u8` de hasta 32 KiB con un máximo de 32 entradas por ventana. Selecciona la primera variante y reproduce segmentos MP4 autónomos o fragmentos `.m4s` con `EXT-X-MAP` fijo (inicialización MP4 de hasta 32 KiB). Cada segmento admite hasta 256 KiB. Cada segmento reinicia el reloj y cambia la generación. Liberar el frame antes de pedir el siguiente. No hay salto en listas, cifrado ni MPEG-TS. Si el directo deja de avanzar durante tres renovaciones, la reproducción falla.
 
 | Salida | Campos en orden |
 | --- | --- |
@@ -196,9 +202,9 @@ El listado empieza con el número de entradas `u32`. Cada una incluye tipo `u8` 
 
 ## Hilos
 
-El SDK de Rust de esta versión es monohilo. El host admite dos funciones adicionales para módulos preparados con memoria compartida y atomics cuando se habilita el perfil pesado con hilos. El perfil normal permite cero hilos y el pesado prevé cuatro. Se importa memoria compartida de 32 bits con máximo acotado desde `wasos_v0.memory` y se exporta `wasos_thread_entry(arg: i32)`.
+El SDK estándar es monohilo. Con la feature `threads`, [threads::parallel](template-threads/README.md) ejecuta una función `fn(u32) -> u32` en un auxiliar mientras el hilo principal ejecuta un cierre local. El host autoriza hasta cuatro auxiliares en el perfil pesado. Esta API solo usa uno a la vez.
 
-| Import de wasos_v0 | Uso |
+| Import de wasos_v1 | Uso |
 | --- | --- |
 | `thread_spawn(arg: i32) -> i32` | Lanza la entrada con el argumento. ID positivo, −1 no disponible, −2 sin plaza. |
 | `thread_join(handle: i32) -> i32` | Espera dentro del plazo del frame. 0 completado, −1 desconocido o deshabilitado, −2 interrupción o fallo, −3 bloqueado. |

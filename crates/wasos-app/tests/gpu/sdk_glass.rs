@@ -82,7 +82,7 @@ fn run(restrict: bool) {
             host.surface_framebuffer(session, surface).unwrap().unwrap()
         } else {
             assert!(frame.gpu_submitted && frame.presented.is_none());
-            assert_eq!(host.gpu_stats().unwrap().active_pipelines, 2);
+            assert_eq!(host.gpu_stats().unwrap().active_pipelines, 3);
             host.render_gpu_offscreen(session, 320, 180).unwrap()
         };
         assert!(image.chunks_exact(4).any(|p| p[1] > 100));

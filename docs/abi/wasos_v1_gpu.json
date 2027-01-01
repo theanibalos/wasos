@@ -1,8 +1,9 @@
 {
   "schema_version": 1,
-  "module": "wasos_v0",
+  "module": "wasos_v1",
   "abi_version": 1,
   "retired_modules": [
+    "wasos_v0",
     "wasos_v0_old",
     "wasos_v0_beta",
     "wasos_gpu_v0"
@@ -14,6 +15,8 @@
     "endianness": "little",
     "gpu_batch_version": 130,
     "gpu_batch_header_bytes": 3,
+    "sq_entry_bytes": 64,
+    "cq_entry_bytes": 32,
     "gpu_effective_caps_bytes": 136,
     "gpu_effective_caps_fields": [
       { "offset": 0, "type": "u32", "name": "operations" },
@@ -45,6 +48,23 @@
       { "offset": 124, "type": "u32", "name": "max_async_reads_per_session" },
       { "offset": 128, "type": "u64", "name": "revision" }
     ],
+    "gpu_create_kinds": {
+      "Buffer": 1,
+      "Texture": 2,
+      "RenderTarget": 3,
+      "BindGroup": 4,
+      "Shader": 5,
+      "RenderPipeline": 6,
+      "TexturePipeline": 7,
+      "BindGroupPipeline": 8,
+      "ComputePipeline": 9
+    },
+    "gpu_io_ops": {
+      "GpuReadBuffer": 50,
+      "GpuReadTexture": 51,
+      "GpuUploadFromFile": 52,
+      "GpuWaitTicket": 53
+    },
     "op_flags": {
       "OP_RENDER": 1,
       "OP_COMPUTE": 2,
@@ -133,12 +153,20 @@
   },
   "errors": {
     "0": "ok",
-    "-1": "invalid_argument_or_handle",
-    "-2": "invalid_guest_memory_range",
-    "-3": "malformed_stream_shader_invalid_or_short_dst",
+    "-1": "invalid_arg",
+    "-2": "permission_denied",
+    "-3": "not_found",
     "-4": "quota_exceeded",
-    "-5": "permission_denied_or_readonly_handle",
-    "-12": "device_unavailable_or_timed_out"
+    "-5": "busy",
+    "-6": "canceled",
+    "-7": "timeout",
+    "-8": "unavailable",
+    "-9": "unsupported",
+    "-10": "memory_fault",
+    "-11": "io_error",
+    "-12": "closed",
+    "-13": "stale_generation",
+    "-14": "protocol_error"
   },
   "authority": {
     "session_isolated_handles": true,
@@ -146,12 +174,12 @@
     "monotonic_non_reusable_read_ids": true,
     "no_physical_adapter_ids_in_caps": true,
     "readonly_video_plane_denies": [
-      "gpu_write_texture",
-      "gpu_write_texture_region",
+      "gpu_write",
+      "gpu_copy_dst",
       "gpu_copy_texture_src",
-      "gpu_copy_texture_dst",
-      "gpu_read_texture_start",
-      "gpu_destroy"
+      "gpu_read_texture",
+      "gpu_upload_from_file",
+      "handle_close"
     ]
   },
   "limits": {
@@ -170,8 +198,8 @@
     "max_retained_tickets_per_session": 64
   },
   "completion": {
-    "tracked_submit": "non_blocking_poll_ticket",
-    "async_read": "start_poll_take_or_cancel",
+    "tracked_submit": "gpu_submit_flag_1_and_io_poll_wait_ticket",
+    "async_read": "io_submit_poll_or_cancel",
     "invalidated_on": [
       "close_session",
       "revocation",
@@ -179,31 +207,14 @@
     ]
   },
   "imports": [
-    { "name": "gpu_create_buffer", "params": ["i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_write_buffer", "params": ["i32", "i32", "i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_read_buffer", "params": ["i32", "i32", "i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_upload_from_file", "params": ["i64", "i64", "i32", "i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_create_texture", "params": ["i32", "i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_write_texture", "params": ["i32", "i32", "i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_write_texture_region", "params": ["i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_copy_buffer", "params": ["i32", "i32", "i32", "i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_copy_texture", "params": ["i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_create_texture_pipeline", "params": ["i32", "i32", "i32", "i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_create_render_target", "params": ["i32", "i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_create_bind_group", "params": ["i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_create_bind_group_pipeline", "params": ["i32", "i32", "i32", "i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_create_compute_pipeline", "params": ["i32", "i32", "i32", "i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_create_shader", "params": ["i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_create_pipeline", "params": ["i32", "i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_submit", "params": ["i32", "i32"], "results": ["i32"] },
     { "name": "gpu_caps", "params": ["i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_submit_tracked", "params": ["i32", "i32"], "results": ["i64"] },
-    { "name": "gpu_poll_ticket", "params": ["i64"], "results": ["i32"] },
-    { "name": "gpu_read_start", "params": ["i32", "i32", "i32"], "results": ["i64"] },
-    { "name": "gpu_read_texture_start", "params": ["i32", "i32", "i32", "i32", "i32"], "results": ["i64"] },
-    { "name": "gpu_read_poll", "params": ["i64"], "results": ["i32"] },
-    { "name": "gpu_read_take", "params": ["i64", "i32", "i32"], "results": ["i32"] },
-    { "name": "gpu_read_cancel", "params": ["i64"], "results": ["i32"] },
-    { "name": "gpu_destroy", "params": ["i32"], "results": ["i32"] }
+    { "name": "gpu_create", "params": ["i32", "i32", "i32"], "results": ["i64"] },
+    { "name": "gpu_write", "params": ["i64", "i64", "i32", "i32", "i32", "i32"], "results": ["i32"] },
+    { "name": "gpu_copy", "params": ["i64", "i64", "i32", "i32"], "results": ["i32"] },
+    { "name": "gpu_submit", "params": ["i32", "i32", "i32"], "results": ["i64"] },
+    { "name": "io_submit", "params": ["i32", "i32"], "results": ["i32"] },
+    { "name": "io_poll", "params": ["i32", "i32"], "results": ["i32"] },
+    { "name": "io_cancel", "params": ["i64"], "results": ["i32"] },
+    { "name": "handle_close", "params": ["i64"], "results": ["i32"] }
   ]
 }

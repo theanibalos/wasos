@@ -835,3 +835,4 @@ El ensayo físico de UX01 se cerró en [M30](docs/evidence/UX01.md).
 - [x] **RH26 · Operaciones atómicas sin `&Host` global en `host/media` y `host/browser`** (`Ola 3`, [Evidencia](docs/evidence/RH26.md)).
 - [x] **RH27 · Despiece vertical de `host/fs.rs` y `host/abi.rs`** (`Ola 3`, [Evidencia](docs/evidence/RH27.md)).
 - [x] **RH23 · Evaluación opcional de eventos tipados** (`Ola 3`, [Evidencia](docs/evidence/RH23.md)).
+- [x] **THR02 · SDK · Multihilo opcional**. Ejecutar trabajo Rust en paralelo bajo THR01 sin alterar el perfil estándar. [Evidencia](docs/evidence/THR02.md).

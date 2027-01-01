@@ -1,5 +1,6 @@
 //! Servicio de red y política de destinos de WasOS.
 
+mod activity;
 mod async_fetch;
 mod loopback;
 mod ws;
@@ -24,9 +25,47 @@ use wasos_protocol::{
 
 pub const NET_PROVIDER_ID: u64 = 10;
 
+enum Pin {
+    Ready(SocketAddr),
+    Pending(Arc<dyn FetchDnsResolver>, Arc<()>),
+}
+impl Pin {
+    // Solo se difiere DNS para destinos públicos sin excepción de loopback.
+    fn resolve(self, host: &str, port: u16) -> Result<SocketAddr, FetchError> {
+        match self {
+            Self::Ready(addr) => Ok(addr),
+            Self::Pending(dns, _slot) => {
+                let ips = dns.resolve(host)?;
+                wasos_protocol::FetchOriginPolicy::validate_public_ips(&ips)?;
+                Ok(SocketAddr::new(ips[0], port))
+            }
+        }
+    }
+}
+
+// getaddrinfo puede sobrevivir a la revocación. Reservar la plaza hasta que
+// termine, aunque el host ya haya retirado el identificador de la operación.
+#[derive(Default)]
+struct DnsSlots(Vec<(SessionId, std::sync::Weak<()>)>);
+impl DnsSlots {
+    fn reserve(&mut self, owner: SessionId, total: usize, per_session: usize) -> Option<Arc<()>> {
+        self.0.retain(|(_, slot)| slot.strong_count() > 0);
+        if self.0.len() >= total
+            || self.0.iter().filter(|(s, _)| *s == owner).count() >= per_session
+        {
+            return None;
+        }
+        let slot = Arc::new(());
+        self.0.push((owner, Arc::downgrade(&slot)));
+        Some(slot)
+    }
+}
+
 /// Servicio de red con validación previa de esquema, política por sesión, IP fija y redirecciones.
 pub struct NetService {
     limits: NetLimits,
+    activity: BTreeMap<u64, activity::Activity>,
+    public_sessions: BTreeMap<u64, NavGeneration>,
     grants: BTreeMap<u64, BTreeSet<(String, u16)>>,
     fetch_exec: FetchExecutor,
     dns_override: Option<Arc<dyn FetchDnsResolver>>,
@@ -57,6 +96,8 @@ impl NetService {
     pub fn new() -> Self {
         Self {
             limits: NetLimits::default(),
+            activity: BTreeMap::new(),
+            public_sessions: BTreeMap::new(),
             grants: BTreeMap::new(),
             fetch_exec: FetchExecutor::default(),
             dns_override: None,
@@ -76,6 +117,8 @@ impl NetService {
         )?;
         Ok(Self {
             limits: validated,
+            activity: BTreeMap::new(),
+            public_sessions: BTreeMap::new(),
             grants: BTreeMap::new(),
             fetch_exec: FetchExecutor::default(),
             dns_override: None,
@@ -125,20 +168,41 @@ impl NetService {
             .ok_or(FetchError::Unavailable)?;
         let empty = BTreeSet::new();
         let grants = self.grants.get(&session.0).unwrap_or(&empty);
-        match self.dns_override.as_deref() {
-            Some(resolver) => self.fetch_exec.start_fetch(
-                session, origin, generation, grants, req, resolver, transport,
-            ),
-            None => self.fetch_exec.start_fetch(
-                session,
-                origin,
-                generation,
-                grants,
-                req,
-                &SystemDnsResolver,
-                transport,
-            ),
+        let public = !origin.is_local()
+            && self.public_enabled(session, generation)
+            && !req.url.is_plain_loopback();
+        let resolver = self.dns_override.as_deref().unwrap_or(&SystemDnsResolver);
+        let deferred = public.then(|| {
+            self.dns_override
+                .clone()
+                .unwrap_or_else(|| Arc::new(SystemDnsResolver))
+        });
+        let mut record = self
+            .activity
+            .get_mut(&session.0)
+            .filter(|_| !req.url.is_plain_loopback())
+            .map(|a| (a, activity::https(&req.url)));
+        if let Some((a, name)) = &mut record
+            && !a.begin(name)
+        {
+            return Err(FetchError::BlockedDestination);
         }
+        let size = req.body.len();
+        let result = self.fetch_exec.start_fetch_with_dns(
+            session, origin, generation, grants, req, resolver, transport, deferred,
+        );
+        if let Some((a, name)) = record {
+            match &result {
+                Ok(id) => {
+                    if size > 0 {
+                        a.account(&name, size, 0);
+                    }
+                    a.fetch.insert(id.0, name);
+                }
+                Err(_) => a.reject(&name, "Política o límite"),
+            }
+        }
+        result
     }
 
     pub fn poll_fetch(
@@ -149,8 +213,23 @@ impl NetService {
         id: FetchRequestId,
         max_len: usize,
     ) -> Result<FetchPoll, FetchError> {
-        self.fetch_exec
-            .poll_fetch(caller, origin, generation, id, max_len)
+        let result = self
+            .fetch_exec
+            .poll_fetch(caller, origin, generation, id, max_len);
+        if !matches!(result, Ok(FetchPoll::Pending))
+            && let Some(a) = self.activity.get_mut(&caller.0)
+            && (result.is_ok() || !self.fetch_exec.active(id))
+            && let Some(name) = a.fetch.remove(&id.0)
+        {
+            match &result {
+                Ok(FetchPoll::Ready { body, .. }) => a.account(&name, 0, body.len()),
+                Ok(FetchPoll::Failed(FetchError::BlockedDestination)) => {
+                    a.reject(&name, "Destino restringido")
+                }
+                _ => {}
+            }
+        }
+        result
     }
 
     pub fn cancel_fetch(
@@ -158,7 +237,13 @@ impl NetService {
         caller: SessionId,
         id: FetchRequestId,
     ) -> Result<bool, FetchError> {
-        self.fetch_exec.cancel_fetch(caller, id)
+        let result = self.fetch_exec.cancel_fetch(caller, id);
+        if result == Ok(true)
+            && let Some(a) = self.activity.get_mut(&caller.0)
+        {
+            a.fetch.remove(&id.0);
+        }
+        result
     }
 
     pub fn invalidate_fetch_generation(
@@ -166,11 +251,15 @@ impl NetService {
         session: SessionId,
         new_generation: NavGeneration,
     ) {
+        self.activity.remove(&session.0);
         self.fetch_exec
             .invalidate_generation(session, new_generation);
     }
 
     pub fn clear_inflight_fetches(&mut self) {
+        for a in self.activity.values_mut() {
+            a.fetch.clear()
+        }
         self.fetch_exec.clear_all();
     }
 
@@ -206,7 +295,20 @@ impl NetService {
             .ok_or(WsError::Unavailable)?;
         let empty = BTreeSet::new();
         let grants = self.grants.get(&session.0).unwrap_or(&empty);
-        self.ws_exec.open_ws(
+        let public = !origin.is_local()
+            && self.public_enabled(session, generation)
+            && !url.is_plain_loopback();
+        let mut record = self
+            .activity
+            .get_mut(&session.0)
+            .filter(|_| !url.is_plain_loopback())
+            .map(|a| (a, activity::wss(&url)));
+        if let Some((a, name)) = &mut record
+            && !a.begin(name)
+        {
+            return Err(WsError::BlockedDestination);
+        }
+        let result = self.ws_exec.open_ws_with_dns(
             session,
             origin,
             generation,
@@ -214,7 +316,21 @@ impl NetService {
             url,
             self.ws_dns_override.as_deref(),
             transport,
-        )
+            public.then(|| {
+                self.ws_dns_override
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(SystemDnsResolver))
+            }),
+        );
+        if let Some((a, name)) = record {
+            match &result {
+                Ok(id) => {
+                    a.opened(name, id.0);
+                }
+                Err(_) => a.reject(&name, "Política o límite"),
+            }
+        }
+        result
     }
 
     pub fn send_ws(
@@ -225,7 +341,16 @@ impl NetService {
         id: WsChannelId,
         msg: WsMessage,
     ) -> Result<(), WsError> {
-        self.ws_exec.send_ws(caller, origin, generation, id, msg)
+        let size = msg.payload.len();
+        let result = self.ws_exec.send_ws(caller, origin, generation, id, msg);
+        if let Some(a) = self.activity.get_mut(&caller.0) {
+            if result.is_ok() {
+                a.ws_bytes(id.0, size, 0)
+            } else if !self.ws_exec.active(id) {
+                a.ws.remove(&id.0);
+            }
+        }
+        result
     }
 
     pub fn recv_ws(
@@ -236,12 +361,32 @@ impl NetService {
         id: WsChannelId,
         max_len: usize,
     ) -> Result<WsPoll, WsError> {
-        self.ws_exec
-            .recv_ws(caller, origin, generation, id, max_len)
+        let result = self
+            .ws_exec
+            .recv_ws(caller, origin, generation, id, max_len);
+        if !matches!(result, Ok(WsPoll::Pending))
+            && let Some(a) = self.activity.get_mut(&caller.0)
+        {
+            if let Ok(WsPoll::Message(m)) = &result {
+                a.ws_bytes(id.0, 0, m.payload.len())
+            } else if !self.ws_exec.active(id)
+                && let Some(name) = a.ws.remove(&id.0)
+                && matches!(result, Err(WsError::BlockedDestination))
+            {
+                a.reject(&name, "Destino restringido")
+            }
+        }
+        result
     }
 
     pub fn close_ws(&mut self, caller: SessionId, id: WsChannelId) -> Result<bool, WsError> {
-        self.ws_exec.close_ws(caller, id)
+        let result = self.ws_exec.close_ws(caller, id);
+        if result == Ok(true)
+            && let Some(a) = self.activity.get_mut(&caller.0)
+        {
+            a.ws.remove(&id.0);
+        }
+        result
     }
 
     pub fn invalidate_ws_generation(&mut self, session: SessionId, new_generation: NavGeneration) {
@@ -249,6 +394,9 @@ impl NetService {
     }
 
     pub fn clear_active_ws(&mut self) {
+        for a in self.activity.values_mut() {
+            a.ws.clear()
+        }
         self.ws_exec.clear_all();
     }
 
@@ -262,6 +410,14 @@ impl NetService {
 
     pub fn total_grants(&self) -> usize {
         self.grants.values().map(BTreeSet::len).sum()
+    }
+
+    pub fn enable_public(&mut self, session: SessionId, generation: NavGeneration) {
+        self.start_activity(session);
+        self.public_sessions.insert(session.0, generation);
+    }
+    pub fn public_enabled(&self, session: SessionId, generation: NavGeneration) -> bool {
+        self.public_sessions.get(&session.0) == Some(&generation)
     }
 
     pub fn allow_destination(
@@ -396,17 +552,25 @@ impl NetService {
     }
 
     pub fn close_internet_session(&mut self, session: SessionId) {
+        if let Some(a) = self.activity.get_mut(&session.0) {
+            a.fetch.clear();
+            a.ws.clear();
+        }
+        self.public_sessions.remove(&session.0);
         self.grants.remove(&session.0);
         self.fetch_exec.close_session(session);
         self.ws_exec.close_session(session);
     }
 
     pub fn close_session(&mut self, session: SessionId) {
+        self.activity.remove(&session.0);
         self.close_internet_session(session);
         self.loopback.close_session(session);
     }
 
     pub fn clear_all(&mut self) {
+        self.activity.clear();
+        self.public_sessions.clear();
         self.grants.clear();
         self.fetch_exec.clear_all();
         self.ws_exec.clear_all();
@@ -422,6 +586,9 @@ impl NetService {
     ) -> Result<NetResponse, NetError> {
         let mut current = req.clone();
         for hop in 0..=self.limits.max_redirects {
+            if self.blocked(session, &current.url) {
+                return Err(NetError::BlockedDestination);
+            }
             let literal_ip = current.url.host().parse::<IpAddr>().ok();
             if literal_ip.is_some_and(|ip| !is_public_ip(ip)) {
                 return Err(NetError::BlockedDestination);
@@ -541,6 +708,16 @@ pub fn resolve_authorized_origin_addr(
     mode: wasos_protocol::EgressMode,
     url: &NetUrl,
 ) -> Result<SocketAddr, FetchError> {
+    resolve_origin_with_policy(resolver, origin, mode, url, false)
+}
+
+pub fn resolve_origin_with_policy(
+    resolver: &dyn FetchDnsResolver,
+    origin: &VerifiedOrigin,
+    mode: wasos_protocol::EgressMode,
+    url: &NetUrl,
+    public: bool,
+) -> Result<SocketAddr, FetchError> {
     if mode.is_airgap() {
         return Err(FetchError::BlockedDestination);
     }
@@ -549,7 +726,7 @@ pub fn resolve_authorized_origin_addr(
     {
         return Err(FetchError::BlockedDestination);
     }
-    wasos_protocol::FetchOriginPolicy::authorize(origin, &BTreeSet::new(), url)?;
+    wasos_protocol::FetchOriginPolicy::authorize_resource(origin, url, public)?;
     let ips = resolver.resolve(url.host())?;
     wasos_protocol::FetchOriginPolicy::validate_resolved_ips(origin, url, &ips)?;
     let ip = ips

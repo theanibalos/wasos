@@ -38,6 +38,9 @@ impl ManifestResourceReader for HttpsManifestReader<'_> {
         pack_size: u64,
     ) -> Result<BoundBlockReader, BlockError> {
         let url = self.resolve_url(resource_path)?;
+        if self.host.network_blocked(self.session, &url) {
+            return Err(BlockError::WrongOwner);
+        }
         let transport = {
             let https = self.host.https.borrow();
             let (_, backend) = https.as_ref().ok_or(BlockError::Unavailable)?;

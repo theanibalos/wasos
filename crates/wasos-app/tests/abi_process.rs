@@ -178,11 +178,11 @@ fn parse_limit(limits: &str, label: &str) -> Option<(u64, u64)> {
 fn interactive_wasm() -> Vec<u8> {
     wat::parse_str(
         r#"(module
-            (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
-            (import "wasos_v0" "input_poll" (func $poll (param i32) (result i32)))
-            (import "wasos_v0" "time_now_ms" (func $now (result i64)))
-            (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
-            (import "wasos_v0" "nav_request" (func $nav (param i32 i32 i32) (result i32)))
+            (import "wasos_v1" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+            (import "wasos_v1" "input_poll" (func $poll (param i32) (result i32)))
+            (import "wasos_v1" "time_now_ms" (func $now (result i64)))
+            (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
+            (import "wasos_v1" "nav_request" (func $nav (param i32 i32 i32) (result i32)))
 
             (memory (export "memory") 2)
             ;; 0..4096: RGBA framebuffer (hasta 16x16 = 1024 bytes)
@@ -608,32 +608,94 @@ fn idle_process_instance_scope() {
 fn shared_activation_wasm() -> Vec<u8> {
     wat::parse_str(
         r#"(module
-            (import "wasos_v0" "input_poll" (func $poll (param i32) (result i32)))
-            (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
-            (import "wasos_v0" "nav_request" (func $nav (param i32 i32 i32) (result i32)))
-            (import "wasos_v0" "fs_pick_open" (func $fs_pick_open (param i32) (result i64)))
-            (import "wasos_v0" "clipboard_read" (func $clip_read (param i32 i32) (result i32)))
-            (import "wasos_v0" "clipboard_write" (func $clip_write (param i32 i32) (result i32)))
+            (import "wasos_v1" "input_poll" (func $poll (param i32) (result i32)))
+            (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
+            (import "wasos_v1" "nav_request" (func $nav (param i32 i32 i32) (result i32)))
+            (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+            (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
 
             (memory (export "memory") 1)
             (data (i32.const 1024) "/destino")
             (data (i32.const 1040) "nuevo")
+            (global $next_req (mut i64) (i64.const 1))
 
-            (func $log_i32 (param $v i32)
+            (func $fs_pick_open (param $rights i32) (result i64)
+                (local $req i64)
+                (local.set $req (global.get $next_req))
+                (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+                (i64.store (i32.const 8192) (local.get $req))
+                (i32.store16 (i32.const 8200) (i32.const 1))
+                (i64.store (i32.const 8224) (i64.extend_i32_u (local.get $rights)))
+                (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                    (then (return (i64.const -1)))
+                )
+                (if (i32.le_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                    (then (return (i64.const -5)))
+                )
+                (if (i32.ne (i32.load (i32.const 8328)) (i32.const 0))
+                    (then (return (i64.extend_i32_s (i32.load (i32.const 8328)))))
+                )
+                (i64.load (i32.const 8336))
+            )
+
+            (func $clip_read (param $out_ptr i32) (param $out_cap i32) (result i32)
+                (local $req i64)
+                (local.set $req (global.get $next_req))
+                (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+                (i64.store (i32.const 8192) (local.get $req))
+                (i32.store16 (i32.const 8200) (i32.const 70))
+                (i32.store (i32.const 8248) (local.get $out_ptr))
+                (i32.store (i32.const 8252) (local.get $out_cap))
+                (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                    (then (return (i32.const -1)))
+                )
+                (if (i32.le_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                    (then (return (i32.const -5)))
+                )
+                (if (i32.ne (i32.load (i32.const 8328)) (i32.const 0))
+                    (then (return (i32.load (i32.const 8328))))
+                )
+                (i32.wrap_i64 (i64.load (i32.const 8336)))
+            )
+
+            (func $clip_write (param $ptr i32) (param $len i32) (result i32)
+                (local $req i64)
+                (local.set $req (global.get $next_req))
+                (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+                (i64.store (i32.const 8192) (local.get $req))
+                (i32.store16 (i32.const 8200) (i32.const 71))
+                (i32.store (i32.const 8240) (local.get $ptr))
+                (i32.store (i32.const 8244) (local.get $len))
+                (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                    (then (return (i32.const -1)))
+                )
+                (if (i32.le_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                    (then (return (i32.const -5)))
+                )
+                (if (i32.ne (i32.load (i32.const 8328)) (i32.const 0))
+                    (then (return (i32.load (i32.const 8328))))
+                )
+                (i32.wrap_i64 (i64.load (i32.const 8336)))
+            )
+
+            (func $log_i64 (param $v i64)
                 (local $neg i32)
-                (local $n i32)
+                (local $n i64)
                 (local $pos i32)
                 (local.set $pos (i32.const 2080))
-                (if (i32.lt_s (local.get $v) (i32.const 0))
+                (if (i64.lt_s (local.get $v) (i64.const 0))
                     (then
                         (local.set $neg (i32.const 1))
-                        (local.set $n (i32.sub (i32.const 0) (local.get $v)))
+                        (local.set $n (i64.sub (i64.const 0) (local.get $v)))
                     )
                     (else
                         (local.set $n (local.get $v))
                     )
                 )
-                (if (i32.eqz (local.get $n))
+                (if (i64.eqz (local.get $n))
                     (then
                         (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
                         (i32.store8 (local.get $pos) (i32.const 48))
@@ -641,10 +703,10 @@ fn shared_activation_wasm() -> Vec<u8> {
                     (else
                         (block $done
                             (loop $lp
-                                (br_if $done (i32.eqz (local.get $n)))
+                                (br_if $done (i64.eqz (local.get $n)))
                                 (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))
-                                (i32.store8 (local.get $pos) (i32.add (i32.const 48) (i32.rem_u (local.get $n) (i32.const 10))))
-                                (local.set $n (i32.div_u (local.get $n) (i32.const 10)))
+                                (i32.store8 (local.get $pos) (i32.add (i32.const 48) (i32.wrap_i64 (i64.rem_u (local.get $n) (i64.const 10)))))
+                                (local.set $n (i64.div_u (local.get $n) (i64.const 10)))
                                 (br $lp)
                             )
                         )
@@ -675,34 +737,34 @@ fn shared_activation_wasm() -> Vec<u8> {
                 ;; dt=1: fs_pick_open -> clipboard_read -> clipboard_write -> nav_request
                 (if (i32.eq (local.get $dt) (i32.const 1))
                     (then
-                        (call $log_i32 (i32.wrap_i64 (call $fs_pick_open (i32.const 0))))
-                        (call $log_i32 (call $clip_read (i32.const 512) (i32.const 64)))
-                        (call $log_i32 (call $clip_write (i32.const 1040) (i32.const 5)))
-                        (call $log_i32 (call $nav (i32.const 1024) (i32.const 8) (i32.const 0)))
+                        (call $log_i64 (call $fs_pick_open (i32.const 0)))
+                        (call $log_i64 (i64.extend_i32_s (call $clip_read (i32.const 512) (i32.const 64))))
+                        (call $log_i64 (i64.extend_i32_s (call $clip_write (i32.const 1040) (i32.const 5))))
+                        (call $log_i64 (i64.extend_i32_s (call $nav (i32.const 1024) (i32.const 8) (i32.const 0))))
                     )
                 )
                 ;; dt=2: clipboard_write -> fs_pick_open -> nav_request
                 (if (i32.eq (local.get $dt) (i32.const 2))
                     (then
-                        (call $log_i32 (call $clip_write (i32.const 1040) (i32.const 5)))
-                        (call $log_i32 (i32.wrap_i64 (call $fs_pick_open (i32.const 0))))
-                        (call $log_i32 (call $nav (i32.const 1024) (i32.const 8) (i32.const 0)))
+                        (call $log_i64 (i64.extend_i32_s (call $clip_write (i32.const 1040) (i32.const 5))))
+                        (call $log_i64 (call $fs_pick_open (i32.const 0)))
+                        (call $log_i64 (i64.extend_i32_s (call $nav (i32.const 1024) (i32.const 8) (i32.const 0))))
                     )
                 )
                 ;; dt=3: nav_request -> fs_pick_open -> clipboard_read
                 (if (i32.eq (local.get $dt) (i32.const 3))
                     (then
-                        (call $log_i32 (call $nav (i32.const 1024) (i32.const 8) (i32.const 0)))
-                        (call $log_i32 (i32.wrap_i64 (call $fs_pick_open (i32.const 0))))
-                        (call $log_i32 (call $clip_read (i32.const 512) (i32.const 64)))
+                        (call $log_i64 (i64.extend_i32_s (call $nav (i32.const 1024) (i32.const 8) (i32.const 0))))
+                        (call $log_i64 (call $fs_pick_open (i32.const 0)))
+                        (call $log_i64 (i64.extend_i32_s (call $clip_read (i32.const 512) (i32.const 64))))
                     )
                 )
                 ;; dt=4: intentar reutilizar turno previo sin nuevos eventos
                 (if (i32.eq (local.get $dt) (i32.const 4))
                     (then
-                        (call $log_i32 (call $nav (i32.const 1024) (i32.const 8) (i32.const 0)))
-                        (call $log_i32 (i32.wrap_i64 (call $fs_pick_open (i32.const 0))))
-                        (call $log_i32 (call $clip_read (i32.const 512) (i32.const 64)))
+                        (call $log_i64 (i64.extend_i32_s (call $nav (i32.const 1024) (i32.const 8) (i32.const 0))))
+                        (call $log_i64 (call $fs_pick_open (i32.const 0)))
+                        (call $log_i64 (i64.extend_i32_s (call $clip_read (i32.const 512) (i32.const 64))))
                     )
                 )
             )
@@ -755,7 +817,7 @@ fn abi_parent_activation_once() {
         let r1 = host
             .step_interactive_session_with_events(session, inst, surf, 1, 10, &both_gestures)
             .unwrap();
-        assert_eq!(r1.logs, vec!["1", "-9", "-9", "-4"]);
+        assert_eq!(r1.logs, vec!["4294967296", "-2", "-2", "-2"]);
         assert_eq!(r1.nav_request, None);
         assert_eq!(host.fs_stats().unwrap().active_grants, 1);
         assert_eq!(
@@ -769,7 +831,7 @@ fn abi_parent_activation_once() {
         let r2 = host
             .step_interactive_session_with_events(session, inst, surf, 2, 20, &both_gestures)
             .unwrap();
-        assert_eq!(r2.logs, vec!["5", "-9", "-4"]);
+        assert_eq!(r2.logs, vec!["5", "-2", "-2"]);
         assert_eq!(r2.nav_request, None);
         assert_eq!(
             host.host_clipboard_text().unwrap().as_deref(),
@@ -781,7 +843,7 @@ fn abi_parent_activation_once() {
         let r3 = host
             .step_interactive_session_with_events(session, inst, surf, 3, 30, &both_gestures)
             .unwrap();
-        assert_eq!(r3.logs, vec!["1", "-9", "-9"]);
+        assert_eq!(r3.logs, vec!["0", "-2", "-2"]);
         assert_eq!(
             r3.nav_request,
             Some(AbiNavRequest::SameOrigin {
@@ -1125,8 +1187,8 @@ mod ui02_desktop_process;
 fn solid_surface_wasm(min_pages: u32) -> Vec<u8> {
     wat::parse_str(&format!(
         r#"(module
-            (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
-            (import "wasos_v0" "input_poll" (func $poll (param i32) (result i32)))
+            (import "wasos_v1" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+            (import "wasos_v1" "input_poll" (func $poll (param i32) (result i32)))
             (memory (export "memory") {min_pages})
             (global $w (mut i32) (i32.const 4))
             (global $h (mut i32) (i32.const 4))

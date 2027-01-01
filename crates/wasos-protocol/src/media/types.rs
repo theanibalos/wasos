@@ -245,7 +245,7 @@ pub enum MediaError {
 }
 
 impl MediaError {
-    /// Traduce un error interno de media a su código negativo estable para `wasos_v0`.
+    /// Traduce un error interno de media a su código negativo estable para `wasos_v1`.
     pub const fn to_abi_code(self) -> i32 {
         match self {
             Self::InvalidLimits

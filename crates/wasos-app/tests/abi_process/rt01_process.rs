@@ -5,7 +5,7 @@ use wasos_worker::ProcessAbiManager;
 fn simd_heavy_frame_wasm(iterations: u32) -> Vec<u8> {
     wat::parse_str(format!(
             r#"(module
-                (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+                (import "wasos_v1" "surface_present" (func $present (param i32 i32 i32) (result i32)))
                 (memory (export "memory") 64)
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_frame") (param i32)
@@ -56,7 +56,7 @@ fn start_hang_wasm() -> Vec<u8> {
 fn healthy_pixel_wasm() -> Vec<u8> {
     wat::parse_str(
             r#"(module
-                (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+                (import "wasos_v1" "surface_present" (func $present (param i32 i32 i32) (result i32)))
                 (memory (export "memory") 1)
                 (data (i32.const 0) "\10\c0\40\ff")
                 (func (export "wasos_init") (param i32 i32))

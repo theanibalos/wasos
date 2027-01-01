@@ -267,16 +267,84 @@ fn compile_scripted_ws_guest(url: &str, kind: u8, send_payload: &[u8], out_cap: 
     let wat = format!(
         r#"
     (module
-      (import "wasos_v0" "ws_open" (func $ws_open (param i32 i32) (result i64)))
-      (import "wasos_v0" "ws_send" (func $ws_send (param i64 i32 i32 i32) (result i32)))
-      (import "wasos_v0" "ws_recv" (func $ws_recv (param i64 i32 i32) (result i32)))
-      (import "wasos_v0" "ws_close" (func $ws_close (param i64) (result i32)))
-      (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+      (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+      (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+      (import "wasos_v1" "handle_close" (func $ws_close (param i64) (result i32)))
+      (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
       (memory (export "memory") 1)
       (data (i32.const 0) "{url_data}")
       (data (i32.const 256) "{payload_data}")
       (global $ch (mut i64) (i64.const 0))
       (global $phase (mut i32) (i32.const 0))
+      (global $next_req (mut i64) (i64.const 1))
+      (global $last_kind (mut i32) (i32.const 0))
+
+      (func $ws_open (param $ptr i32) (param $len i32) (result i64)
+        (local $req i64)
+        (local.set $req (global.get $next_req))
+        (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+        (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+        (i64.store (i32.const 8192) (local.get $req))
+        (i32.store16 (i32.const 8200) (i32.const 21))
+        (i32.store (i32.const 8240) (local.get $ptr))
+        (i32.store (i32.const 8244) (local.get $len))
+        (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+          (then (return (i64.const -1)))
+        )
+        (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+          (then (return (i64.const -5)))
+        )
+        (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+          (then (return (i64.extend_i32_s (i32.load (i32.const 8264)))))
+        )
+        (i64.load (i32.const 8272))
+      )
+      (func $ws_send (param $h i64) (param $k i32) (param $ptr i32) (param $len i32) (result i32)
+        (local $req i64)
+        (local.set $req (global.get $next_req))
+        (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+        (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+        (i64.store (i32.const 8192) (local.get $req))
+        (i32.store16 (i32.const 8200) (i32.const 22))
+        (i64.store (i32.const 8208) (local.get $h))
+        (i64.store (i32.const 8224) (i64.extend_i32_u (local.get $k)))
+        (i32.store (i32.const 8240) (local.get $ptr))
+        (i32.store (i32.const 8244) (local.get $len))
+        (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+          (then (return (i32.const -1)))
+        )
+        (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+          (then (return (i32.const -5)))
+        )
+        (i32.load (i32.const 8264))
+      )
+      (func $ws_recv (param $h i64) (param $out_ptr i32) (param $out_cap i32) (result i32)
+        (local $req i64)
+        (local $st i32)
+        (local.set $req (global.get $next_req))
+        (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+        (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+        (i64.store (i32.const 8192) (local.get $req))
+        (i32.store16 (i32.const 8200) (i32.const 23))
+        (i64.store (i32.const 8208) (local.get $h))
+        (i32.store (i32.const 8248) (local.get $out_ptr))
+        (i32.store (i32.const 8252) (local.get $out_cap))
+        (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+          (then (return (i32.const -1)))
+        )
+        (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+          (then (return (i32.const -5)))
+        )
+        (local.set $st (i32.load (i32.const 8264)))
+        (if (i32.eq (local.get $st) (i32.const -5))
+          (then (return (i32.const 0)))
+        )
+        (if (i32.ne (local.get $st) (i32.const 0))
+          (then (return (local.get $st)))
+        )
+        (global.set $last_kind (i32.wrap_i64 (i64.load (i32.const 8280))))
+        (i32.wrap_i64 (i64.load (i32.const 8272)))
+      )
 
       (func $log_i32 (param $v i32)
         (local $p i32)
@@ -359,11 +427,11 @@ fn compile_scripted_ws_guest(url: &str, kind: u8, send_payload: &[u8], out_cap: 
                 (return)
               )
             )
-            ;; Prefijo con kind numérico y payload
-            (call $log_i32 (i32.load8_u (i32.const 512)))
-            (if (i32.gt_s (local.get $r) (i32.const 1))
+            ;; Prefijo con kind numérico (de CqEntry::aux) y payload en 512
+            (call $log_i32 (global.get $last_kind))
+            (if (i32.gt_s (local.get $r) (i32.const 0))
               (then
-                (drop (call $log (i32.const 513) (i32.sub (local.get $r) (i32.const 1))))
+                (drop (call $log (i32.const 512) (local.get $r)))
               )
             )
             (drop (call $ws_close (global.get $ch)))
@@ -521,7 +589,7 @@ fn wasm_ws_quota_backpressure_ssrf_and_stale_gen_attack() {
     }))
     .expect("transport");
 
-    // 1. Cross-origin sin concesión -> -5
+    // 1. Cross-origin sin concesión -> -2 (PermissionDenied)
     let ungranted_wasm = compile_scripted_ws_guest("wss://evil.example.net/ws", 1, b"x", 64);
     let inst = host
         .spawn_abi_app(s1, &ungranted_wasm, 16, 16)
@@ -529,10 +597,10 @@ fn wasm_ws_quota_backpressure_ssrf_and_stale_gen_attack() {
     let rep = host
         .step_abi_app(s1, inst, 16, 1, Vec::new())
         .expect("step");
-    assert_eq!(rep.logs, vec!["-5"]);
+    assert_eq!(rep.logs, vec!["-2"]);
     host.destroy_abi_app(s1, inst).expect("destroy");
 
-    // 2. Downgrade wss -> ws aunque exista grant -> -5
+    // 2. Downgrade wss -> ws aunque exista grant -> -2 (PermissionDenied)
     host.allow_net_destination(s1, "127.0.0.1", 8080)
         .expect("grant loop");
     let downgrade_wasm = compile_scripted_ws_guest("ws://127.0.0.1:8080/live", 1, b"x", 64);
@@ -542,10 +610,10 @@ fn wasm_ws_quota_backpressure_ssrf_and_stale_gen_attack() {
     let rep = host
         .step_abi_app(s1, inst, 16, 2, Vec::new())
         .expect("step");
-    assert_eq!(rep.logs, vec!["-5"]);
+    assert_eq!(rep.logs, vec!["-2"]);
     host.destroy_abi_app(s1, inst).expect("destroy");
 
-    // 3. SSRF literal, DNS rebinding y respuesta mixta -> -5
+    // 3. SSRF literal, DNS rebinding y respuesta mixta -> -2 (PermissionDenied)
     for host_name in [
         "169.254.169.254",
         "[::ffff:127.0.0.1]",
@@ -558,7 +626,7 @@ fn wasm_ws_quota_backpressure_ssrf_and_stale_gen_attack() {
         let wasm = compile_scripted_ws_guest(&format!("wss://{host_name}/ws"), 1, b"x", 64);
         let i = host.spawn_abi_app(s1, &wasm, 16, 16).expect("spawn ssrf");
         let rep = host.step_abi_app(s1, i, 16, 3, Vec::new()).expect("step");
-        assert_eq!(rep.logs, vec!["-5"], "SSRF no bloqueado para {host_name}");
+        assert_eq!(rep.logs, vec!["-2"], "SSRF no bloqueado para {host_name}");
         host.destroy_abi_app(s1, i).expect("destroy");
     }
 
@@ -649,7 +717,7 @@ fn wasm_ws_quota_backpressure_ssrf_and_stale_gen_attack() {
     assert_eq!(stats_after_reload.rx_queued_bytes, 0);
     assert_eq!(stats_after_reload.tx_queued_bytes, 0);
 
-    // 6. local:tool.wasm no tiene red implícita -> -5
+    // 6. local:tool.wasm no tiene red implícita -> -2 (PermissionDenied)
     let local_origin = VerifiedOrigin::local("tool.wasm").expect("local");
     host.host_navigate(s2, local_origin, AppRoute::parse("/").expect("r"))
         .expect("nav local");
@@ -658,19 +726,79 @@ fn wasm_ws_quota_backpressure_ssrf_and_stale_gen_attack() {
         .spawn_abi_app(s2, &local_wasm, 16, 16)
         .expect("spawn local");
     let rep = host.step_abi_app(s2, il, 16, 4, Vec::new()).expect("step");
-    assert_eq!(rep.logs, vec!["-5"]);
+    assert_eq!(rep.logs, vec!["-2"]);
     host.destroy_abi_app(s2, il).expect("destroy local");
 
     // 7. Kind inválido, OOB, out_cap=0 y destroy_abi_app cerrando canal abierto desde Wasm
     let raw_oob = wat::parse_str(
         r#"
     (module
-      (import "wasos_v0" "ws_open" (func $ws_open (param i32 i32) (result i64)))
-      (import "wasos_v0" "ws_send" (func $ws_send (param i64 i32 i32 i32) (result i32)))
-      (import "wasos_v0" "ws_recv" (func $ws_recv (param i64 i32 i32) (result i32)))
-      (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+      (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+      (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+      (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
       (memory (export "memory") 1)
       (data (i32.const 0) "wss://good.example.org/live")
+      (global $next_req (mut i64) (i64.const 1))
+      (func $ws_open (param $ptr i32) (param $len i32) (result i64)
+        (local $req i64)
+        (local.set $req (global.get $next_req))
+        (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+        (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+        (i64.store (i32.const 8192) (local.get $req))
+        (i32.store16 (i32.const 8200) (i32.const 21))
+        (i32.store (i32.const 8240) (local.get $ptr))
+        (i32.store (i32.const 8244) (local.get $len))
+        (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+          (then (return (i64.const -1)))
+        )
+        (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+          (then (return (i64.const -5)))
+        )
+        (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+          (then (return (i64.extend_i32_s (i32.load (i32.const 8264)))))
+        )
+        (i64.load (i32.const 8272))
+      )
+      (func $ws_send (param $h i64) (param $k i32) (param $ptr i32) (param $len i32) (result i32)
+        (local $req i64)
+        (local.set $req (global.get $next_req))
+        (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+        (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+        (i64.store (i32.const 8192) (local.get $req))
+        (i32.store16 (i32.const 8200) (i32.const 22))
+        (i64.store (i32.const 8208) (local.get $h))
+        (i64.store (i32.const 8224) (i64.extend_i32_u (local.get $k)))
+        (i32.store (i32.const 8240) (local.get $ptr))
+        (i32.store (i32.const 8244) (local.get $len))
+        (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+          (then (return (i32.const -1)))
+        )
+        (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+          (then (return (i32.const -5)))
+        )
+        (i32.load (i32.const 8264))
+      )
+      (func $ws_recv (param $h i64) (param $out_ptr i32) (param $out_cap i32) (result i32)
+        (local $req i64)
+        (local.set $req (global.get $next_req))
+        (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+        (memory.fill (i32.const 8192) (i32.const 0) (i32.const 96))
+        (i64.store (i32.const 8192) (local.get $req))
+        (i32.store16 (i32.const 8200) (i32.const 23))
+        (i64.store (i32.const 8208) (local.get $h))
+        (i32.store (i32.const 8248) (local.get $out_ptr))
+        (i32.store (i32.const 8252) (local.get $out_cap))
+        (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+          (then (return (i32.const -1)))
+        )
+        (if (i32.le_s (call $io_poll (i32.const 8256) (i32.const 1)) (i32.const 0))
+          (then (return (i32.const -5)))
+        )
+        (if (i32.ne (i32.load (i32.const 8264)) (i32.const 0))
+          (then (return (i32.load (i32.const 8264))))
+        )
+        (i32.wrap_i64 (i64.load (i32.const 8272)))
+      )
       (func $log_i32 (param $v i32)
         (local $p i32) (local $n i32) (local $neg i32)
         (if (i32.lt_s (local.get $v) (i32.const 0))
@@ -723,7 +851,7 @@ fn wasm_ws_quota_backpressure_ssrf_and_stale_gen_attack() {
     let rep = host
         .step_abi_app(s1, iw, 16, 5, Vec::new())
         .expect("step iw");
-    assert_eq!(rep.logs, vec!["-2", "-1", "-3", "-4"]);
+    assert_eq!(rep.logs, vec!["-10", "-1", "-5", "-4"]);
     assert_eq!(host.ws_stats().expect("stats open").active_channels, 1);
     host.destroy_abi_app(s1, iw).expect("destroy iw");
     assert_eq!(

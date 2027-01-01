@@ -22,7 +22,7 @@ fn repo_root() -> PathBuf {
 fn minimal_app_wasm() -> Vec<u8> {
     wat::parse_str(
         r#"(module
-            (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+            (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
             (memory (export "memory") 1)
             (data (i32.const 0) "ok-rel01")
             (func (export "wasos_init") (param i32 i32))

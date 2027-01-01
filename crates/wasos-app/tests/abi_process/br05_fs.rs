@@ -4,16 +4,79 @@ use wasos_protocol::FileRights;
 fn fs_probe_wasm() -> Vec<u8> {
     wat::parse_str(
             r#"(module
-                (import "wasos_v0" "input_poll" (func $poll (param i32) (result i32)))
-                (import "wasos_v0" "fs_pick_open" (func $open (param i32) (result i64)))
-                (import "wasos_v0" "fs_read" (func $read (param i64 i64 i32 i32) (result i32)))
-                (import "wasos_v0" "fs_write" (func $write (param i64 i32 i32) (result i32)))
-                (import "wasos_v0" "fs_close" (func $close (param i64) (result i32)))
-                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (import "wasos_v1" "input_poll" (func $poll (param i32) (result i32)))
+                (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+                (import "wasos_v1" "handle_close" (func $close (param i64) (result i32)))
+                (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
 
                 (memory (export "memory") 1)
                 (data (i32.const 1024) "nuevo")
                 (global $tok (mut i64) (i64.const 0))
+                (global $next_req (mut i64) (i64.const 1))
+
+                (func $open (param $rights i32) (result i64)
+                    (local $req i64)
+                    (local.set $req (global.get $next_req))
+                    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+                    (i64.store (i32.const 8192) (local.get $req))
+                    (i32.store16 (i32.const 8200) (i32.const 1))
+                    (i64.store (i32.const 8224) (i64.extend_i32_u (local.get $rights)))
+                    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                        (then (return (i64.const -1)))
+                    )
+                    (if (i32.le_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                        (then (return (i64.const -5)))
+                    )
+                    (if (i32.ne (i32.load (i32.const 8328)) (i32.const 0))
+                        (then (return (i64.extend_i32_s (i32.load (i32.const 8328)))))
+                    )
+                    (i64.load (i32.const 8336))
+                )
+                (func $read (param $h i64) (param $off i64) (param $out_ptr i32) (param $out_cap i32) (result i32)
+                    (local $req i64)
+                    (local.set $req (global.get $next_req))
+                    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+                    (i64.store (i32.const 8192) (local.get $req))
+                    (i32.store16 (i32.const 8200) (i32.const 3))
+                    (i64.store (i32.const 8208) (local.get $h))
+                    (i64.store (i32.const 8216) (local.get $off))
+                    (i32.store (i32.const 8248) (local.get $out_ptr))
+                    (i32.store (i32.const 8252) (local.get $out_cap))
+                    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -1)))
+                    )
+                    (if (i32.le_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -5)))
+                    )
+                    (if (i32.ne (i32.load (i32.const 8328)) (i32.const 0))
+                        (then (return (i32.load (i32.const 8328))))
+                    )
+                    (i32.wrap_i64 (i64.load (i32.const 8336)))
+                )
+                (func $write (param $h i64) (param $ptr i32) (param $len i32) (result i32)
+                    (local $req i64)
+                    (local.set $req (global.get $next_req))
+                    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+                    (i64.store (i32.const 8192) (local.get $req))
+                    (i32.store16 (i32.const 8200) (i32.const 4))
+                    (i64.store (i32.const 8208) (local.get $h))
+                    (i32.store (i32.const 8240) (local.get $ptr))
+                    (i32.store (i32.const 8244) (local.get $len))
+                    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -1)))
+                    )
+                    (if (i32.le_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -5)))
+                    )
+                    (if (i32.ne (i32.load (i32.const 8328)) (i32.const 0))
+                        (then (return (i32.load (i32.const 8328))))
+                    )
+                    (i32.wrap_i64 (i64.load (i32.const 8336)))
+                )
 
                 (func $log_i64 (param $v i64)
                     (local $neg i32)
@@ -139,14 +202,14 @@ fn run_grant_cycle(use_process: bool) -> (Vec<String>, Vec<String>, Vec<String>)
         .step_interactive_session_with_events(s, inst, surf, 1, 10, &click)
         .unwrap()
         .logs;
-    assert_eq!(r1, vec!["1", "7"]);
+    assert_eq!(r1, vec!["4294967296", "7"]);
     assert_eq!(host.fs_stats().unwrap().active_grants, 1);
 
     let r2 = host
         .step_interactive_session_with_events(s, inst, surf, 2, 20, &[])
         .unwrap()
         .logs;
-    assert_eq!(r2, vec!["-5", "0", "-7"]);
+    assert_eq!(r2, vec!["-2", "0", "-1"]);
     assert_eq!(host.fs_stats().unwrap().active_grants, 0);
 
     assert!(host.remove_fs());
@@ -154,7 +217,7 @@ fn run_grant_cycle(use_process: bool) -> (Vec<String>, Vec<String>, Vec<String>)
         .step_interactive_session_with_events(s, inst, surf, 3, 30, &click)
         .unwrap()
         .logs;
-    assert_eq!(r3, vec!["-6"]);
+    assert_eq!(r3, vec!["-8"]);
 
     host.shutdown();
     let _ = fs::remove_dir_all(&dir);
@@ -203,14 +266,14 @@ fn child_file_rights_attack() {
                 .unwrap();
             let inst = host.spawn_abi_app(s, &wasm, 4, 4).unwrap();
 
-            // Ampliación de derechos: Read pre-encolado, app pide Write -> -5
+            // Ampliación de derechos: Read pre-encolado, app pide Write -> -2 (PermissionDenied)
             host.queue_picked_file(s, &dir, "ro.txt", FileRights::Read)
                 .unwrap();
             let r_esc = host
                 .step_interactive_session_with_events(s, inst, surf, 4, 10, &click)
                 .unwrap()
                 .logs;
-            assert_eq!(r_esc, vec!["-5"]);
+            assert_eq!(r_esc, vec!["-2"]);
             assert_eq!(host.fs_stats().unwrap().active_grants, 0);
 
             // SIGKILL con FileHandle vivo revoca concesión
@@ -221,7 +284,7 @@ fn child_file_rights_attack() {
                     .step_interactive_session_with_events(s, inst, surf, 3, 20, &click)
                     .unwrap()
                     .logs;
-                assert_eq!(r_open, vec!["1"]);
+                assert_eq!(r_open, vec!["4294967296"]);
                 assert_eq!(host.fs_stats().unwrap().active_grants, 1);
                 let pid = host.abi_child_pid(s, inst).unwrap().unwrap();
                 assert!(

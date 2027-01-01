@@ -154,7 +154,7 @@ pub fn check_abi_child_protocol_version(program: &std::path::Path) -> Result<u16
     }
 }
 
-/// Bucle principal del subproceso aislado de una instancia `wasos_v0` (`--abi-child`).
+/// Bucle principal del subproceso aislado de una instancia `wasos_v1` (`--abi-child`).
 pub fn run_abi_child_stdio() -> ExitCode {
     run_abi_child_inner(false, false, 0)
 }

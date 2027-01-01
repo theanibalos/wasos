@@ -166,21 +166,22 @@ fn ai_context_up_to_date_and_boundaries() {
     }
 
     for import in [
+        "io_submit",
+        "io_poll",
+        "io_cancel",
+        "handle_close",
         "surface_present",
         "input_poll",
         "time_now_ms",
         "log",
         "nav_request",
-        "gpu_create_buffer",
+        "gpu_create",
         "gpu_submit",
-        "resource_info",
-        "resource_read_start",
-        "resource_read_poll",
-        "resource_read_cancel",
+        "media_ctrl",
     ] {
         assert!(
             content.contains(&format!("`{import}`")),
-            "AI_CONTEXT.md debe listar el import wasos_v0 `{import}`"
+            "AI_CONTEXT.md debe listar el import wasos_v1 `{import}`"
         );
     }
 

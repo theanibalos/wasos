@@ -21,10 +21,10 @@ fn parallel_barrier_wasm() -> Vec<u8> {
     //   72      : acumulador de llamadas completadas (i32)
     wat::parse_str(
             r#"(module
-                (import "wasos_v0" "memory" (memory 1 2 shared))
-                (import "wasos_v0" "thread_spawn" (func $spawn (param i32) (result i32)))
-                (import "wasos_v0" "thread_join" (func $join (param i32) (result i32)))
-                (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+                (import "wasos_v1" "memory" (memory 1 2 shared))
+                (import "wasos_v1" "thread_spawn" (func $spawn (param i32) (result i32)))
+                (import "wasos_v1" "thread_join" (func $join (param i32) (result i32)))
+                (import "wasos_v1" "surface_present" (func $present (param i32 i32 i32) (result i32)))
 
                 (func (export "wasos_init") (param i32 i32))
 
@@ -97,10 +97,10 @@ fn fork_bomb_wasm() -> Vec<u8> {
     // Intenta lanzar 64 hilos desde wasos_frame y cada worker intenta lanzar 1 hijo mas.
     wat::parse_str(
             r#"(module
-                (import "wasos_v0" "memory" (memory 1 2 shared))
-                (import "wasos_v0" "thread_spawn" (func $spawn (param i32) (result i32)))
-                (import "wasos_v0" "thread_join" (func $join (param i32) (result i32)))
-                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (import "wasos_v1" "memory" (memory 1 2 shared))
+                (import "wasos_v1" "thread_spawn" (func $spawn (param i32) (result i32)))
+                (import "wasos_v1" "thread_join" (func $join (param i32) (result i32)))
+                (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
 
                 (data (i32.const 256) "ok")
                 (data (i32.const 260) "cap")
@@ -170,10 +170,10 @@ fn fork_bomb_wasm() -> Vec<u8> {
 fn worker_infinite_loop_wasm() -> Vec<u8> {
     wat::parse_str(
         r#"(module
-                (import "wasos_v0" "memory" (memory 1 2 shared))
-                (import "wasos_v0" "thread_spawn" (func $spawn (param i32) (result i32)))
-                (import "wasos_v0" "thread_join" (func $join (param i32) (result i32)))
-                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (import "wasos_v1" "memory" (memory 1 2 shared))
+                (import "wasos_v1" "thread_spawn" (func $spawn (param i32) (result i32)))
+                (import "wasos_v1" "thread_join" (func $join (param i32) (result i32)))
+                (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
                 (data (i32.const 256) "wto")
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_thread_entry") (param i32)
@@ -194,9 +194,9 @@ fn worker_infinite_loop_wasm() -> Vec<u8> {
 fn worker_deadlock_wasm() -> Vec<u8> {
     wat::parse_str(
         r#"(module
-                (import "wasos_v0" "memory" (memory 1 2 shared))
-                (import "wasos_v0" "thread_spawn" (func $spawn (param i32) (result i32)))
-                (import "wasos_v0" "thread_join" (func $join (param i32) (result i32)))
+                (import "wasos_v1" "memory" (memory 1 2 shared))
+                (import "wasos_v1" "thread_spawn" (func $spawn (param i32) (result i32)))
+                (import "wasos_v1" "thread_join" (func $join (param i32) (result i32)))
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_thread_entry") (param i32)
                     (drop (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const -1)))
@@ -214,7 +214,7 @@ fn worker_deadlock_wasm() -> Vec<u8> {
 fn main_deadlock_wasm() -> Vec<u8> {
     wat::parse_str(
         r#"(module
-                (import "wasos_v0" "memory" (memory 1 2 shared))
+                (import "wasos_v1" "memory" (memory 1 2 shared))
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_thread_entry") (param i32))
                 (func (export "wasos_frame") (param i32)
@@ -559,4 +559,72 @@ fn abi_wasm_threads_fork_bomb_and_deadlock_attack() {
             );
         },
     );
+}
+
+const SDK_THREADS: &[u8] = include_bytes!("../../../../fixtures/thr02.wasm");
+
+#[test]
+fn sdk_threads_denied() {
+    supervised("thr01_tests::sdk_threads_denied", || {
+        let host = wasos_app::boot().unwrap();
+        assert!(host.remove_abi());
+        host.install_abi_process().unwrap();
+        let tab = host
+            .open_tab(VerifiedOrigin::https("threads.example", None).unwrap())
+            .unwrap();
+        let session = host.tab_session(tab).unwrap();
+        assert!(matches!(
+            host.spawn_abi_app(session, SDK_THREADS, 2, 1),
+            Err(AbiError::InvalidModule | AbiError::ForbiddenImport)
+        ));
+        assert_eq!(host.close_tab(tab), Ok(true));
+        host.shutdown();
+        assert!(live_children().is_empty());
+    });
+}
+
+#[test]
+fn sdk_threads_parallel() {
+    supervised("thr01_tests::sdk_threads_parallel", || {
+        let host = wasos_app::boot().unwrap();
+        assert!(host.remove_abi());
+        host.install_abi_process().unwrap();
+        let tab = host
+            .open_tab(VerifiedOrigin::https("threads.example", None).unwrap())
+            .unwrap();
+        let session = host.tab_session(tab).unwrap();
+        let surface = host
+            .create_tab_surface(tab, Rect::new(0, 48, 2, 1).unwrap())
+            .unwrap();
+        host.grant_session_heavy_profile(session, None).unwrap();
+        let inst = host.spawn_abi_app(session, SDK_THREADS, 2, 1).unwrap();
+        let pid = host.abi_child_pid(session, inst).unwrap().unwrap();
+        host.activate_tab(tab).unwrap();
+        // La plantilla comprueba además que el auxiliar no pueda lanzar otra tarea.
+        for dt in 1..=32u32 {
+            let frame = host
+                .step_interactive_session(session, inst, surface, dt, 100 + u64::from(dt) * 32)
+                .unwrap();
+            assert!(frame.presented.is_some());
+            for x in 0..2 {
+                assert_eq!(
+                    host.surface_pixel(session, surface, x, 0),
+                    Ok(Some(ColorRgba::new(0, ((dt + x) * 4) as u8, 0, 255)))
+                );
+            }
+        }
+        // El auxiliar provoca un trap. Reintentar en la misma instancia debe fallar.
+        let frame = host
+            .step_interactive_session(session, inst, surface, 33, 1200)
+            .unwrap();
+        assert!(frame.presented.is_some());
+        assert_eq!(
+            host.surface_pixel(session, surface, 0, 0),
+            Ok(Some(ColorRgba::new(0, 255, 0, 255)))
+        );
+        assert_eq!(host.close_tab(tab), Ok(true));
+        wait_no_pid(pid);
+        host.shutdown();
+        assert!(live_children().is_empty());
+    });
 }

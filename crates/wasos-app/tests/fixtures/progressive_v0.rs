@@ -8,13 +8,16 @@ fn panic(_: &PanicInfo) -> ! {
     loop {}
 }
 
-#[link(wasm_import_module = "wasos_v0")]
+#[link(wasm_import_module = "wasos_v1")]
 unsafe extern "C" {
     fn surface_present(ptr: i32, width: i32, height: i32) -> i32;
-    fn resource_info(index: i32, out_ptr: i32) -> i32;
-    fn resource_read_start(res_id: i64, offset: i64, len: i32) -> i64;
-    fn resource_read_poll(req_id: i64, out_ptr: i32, out_cap: i32) -> i32;
+    fn io_submit(sq_ptr: i32, count: i32) -> i32;
+    fn io_poll(cq_ptr: i32, max_count: i32) -> i32;
 }
+
+const OP_RESOURCE_INFO: u16 = 10;
+const OP_RESOURCE_READ: u16 = 11;
+const STATUS_OK: i32 = 0;
 
 #[repr(transparent)]
 struct Cell<T>(UnsafeCell<T>);
@@ -23,8 +26,8 @@ unsafe impl<T> Sync for Cell<T> {}
 struct State {
     frame_count: u8,
     started: bool,
-    req_a: i64,
-    req_b: i64,
+    req_a: u64,
+    req_b: u64,
     done_a: bool,
     done_b: bool,
     buf_a: [u8; 16],
@@ -43,6 +46,33 @@ static STATE: Cell<State> = Cell(UnsafeCell::new(State {
     buf_b: [0; 16],
     fb: [0; 64],
 }));
+
+fn encode_sq(
+    req_id: u64,
+    op: u16,
+    handle: i64,
+    offset: i64,
+    arg0: u64,
+    out_ptr: u32,
+    out_cap: u32,
+) -> [u8; 64] {
+    let mut b = [0u8; 64];
+    b[0..8].copy_from_slice(&req_id.to_le_bytes());
+    b[8..10].copy_from_slice(&op.to_le_bytes());
+    b[16..24].copy_from_slice(&handle.to_le_bytes());
+    b[24..32].copy_from_slice(&offset.to_le_bytes());
+    b[32..40].copy_from_slice(&arg0.to_le_bytes());
+    b[56..60].copy_from_slice(&out_ptr.to_le_bytes());
+    b[60..64].copy_from_slice(&out_cap.to_le_bytes());
+    b
+}
+
+fn decode_cq(b: &[u8; 32]) -> (u64, i32, i64) {
+    let req_id = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+    let status = i32::from_le_bytes([b[8], b[9], b[10], b[11]]);
+    let value = i64::from_le_bytes([b[16], b[17], b[18], b[19], b[20], b[21], b[22], b[23]]);
+    (req_id, status, value)
+}
 
 #[inline(always)]
 fn read_u64_le(bytes: &[u8; 16], offset: usize) -> u64 {
@@ -92,19 +122,50 @@ pub extern "C" fn wasos_init(_w: i32, _h: i32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn wasos_frame(_dt_ms: i32) {
     let mut info_buf = [0u8; 16];
+    let mut cq_buf = [0u8; 64];
     // SAFETY: Módulo Wasm de un solo hilo; buffers válidos dentro de memoria lineal.
     unsafe {
         let st = &mut *STATE.0.get();
         st.frame_count = st.frame_count.wrapping_add(1);
 
         if !st.started {
-            let rc = resource_info(0, info_buf.as_mut_ptr() as i32);
-            if rc == 1 {
-                let res_id = read_u64_le(&info_buf, 0);
+            let sq_info = encode_sq(1, OP_RESOURCE_INFO, 0, 0, 0, info_buf.as_mut_ptr() as u32, 16);
+            let mut info_ok = false;
+            if io_submit(sq_info.as_ptr() as i32, 1) == 1 {
+                let mut cq = [0u8; 32];
+                if io_poll(cq.as_mut_ptr() as i32, 1) == 1 {
+                    let (_id, status, value) = decode_cq(&cq);
+                    info_ok = status == STATUS_OK && value == 1;
+                }
+            }
+            if info_ok {
+                let res_id = read_u64_le(&info_buf, 0) as i64;
                 let size = read_u64_le(&info_buf, 8);
                 let off_b = if size >= 65548 { 65532i64 } else { 0i64 };
-                st.req_a = resource_read_start(res_id as i64, 0, 16);
-                st.req_b = resource_read_start(res_id as i64, off_b, 16);
+                let sq_a = encode_sq(
+                    2,
+                    OP_RESOURCE_READ,
+                    res_id,
+                    0,
+                    16,
+                    st.buf_a.as_mut_ptr() as u32,
+                    16,
+                );
+                let sq_b = encode_sq(
+                    3,
+                    OP_RESOURCE_READ,
+                    res_id,
+                    off_b,
+                    16,
+                    st.buf_b.as_mut_ptr() as u32,
+                    16,
+                );
+                if io_submit(sq_a.as_ptr() as i32, 1) == 1 {
+                    st.req_a = 2;
+                }
+                if io_submit(sq_b.as_ptr() as i32, 1) == 1 {
+                    st.req_b = 3;
+                }
                 st.started = true;
             } else {
                 set_pixel(&mut st.fb, 0, 0, [80, 80, 80, 255]);
@@ -114,16 +175,22 @@ pub extern "C" fn wasos_frame(_dt_ms: i32) {
             }
         }
 
-        if !st.done_a && st.req_a > 0 {
-            let rc = resource_read_poll(st.req_a, st.buf_a.as_mut_ptr() as i32, 16);
-            if rc == 16 {
-                st.done_a = true;
-            }
-        }
-        if !st.done_b && st.req_b > 0 {
-            let rc = resource_read_poll(st.req_b, st.buf_b.as_mut_ptr() as i32, 16);
-            if rc == 16 {
-                st.done_b = true;
+        if !st.done_a || !st.done_b {
+            let got = io_poll(cq_buf.as_mut_ptr() as i32, 2);
+            let mut i = 0isize;
+            while i < got as isize {
+                let off = (i as usize) * 32;
+                let mut raw = [0u8; 32];
+                raw.copy_from_slice(&cq_buf[off..off + 32]);
+                let (req_id, status, value) = decode_cq(&raw);
+                if status == STATUS_OK && value == 16 {
+                    if req_id == st.req_a {
+                        st.done_a = true;
+                    } else if req_id == st.req_b {
+                        st.done_b = true;
+                    }
+                }
+                i += 1;
             }
         }
 

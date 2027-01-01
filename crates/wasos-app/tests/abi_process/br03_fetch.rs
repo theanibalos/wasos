@@ -57,15 +57,51 @@ impl FetchTransport for ControlledFetchTransport {
 fn fetch_probe_wasm() -> Vec<u8> {
     wat::parse_str(
             r#"(module
-                (import "wasos_v0" "fetch_start" (func $start (param i32 i32 i32 i32 i32) (result i64)))
-                (import "wasos_v0" "fetch_poll" (func $poll (param i64 i32 i32) (result i32)))
-                (import "wasos_v0" "fetch_cancel" (func $cancel (param i64) (result i32)))
-                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_cancel" (func $cancel (param i64) (result i32)))
+                (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
 
                 (memory (export "memory") 1)
                 (data (i32.const 1024) "https://api.example/data")
                 (data (i32.const 1100) "https://127.0.0.1/secret")
                 (global $req (mut i64) (i64.const 0))
+                (global $next_req (mut i64) (i64.const 1))
+
+                (func $start (param $method i32) (param $url_ptr i32) (param $url_len i32) (param $out_ptr i32) (param $out_cap i32) (result i64)
+                    (local $req i64)
+                    (local.set $req (global.get $next_req))
+                    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+                    (i64.store (i32.const 8192) (local.get $req))
+                    (i32.store16 (i32.const 8200) (i32.const 20))
+                    (i64.store (i32.const 8224) (i64.extend_i32_u (local.get $method)))
+                    (i32.store (i32.const 8240) (local.get $url_ptr))
+                    (i32.store (i32.const 8244) (local.get $url_len))
+                    (i32.store (i32.const 8248) (local.get $out_ptr))
+                    (i32.store (i32.const 8252) (local.get $out_cap))
+                    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                        (then (return (i64.const -1)))
+                    )
+                    (if (i32.gt_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                        (then
+                            (if (i32.ne (i32.load (i32.const 8328)) (i32.const 0))
+                                (then (return (i64.extend_i32_s (i32.load (i32.const 8328)))))
+                            )
+                            (return (i64.load (i32.const 8336)))
+                        )
+                    )
+                    (local.get $req)
+                )
+                (func $poll (result i32)
+                    (if (i32.le_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const 0)))
+                    )
+                    (if (i32.ne (i32.load (i32.const 8328)) (i32.const 0))
+                        (then (return (i32.load (i32.const 8328))))
+                    )
+                    (i32.wrap_i64 (i64.load (i32.const 8336)))
+                )
 
                 (func $log_i64 (param $v i64)
                     (local $neg i32)
@@ -113,7 +149,7 @@ fn fetch_probe_wasm() -> Vec<u8> {
                     ;; dt=1: GET https://api.example/data
                     (if (i32.eq (local.get $dt) (i32.const 1))
                         (then
-                            (local.set $r (call $start (i32.const 1) (i32.const 1024) (i32.const 24) (i32.const 0) (i32.const 0)))
+                            (local.set $r (call $start (i32.const 1) (i32.const 1024) (i32.const 24) (i32.const 2048) (i32.const 256)))
                             (global.set $req (local.get $r))
                             (call $log_i64 (local.get $r))
                         )
@@ -121,7 +157,7 @@ fn fetch_probe_wasm() -> Vec<u8> {
                     ;; dt=2: poll
                     (if (i32.eq (local.get $dt) (i32.const 2))
                         (then
-                            (local.set $n (call $poll (global.get $req) (i32.const 2048) (i32.const 256)))
+                            (local.set $n (call $poll))
                             (call $log_i64 (i64.extend_i32_s (local.get $n)))
                         )
                     )
@@ -129,12 +165,13 @@ fn fetch_probe_wasm() -> Vec<u8> {
                     (if (i32.eq (local.get $dt) (i32.const 3))
                         (then
                             (call $log_i64 (i64.extend_i32_s (call $cancel (global.get $req))))
+                            (drop (call $io_poll (i32.const 8320) (i32.const 1)))
                         )
                     )
                     ;; dt=4: GET private https://127.0.0.1/secret
                     (if (i32.eq (local.get $dt) (i32.const 4))
                         (then
-                            (call $log_i64 (call $start (i32.const 1) (i32.const 1100) (i32.const 24) (i32.const 0) (i32.const 0)))
+                            (call $log_i64 (call $start (i32.const 1) (i32.const 1100) (i32.const 24) (i32.const 2048) (i32.const 256)))
                         )
                     )
                 )
@@ -179,14 +216,16 @@ fn run_fetch_granted(use_process: bool) -> (String, String, String, String) {
     }
     assert!(r2.parse::<i32>().unwrap() > 0);
 
-    // Cancelación explícita
+    // Mantener la segunda petición pendiente hasta que el guest la cancele.
+    *tr.released.lock().unwrap() = false;
     let _ = host.step_abi_app(s, inst, 1, 30, vec![]).unwrap();
     let r3 = host.step_abi_app(s, inst, 3, 40, vec![]).unwrap().logs[0].clone();
+    assert_eq!(r3, "0");
 
-    // Sin proveedor net -> Unavailable (-6)
+    // Sin proveedor net -> Unavailable (-8)
     assert!(host.remove_net());
     let r4 = host.step_abi_app(s, inst, 1, 50, vec![]).unwrap().logs[0].clone();
-    assert_eq!(r4, "-6");
+    assert_eq!(r4, "-8");
 
     host.shutdown();
     assert!(live_children().is_empty());
@@ -226,14 +265,14 @@ fn child_fetch_destination_attack() {
                 .unwrap();
             let inst = host.spawn_abi_app(s, &wasm, 4, 4).unwrap();
 
-            // Sin concesión y destino privado -> -5
+            // Sin concesión y destino privado -> -2 (PermissionDenied)
             assert_eq!(
                 host.step_abi_app(s, inst, 1, 10, vec![]).unwrap().logs,
-                vec!["-5"]
+                vec!["-2"]
             );
             assert_eq!(
                 host.step_abi_app(s, inst, 4, 20, vec![]).unwrap().logs,
-                vec!["-5"]
+                vec!["-2"]
             );
 
             // Concesión y cancelación al navegar
@@ -244,14 +283,14 @@ fn child_fetch_destination_attack() {
             host.host_navigate(s, origin.clone(), AppRoute::parse("/next").unwrap())
                 .unwrap();
             let r_late = host.step_abi_app(s, inst, 2, 40, vec![]).unwrap().logs;
-            assert!(r_late[0] == "-7" || r_late[0] == "-8", "late={r_late:?}");
+            assert!(r_late[0] == "-13" || r_late[0] == "-3", "late={r_late:?}");
             assert_eq!(host.fetch_stats().unwrap().inflight_requests, 0);
 
-            // Concesión revocada -> -5
+            // Concesión revocada -> -2 (PermissionDenied)
             assert_eq!(host.revoke_net_destination(s, "api.example", 443), Ok(true));
             assert_eq!(
                 host.step_abi_app(s, inst, 1, 50, vec![]).unwrap().logs,
-                vec!["-5"]
+                vec!["-2"]
             );
 
             // Caída SIGKILL con fetch en vuelo libera cuota

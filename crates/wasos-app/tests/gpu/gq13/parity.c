@@ -1,45 +1,59 @@
 typedef signed int i32;
 typedef unsigned int u32;
 typedef signed long long i64;
+typedef unsigned long long u64;
 typedef unsigned char u8;
 
-#define IMPORT(name) __attribute__((import_module("wasos_v0"), import_name(name)))
+#define IMPORT(name) __attribute__((import_module("wasos_v1"), import_name(name)))
 IMPORT("surface_present") i32 surface_present(i32 ptr, i32 w, i32 h);
-IMPORT("gpu_caps") i32 gpu_caps(i32 out_ptr, i32 out_len);
-IMPORT("gpu_create_buffer") i32 gpu_create_buffer(i32 usage, i32 size);
-IMPORT("gpu_write_buffer") i32 gpu_write_buffer(i32 h, i32 off, i32 ptr, i32 len);
-IMPORT("gpu_read_buffer") i32 gpu_read_buffer(i32 h, i32 off, i32 dst, i32 len);
-IMPORT("gpu_create_texture") i32 gpu_create_texture(i32 w, i32 h, i32 fmt);
-IMPORT("gpu_create_render_target") i32 gpu_create_render_target(i32 w, i32 h, i32 fmt);
-IMPORT("gpu_write_texture_region") i32 gpu_write_texture_region(i32 h, i32 x, i32 y, i32 w, i32 ht, i32 stride, i32 ptr, i32 len);
-IMPORT("gpu_copy_texture") i32 gpu_copy_texture(i32 src, i32 sx, i32 sy, i32 dst, i32 dx, i32 dy, i32 w, i32 h);
-IMPORT("gpu_create_bind_group") i32 gpu_create_bind_group(i32 ptr, i32 count);
-IMPORT("gpu_create_shader") i32 gpu_create_shader(i32 ptr, i32 len);
-IMPORT("gpu_create_compute_pipeline") i32 gpu_create_compute_pipeline(i32 sh, i32 ent, i32 elen, i32 bgs, i32 bcount);
-IMPORT("gpu_submit") i32 gpu_submit(i32 ptr, i32 len);
-IMPORT("gpu_read_start") i64 gpu_read_start(i32 h, i32 off, i32 len);
-IMPORT("gpu_read_texture_start") i64 gpu_read_texture_start(i32 h, i32 x, i32 y, i32 w, i32 h2);
-IMPORT("gpu_read_poll") i32 gpu_read_poll(i64 id);
-IMPORT("gpu_read_take") i32 gpu_read_take(i64 id, i32 dst, i32 cap);
+IMPORT("io_submit") i32 io_submit(i32 sq_ptr, i32 count);
+IMPORT("io_poll") i32 io_poll(i32 cq_ptr, i32 max_count);
+IMPORT("io_cancel") i32 io_cancel(i64 req_id);
+IMPORT("handle_close") i32 handle_close(i64 handle);
+IMPORT("gpu_caps") i32 gpu_caps(i32 out_ptr, i32 out_cap);
+IMPORT("gpu_create") i64 gpu_create(i32 kind, i32 desc_ptr, i32 desc_len);
+IMPORT("gpu_write") i32 gpu_write(i64 handle, i64 dst_offset, i32 data_ptr, i32 data_len, i32 meta_ptr, i32 meta_len);
+IMPORT("gpu_copy") i32 gpu_copy(i64 src, i64 dst, i32 desc_ptr, i32 desc_len);
+IMPORT("gpu_submit") i64 gpu_submit(i32 cmd_ptr, i32 cmd_len, i32 flags);
+
+enum {
+    GPU_CREATE_BUFFER = 1,
+    GPU_CREATE_TEXTURE = 2,
+    GPU_CREATE_RENDER_TARGET = 3,
+    GPU_CREATE_BIND_GROUP = 4,
+    GPU_CREATE_SHADER = 5,
+    GPU_CREATE_COMPUTE_PIPELINE = 9,
+    IO_OP_GPU_READ_BUFFER = 50,
+    IO_OP_GPU_READ_TEXTURE = 51,
+};
 
 static const char WGSL_INC[] =
     "@group(0) @binding(0) var<storage, read_write> v: array<u32>;\n"
     "@compute @workgroup_size(1) fn main() { v[0] = v[0] + 1u; }\n";
-static const char ENTRY[] = "main";
 
 static u8 g_caps[136];
 static u8 g_out[256];
 static u8 g_cmd[32];
-static i32 g_buf;
-static i32 g_tex;
-static i32 g_depth;
-static i64 g_rid_buf;
-static i64 g_rid_tex;
+static i64 g_buf;
+static i64 g_tex;
+static i64 g_depth;
+static u64 g_next_req_id = 1;
+static u64 g_rid_buf;
+static u64 g_rid_tex;
+static i32 g_buf_done;
+static i32 g_tex_done;
 static i32 g_phase;
 static u32 g_after_inc;
 static u32 g_after_write;
+static u8 g_buf_read[4];
+static u8 g_tmp_read[4];
 static u8 g_crop[24];
 static i32 g_errs[6];
+
+static void put_u16(u8 *p, u32 v) {
+    p[0] = (u8)(v & 0xffu);
+    p[1] = (u8)((v >> 8) & 0xffu);
+}
 
 static void put_u32(u8 *p, u32 v) {
     p[0] = (u8)(v & 0xffu);
@@ -48,8 +62,39 @@ static void put_u32(u8 *p, u32 v) {
     p[3] = (u8)((v >> 24) & 0xffu);
 }
 
+static void put_u64(u8 *p, u64 v) {
+    put_u32(p, (u32)(v & 0xffffffffu));
+    put_u32(p + 4, (u32)(v >> 32));
+}
+
 static u32 get_u32(const u8 *p) {
     return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+}
+
+static i32 get_i32(const u8 *p) {
+    return (i32)get_u32(p);
+}
+
+static u64 get_u64(const u8 *p) {
+    return (u64)get_u32(p) | ((u64)get_u32(p + 4) << 32);
+}
+
+static void zero_bytes(u8 *p, u32 n) {
+    for (u32 i = 0; i < n; i++) p[i] = 0;
+}
+
+static u64 fill_sq(u8 *sq, u32 op, i64 handle, i64 offset, u64 arg0, u64 arg1, u32 out_ptr, u32 out_cap) {
+    u64 id = g_next_req_id++;
+    zero_bytes(sq, 64);
+    put_u64(&sq[0], id);
+    put_u16(&sq[8], op);
+    put_u64(&sq[16], (u64)handle);
+    put_u64(&sq[24], (u64)offset);
+    put_u64(&sq[32], arg0);
+    put_u64(&sq[40], arg1);
+    put_u32(&sq[56], out_ptr);
+    put_u32(&sq[60], out_cap);
+    return id;
 }
 
 static i32 build_inc_cmd(i32 cp, i32 bg) {
@@ -73,27 +118,58 @@ void wasos_init(i32 w, i32 h) {
     i32 caps_n = gpu_caps((i32)g_caps, 136);
     if (caps_n != 136) __builtin_trap();
 
-    g_buf = gpu_create_buffer(4, 16);
+    u32 buf_desc[2] = { 4u, 16u };
+    g_buf = gpu_create(GPU_CREATE_BUFFER, (i32)buf_desc, 8);
+    if (g_buf <= 0) __builtin_trap();
     u32 zero = 0u;
-    if (gpu_write_buffer(g_buf, 0, (i32)&zero, 4) != 0) __builtin_trap();
+    if (gpu_write(g_buf, 0, (i32)&zero, 4, 0, 0) != 0) __builtin_trap();
 
-    u32 bg_entry[3] = { 0u, 3u, (u32)g_buf };
-    i32 bg = gpu_create_bind_group((i32)bg_entry, 1);
-    i32 sh = gpu_create_shader((i32)WGSL_INC, (i32)(sizeof(WGSL_INC) - 1));
-    i32 bgs[1] = { bg };
-    i32 cp = gpu_create_compute_pipeline(sh, (i32)ENTRY, 4, (i32)bgs, 1);
-    i32 cmd_len = build_inc_cmd(cp, bg);
-    if (gpu_submit((i32)g_cmd, cmd_len) != 0) __builtin_trap();
-    if (gpu_submit((i32)g_cmd, cmd_len) != 0) __builtin_trap();
+    u32 bg_desc[6] = { 1u, 0u, 3u, (u32)g_buf, 0u, 0u };
+    i64 bg = gpu_create(GPU_CREATE_BIND_GROUP, (i32)bg_desc, 24);
+    if (bg <= 0) __builtin_trap();
+    i64 sh = gpu_create(GPU_CREATE_SHADER, (i32)WGSL_INC, (i32)(sizeof(WGSL_INC) - 1));
+    if (sh <= 0) __builtin_trap();
+
+    u8 cp_desc[20];
+    put_u32(&cp_desc[0], (u32)sh);
+    put_u32(&cp_desc[4], 4u);
+    put_u32(&cp_desc[8], 1u);
+    put_u32(&cp_desc[12], (u32)bg);
+    cp_desc[16] = 'm'; cp_desc[17] = 'a'; cp_desc[18] = 'i'; cp_desc[19] = 'n';
+    i64 cp = gpu_create(GPU_CREATE_COMPUTE_PIPELINE, (i32)cp_desc, 20);
+    if (cp <= 0) __builtin_trap();
+
+    i32 cmd_len = build_inc_cmd((i32)cp, (i32)bg);
+    if (gpu_submit((i32)g_cmd, cmd_len, 0) != 0) __builtin_trap();
+    if (gpu_submit((i32)g_cmd, cmd_len, 0) != 0) __builtin_trap();
 
     /* Errores de contrato */
-    g_errs[0] = (i32)gpu_read_start(g_buf, 2, 4);
-    g_errs[1] = gpu_read_buffer(g_buf, 0, (i32)g_out, 4 * 1024 * 1024 + 4);
+    u8 sq[128];
+    u8 cq[32];
+    u64 id0 = fill_sq(sq, IO_OP_GPU_READ_BUFFER, g_buf, 2, 0u, 0u, (u32)g_tmp_read, 4u);
+    if (io_submit((i32)sq, 1) != 1) __builtin_trap();
+    if (io_poll((i32)cq, 1) != 1 || get_u64(&cq[0]) != id0) __builtin_trap();
+    g_errs[0] = get_i32(&cq[8]);
 
-    g_tex = gpu_create_texture(4, 4, 1);
-    g_depth = gpu_create_render_target(4, 4, 3);
-    g_errs[2] = gpu_copy_texture(g_tex, 0, 0, g_tex, 0, 0, 1, 1);
-    g_errs[3] = (i32)gpu_read_texture_start(g_depth, 0, 0, 1, 1);
+    u64 id1 = fill_sq(sq, IO_OP_GPU_READ_BUFFER, g_buf, 0, 0u, 0u, (u32)g_out, 4u * 1024u * 1024u + 4u);
+    if (io_submit((i32)sq, 1) != 1) __builtin_trap();
+    if (io_poll((i32)cq, 1) != 1 || get_u64(&cq[0]) != id1) __builtin_trap();
+    g_errs[1] = get_i32(&cq[8]);
+
+    u32 tex_desc[3] = { 4u, 4u, 1u };
+    g_tex = gpu_create(GPU_CREATE_TEXTURE, (i32)tex_desc, 12);
+    if (g_tex <= 0) __builtin_trap();
+    u32 depth_desc[3] = { 4u, 4u, 3u };
+    g_depth = gpu_create(GPU_CREATE_RENDER_TARGET, (i32)depth_desc, 12);
+    if (g_depth <= 0) __builtin_trap();
+
+    u32 copy_desc[6] = { 0u, 0u, 0u, 0u, 1u, 1u };
+    g_errs[2] = gpu_copy(g_tex, g_tex, (i32)copy_desc, 24);
+
+    u64 id3 = fill_sq(sq, IO_OP_GPU_READ_TEXTURE, g_depth, 0, 0u, 1ULL | (1ULL << 32), (u32)g_tmp_read, 4u);
+    if (io_submit((i32)sq, 1) != 1) __builtin_trap();
+    if (io_poll((i32)cq, 1) != 1 || get_u64(&cq[0]) != id3) __builtin_trap();
+    g_errs[3] = get_i32(&cq[8]);
 
     /* Subir recorte impar 3x2 RGBA8 en (1, 1) */
     for (u32 y = 0; y < 2; y++) {
@@ -105,45 +181,77 @@ void wasos_init(i32 w, i32 h) {
             g_crop[idx + 3] = (u8)(0x44u + y * 0x55u + x * 0x11u);
         }
     }
-    if (gpu_write_texture_region(g_tex, 1, 1, 3, 2, 12, (i32)g_crop, 24) != 0) __builtin_trap();
-    g_rid_buf = gpu_read_start(g_buf, 0, 4);
-    g_rid_tex = gpu_read_texture_start(g_tex, 1, 1, 3, 2);
+    u32 tex_meta[5] = { 1u, 1u, 3u, 2u, 12u };
+    if (gpu_write(g_tex, 0, (i32)g_crop, 24, (i32)tex_meta, 20) != 0) __builtin_trap();
+
+    /* Cancelación de lectura en vuelo y doble cancelación */
+    u64 cancel_id = fill_sq(sq, IO_OP_GPU_READ_BUFFER, g_buf, 0, 0u, 0u, (u32)g_tmp_read, 4u);
+    if (io_submit((i32)sq, 1) != 1) __builtin_trap();
+    if (io_cancel((i64)cancel_id) != 0) __builtin_trap();
+    g_errs[5] = io_cancel((i64)cancel_id);
+    if (io_poll((i32)cq, 1) != 1 || get_u64(&cq[0]) != cancel_id) __builtin_trap();
+    g_errs[4] = get_i32(&cq[8]);
+
+    zero_bytes(g_crop, 24);
+    g_rid_buf = fill_sq(&sq[0], IO_OP_GPU_READ_BUFFER, g_buf, 0, 0u, 0u, (u32)g_buf_read, 4u);
+    g_rid_tex = fill_sq(&sq[64], IO_OP_GPU_READ_TEXTURE, g_tex, 0, 1ULL | (1ULL << 32), 3ULL | (2ULL << 32), (u32)g_crop, 24u);
+    if (io_submit((i32)sq, 2) != 2) __builtin_trap();
+    g_buf_done = 0;
+    g_tex_done = 0;
     g_phase = 0;
 }
 
 void wasos_frame(i32 t) {
     (void)t;
+    u8 cqs[128];
     if (g_phase == 0) {
-        if (gpu_read_poll(g_rid_buf) == 1 && gpu_read_poll(g_rid_tex) == 1) {
-            u8 tmp[24];
-            g_errs[4] = gpu_read_take(g_rid_buf, (i32)tmp, 2);
-            if (gpu_read_take(g_rid_buf, (i32)tmp, 4) != 4) __builtin_trap();
-            g_after_inc = get_u32(tmp);
-            g_errs[5] = gpu_read_poll(g_rid_buf);
-            if (gpu_read_take(g_rid_tex, (i32)g_crop, 24) != 24) __builtin_trap();
+        i32 n = io_poll((i32)cqs, 4);
+        if (n < 0) __builtin_trap();
+        for (i32 i = 0; i < n; i++) {
+            u8 *c = &cqs[i * 32];
+            u64 rid = get_u64(&c[0]);
+            i32 status = get_i32(&c[8]);
+            u32 val = get_u32(&c[16]);
+            if (rid == g_rid_buf) {
+                if (status != 0 || val != 4u) __builtin_trap();
+                g_buf_done = 1;
+            } else if (rid == g_rid_tex) {
+                if (status != 0 || val != 24u) __builtin_trap();
+                g_tex_done = 1;
+            }
+        }
+        if (g_buf_done && g_tex_done) {
+            g_after_inc = get_u32(g_buf_read);
             u32 ten = 10u;
-            if (gpu_write_buffer(g_buf, 0, (i32)&ten, 4) != 0) __builtin_trap();
-            g_rid_buf = gpu_read_start(g_buf, 0, 4);
+            if (gpu_write(g_buf, 0, (i32)&ten, 4, 0, 0) != 0) __builtin_trap();
+            u8 sq[64];
+            g_rid_buf = fill_sq(sq, IO_OP_GPU_READ_BUFFER, g_buf, 0, 0u, 0u, (u32)g_buf_read, 4u);
+            if (io_submit((i32)sq, 1) != 1) __builtin_trap();
             g_phase = 1;
         }
     } else if (g_phase == 1) {
-        if (gpu_read_poll(g_rid_buf) == 1) {
-            u8 tmp[4];
-            if (gpu_read_take(g_rid_buf, (i32)tmp, 4) != 4) __builtin_trap();
-            g_after_write = get_u32(tmp);
-            /* Empaquetar salida determinista en 64x1 RGBA (256 B):
-               [0..136] caps (revision en 128..136 puesta a 0 para comparar entre sesiones),
-               [136..140] after_inc, [140..144] after_write,
-               [144..168] errs[0..6], [168..192] crop 3x2 exportado,
-               [252] = 0xAB marcador de finalizado */
-            for (u32 i = 0; i < 128; i++) g_out[i] = g_caps[i];
-            for (u32 i = 128; i < 136; i++) g_out[i] = 0;
-            put_u32(&g_out[136], g_after_inc);
-            put_u32(&g_out[140], g_after_write);
-            for (u32 i = 0; i < 6; i++) put_u32(&g_out[144 + i * 4], (u32)g_errs[i]);
-            for (u32 i = 0; i < 24; i++) g_out[168 + i] = g_crop[i];
-            g_out[252] = 0xAB;
-            g_phase = 2;
+        i32 n = io_poll((i32)cqs, 4);
+        if (n < 0) __builtin_trap();
+        for (i32 i = 0; i < n; i++) {
+            u8 *c = &cqs[i * 32];
+            if (get_u64(&c[0]) == g_rid_buf) {
+                if (get_i32(&c[8]) != 0 || get_u32(&c[16]) != 4u) __builtin_trap();
+                g_after_write = get_u32(g_buf_read);
+                if (handle_close(g_depth) != 0) __builtin_trap();
+                /* Empaquetar salida determinista en 64x1 RGBA (256 B):
+                   [0..136] caps (revision en 128..136 puesta a 0 para comparar entre sesiones),
+                   [136..140] after_inc, [140..144] after_write,
+                   [144..168] errs[0..6], [168..192] crop 3x2 exportado,
+                   [252] = 0xAB marcador de finalizado */
+                for (u32 j = 0; j < 128; j++) g_out[j] = g_caps[j];
+                for (u32 j = 128; j < 136; j++) g_out[j] = 0;
+                put_u32(&g_out[136], g_after_inc);
+                put_u32(&g_out[140], g_after_write);
+                for (u32 j = 0; j < 6; j++) put_u32(&g_out[144 + j * 4], (u32)g_errs[j]);
+                for (u32 j = 0; j < 24; j++) g_out[168 + j] = g_crop[j];
+                g_out[252] = 0xAB;
+                g_phase = 2;
+            }
         }
     }
     surface_present((i32)g_out, 64, 1);

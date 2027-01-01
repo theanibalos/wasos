@@ -809,6 +809,8 @@ mod tests {
             tab_vram_bytes: 0,
             origin_cache_bytes: 0,
             gpu_available: true,
+            network_available: false,
+            network_rows: None,
             gpu_rows: None,
         };
         let click = |window: &mut SdlWindow, x, y| {

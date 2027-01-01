@@ -1,4 +1,4 @@
-//! Enmarcado RPC v2 entre proceso padre y subproceso aislado `wasos_v0` (IPC01).
+//! Enmarcado RPC v2 entre proceso padre y subproceso aislado `wasos_v1` (IPC01).
 //!
 //! Layout fijo little-endian de cabecera (20 bytes):
 //! - `[0..2]`   `version`: `u16` (`ABI_IPC_VERSION = 2`)

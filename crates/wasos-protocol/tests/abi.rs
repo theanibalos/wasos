@@ -9,7 +9,7 @@ use wasos_protocol::{
 
 #[test]
 fn abi_types() {
-    assert_eq!(ABI_MODULE, "wasos_v0");
+    assert_eq!(ABI_MODULE, "wasos_v1");
     assert_eq!(ABI_EVENT_BYTES, 16);
     assert_eq!(ABI_MAX_LOG_BYTES, 256);
 

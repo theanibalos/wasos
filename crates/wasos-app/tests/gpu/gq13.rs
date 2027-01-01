@@ -23,9 +23,9 @@ fn repo_root() -> PathBuf {
 }
 
 fn load_contract() -> Value {
-    let path = repo_root().join("docs/abi/wasos_v0_gpu.json");
-    let text = std::fs::read_to_string(&path).expect("leer docs/abi/wasos_v0_gpu.json");
-    serde_json::from_str(&text).expect("parsear docs/abi/wasos_v0_gpu.json")
+    let path = repo_root().join("docs/abi/wasos_v1_gpu.json");
+    let text = std::fs::read_to_string(&path).expect("leer docs/abi/wasos_v1_gpu.json");
+    serde_json::from_str(&text).expect("parsear docs/abi/wasos_v1_gpu.json")
 }
 
 fn build_wat_for_imports(module_name: &str, imports: &[(&str, &[&str], &[&str])]) -> Vec<u8> {
@@ -65,9 +65,18 @@ fn verify_contract_spec(spec: &Value) -> Result<(), String> {
     if spec["module"].as_str() != Some(wasos_protocol::ABI_MODULE) {
         return Err("module divergente".into());
     }
+    let retired_mods = spec["retired_modules"]
+        .as_array()
+        .ok_or("faltan retired_modules")?;
+    if !retired_mods.iter().any(|v| v.as_str() == Some("wasos_v0")) {
+        return Err("wasos_v0 debe figurar en retired_modules".into());
+    }
     let bl = &spec["binary_layout"];
     if bl["endianness"].as_str() != Some("little") {
         return Err("endianness divergente".into());
+    }
+    if bl["sq_entry_bytes"].as_u64() != Some(64) || bl["cq_entry_bytes"].as_u64() != Some(32) {
+        return Err("sq_entry_bytes/cq_entry_bytes divergente".into());
     }
     if bl["gpu_batch_version"].as_u64() != Some(GPU_BATCH_VERSION as u64) {
         return Err("gpu_batch_version divergente".into());
@@ -258,8 +267,27 @@ fn verify_contract_spec(spec: &Value) -> Result<(), String> {
         }
     }
 
-    // Comprobar que cada firma del contrato supera la validación real del host.
+    // Comprobar que cada firma del contrato supera la validación real del host y cubre la superficie GPU de wasos_v1.
     let imports = spec["imports"].as_array().ok_or("faltan imports")?;
+    let expected_names = [
+        "gpu_caps",
+        "gpu_create",
+        "gpu_write",
+        "gpu_copy",
+        "gpu_submit",
+        "io_submit",
+        "io_poll",
+        "io_cancel",
+        "handle_close",
+    ];
+    for expected_name in expected_names {
+        if !imports
+            .iter()
+            .any(|imp| imp["name"].as_str() == Some(expected_name))
+        {
+            return Err(format!("falta import GPU/IO requerido: {expected_name}"));
+        }
+    }
     let mut parsed_imports = Vec::with_capacity(imports.len());
     for imp in imports {
         let name = imp["name"].as_str().ok_or("nombre import inválido")?;
@@ -335,6 +363,7 @@ const RUST_PARITY_SRC: &str = r#"
 #![no_std]
 use core::panic::PanicInfo;
 use wasos_sdk::gpu::{self, BindGroupEntry, BindEntryKind, BufferUsage};
+use wasos_sdk::{CqEntry, IoOp, io};
 
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! { core::arch::wasm32::unreachable() }
@@ -349,13 +378,25 @@ static mut CMD: [u8; 32] = [0; 32];
 static mut BUF: i32 = 0;
 static mut TEX: i32 = 0;
 static mut DEPTH: i32 = 0;
-static mut RID_BUF: i64 = 0;
-static mut RID_TEX: i64 = 0;
+static mut RID_BUF: u64 = 0;
+static mut RID_TEX: u64 = 0;
+static mut BUF_DONE: bool = false;
+static mut TEX_DONE: bool = false;
 static mut PHASE: i32 = 0;
 static mut AFTER_INC: u32 = 0;
 static mut AFTER_WRITE: u32 = 0;
+static mut BUF_READ: [u8; 4] = [0; 4];
+static mut TMP_READ: [u8; 4] = [0; 4];
 static mut CROP: [u8; 24] = [0; 24];
 static mut ERRS: [i32; 6] = [0; 6];
+
+const EMPTY_CQ: CqEntry = CqEntry {
+    req_id: 0,
+    status: 0,
+    flags: 0,
+    value: 0,
+    aux: 0,
+};
 
 fn build_inc_cmd(cp: i32, bg: i32) -> usize {
     let mut cb = gpu::CommandBuffer::new(unsafe { &mut *core::ptr::addr_of_mut!(CMD) });
@@ -372,6 +413,7 @@ pub extern "C" fn wasos_init(_w: i32, _h: i32) {
     unsafe {
         if gpu::caps(&mut *core::ptr::addr_of_mut!(CAPS)) != 136 { core::arch::wasm32::unreachable(); }
         BUF = gpu::create_buffer(BufferUsage::Storage, 16);
+        if BUF <= 0 { core::arch::wasm32::unreachable(); }
         let zero = 0u32.to_le_bytes();
         if gpu::write_buffer(BUF, 0, &zero) != 0 { core::arch::wasm32::unreachable(); }
         let entries = [BindGroupEntry::new(0, BindEntryKind::StorageBufferReadWrite, BUF)];
@@ -383,13 +425,31 @@ pub extern "C" fn wasos_init(_w: i32, _h: i32) {
         if gpu::submit(cmd) != 0 { core::arch::wasm32::unreachable(); }
         if gpu::submit(cmd) != 0 { core::arch::wasm32::unreachable(); }
 
-        ERRS[0] = gpu::read_start(BUF, 2, 4) as i32;
+        let mut cq = [EMPTY_CQ; 1];
+        let mut e0 = io::entry(IoOp::GpuReadBuffer);
+        e0.handle = BUF as i64;
+        e0.offset = 2;
+        e0.out_ptr = core::ptr::addr_of_mut!(TMP_READ) as u32;
+        e0.out_cap = 4;
+        if io::submit(&[e0]) != 1 { core::arch::wasm32::unreachable(); }
+        if io::poll(&mut cq) != 1 || cq[0].req_id != e0.req_id { core::arch::wasm32::unreachable(); }
+        ERRS[0] = cq[0].status;
+
         ERRS[1] = gpu::read_buffer(BUF as u32, 0, core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!(OUT.0) as *mut u8, 4 * 1024 * 1024 + 4));
 
         TEX = gpu::create_texture(4, 4, 1);
         DEPTH = gpu::create_render_target(4, 4, gpu::TextureFormat::Depth32Float);
         ERRS[2] = gpu::copy_texture(TEX, 0, 0, TEX, 0, 0, 1, 1);
-        ERRS[3] = gpu::read_texture_start(DEPTH, 0, 0, 1, 1) as i32;
+
+        let mut e3 = io::entry(IoOp::GpuReadTexture);
+        e3.handle = DEPTH as i64;
+        e3.arg0 = 0;
+        e3.arg1 = 1u64 | (1u64 << 32);
+        e3.out_ptr = core::ptr::addr_of_mut!(TMP_READ) as u32;
+        e3.out_cap = 4;
+        if io::submit(&[e3]) != 1 { core::arch::wasm32::unreachable(); }
+        if io::poll(&mut cq) != 1 || cq[0].req_id != e3.req_id { core::arch::wasm32::unreachable(); }
+        ERRS[3] = cq[0].status;
 
         for y in 0..2u32 {
             for x in 0..3u32 {
@@ -403,8 +463,37 @@ pub extern "C" fn wasos_init(_w: i32, _h: i32) {
         if gpu::write_texture_region(TEX, 1, 1, 3, 2, 12, &*core::ptr::addr_of!(CROP)) != 0 {
             core::arch::wasm32::unreachable();
         }
-        RID_BUF = gpu::read_start(BUF, 0, 4);
-        RID_TEX = gpu::read_texture_start(TEX, 1, 1, 3, 2);
+
+        let mut e_cancel = io::entry(IoOp::GpuReadBuffer);
+        e_cancel.handle = BUF as i64;
+        e_cancel.offset = 0;
+        e_cancel.out_ptr = core::ptr::addr_of_mut!(TMP_READ) as u32;
+        e_cancel.out_cap = 4;
+        if io::submit(&[e_cancel]) != 1 { core::arch::wasm32::unreachable(); }
+        if io::cancel(e_cancel.req_id) != 0 { core::arch::wasm32::unreachable(); }
+        ERRS[5] = io::cancel(e_cancel.req_id);
+        if io::poll(&mut cq) != 1 || cq[0].req_id != e_cancel.req_id { core::arch::wasm32::unreachable(); }
+        ERRS[4] = cq[0].status;
+
+        CROP = [0; 24];
+        let mut e_buf = io::entry(IoOp::GpuReadBuffer);
+        e_buf.handle = BUF as i64;
+        e_buf.offset = 0;
+        e_buf.out_ptr = core::ptr::addr_of_mut!(BUF_READ) as u32;
+        e_buf.out_cap = 4;
+        RID_BUF = e_buf.req_id;
+
+        let mut e_tex = io::entry(IoOp::GpuReadTexture);
+        e_tex.handle = TEX as i64;
+        e_tex.arg0 = 1u64 | (1u64 << 32);
+        e_tex.arg1 = 3u64 | (2u64 << 32);
+        e_tex.out_ptr = core::ptr::addr_of_mut!(CROP) as u32;
+        e_tex.out_cap = 24;
+        RID_TEX = e_tex.req_id;
+
+        if io::submit(&[e_buf, e_tex]) != 2 { core::arch::wasm32::unreachable(); }
+        BUF_DONE = false;
+        TEX_DONE = false;
         PHASE = 0;
     }
 }
@@ -412,36 +501,53 @@ pub extern "C" fn wasos_init(_w: i32, _h: i32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn wasos_frame(_t: i32) {
     unsafe {
+        let mut cqs = [EMPTY_CQ; 4];
         if PHASE == 0 {
-            if gpu::read_poll(RID_BUF) == 1 && gpu::read_poll(RID_TEX) == 1 {
-                let mut tmp = [0u8; 4];
-                ERRS[4] = gpu::read_take(RID_BUF, &mut tmp[..2]);
-                if gpu::read_take(RID_BUF, &mut tmp) != 4 { core::arch::wasm32::unreachable(); }
-                AFTER_INC = u32::from_le_bytes(tmp);
-                ERRS[5] = gpu::read_poll(RID_BUF);
-                if gpu::read_take(RID_TEX, &mut *core::ptr::addr_of_mut!(CROP)) != 24 {
-                    core::arch::wasm32::unreachable();
+            let n = io::poll(&mut cqs);
+            if n < 0 { core::arch::wasm32::unreachable(); }
+            for i in 0..(n as usize) {
+                let c = cqs[i];
+                if c.req_id == RID_BUF {
+                    if c.status != 0 || c.value != 4 { core::arch::wasm32::unreachable(); }
+                    BUF_DONE = true;
+                } else if c.req_id == RID_TEX {
+                    if c.status != 0 || c.value != 24 { core::arch::wasm32::unreachable(); }
+                    TEX_DONE = true;
                 }
+            }
+            if BUF_DONE && TEX_DONE {
+                AFTER_INC = u32::from_le_bytes(BUF_READ);
                 let ten = 10u32.to_le_bytes();
                 if gpu::write_buffer(BUF, 0, &ten) != 0 { core::arch::wasm32::unreachable(); }
-                RID_BUF = gpu::read_start(BUF, 0, 4);
+                let mut e_buf = io::entry(IoOp::GpuReadBuffer);
+                e_buf.handle = BUF as i64;
+                e_buf.offset = 0;
+                e_buf.out_ptr = core::ptr::addr_of_mut!(BUF_READ) as u32;
+                e_buf.out_cap = 4;
+                RID_BUF = e_buf.req_id;
+                if io::submit(&[e_buf]) != 1 { core::arch::wasm32::unreachable(); }
                 PHASE = 1;
             }
         } else if PHASE == 1 {
-            if gpu::read_poll(RID_BUF) == 1 {
-                let mut tmp = [0u8; 4];
-                if gpu::read_take(RID_BUF, &mut tmp) != 4 { core::arch::wasm32::unreachable(); }
-                AFTER_WRITE = u32::from_le_bytes(tmp);
-                OUT.0[..128].copy_from_slice(core::slice::from_raw_parts(core::ptr::addr_of!(CAPS) as *const u8, 128));
-                OUT.0[128..136].fill(0);
-                OUT.0[136..140].copy_from_slice(&AFTER_INC.to_le_bytes());
-                OUT.0[140..144].copy_from_slice(&AFTER_WRITE.to_le_bytes());
-                for i in 0..6 {
-                    OUT.0[144 + i * 4..148 + i * 4].copy_from_slice(&ERRS[i].to_le_bytes());
+            let n = io::poll(&mut cqs);
+            if n < 0 { core::arch::wasm32::unreachable(); }
+            for i in 0..(n as usize) {
+                let c = cqs[i];
+                if c.req_id == RID_BUF {
+                    if c.status != 0 || c.value != 4 { core::arch::wasm32::unreachable(); }
+                    AFTER_WRITE = u32::from_le_bytes(BUF_READ);
+                    if io::handle_close(DEPTH as i64) != 0 { core::arch::wasm32::unreachable(); }
+                    OUT.0[..128].copy_from_slice(core::slice::from_raw_parts(core::ptr::addr_of!(CAPS) as *const u8, 128));
+                    OUT.0[128..136].fill(0);
+                    OUT.0[136..140].copy_from_slice(&AFTER_INC.to_le_bytes());
+                    OUT.0[140..144].copy_from_slice(&AFTER_WRITE.to_le_bytes());
+                    for j in 0..6 {
+                        OUT.0[144 + j * 4..148 + j * 4].copy_from_slice(&ERRS[j].to_le_bytes());
+                    }
+                    OUT.0[168..192].copy_from_slice(&*core::ptr::addr_of!(CROP));
+                    OUT.0[252] = 0xAB;
+                    PHASE = 2;
                 }
-                OUT.0[168..192].copy_from_slice(&*core::ptr::addr_of!(CROP));
-                OUT.0[252] = 0xAB;
-                PHASE = 2;
             }
         }
         let words = core::slice::from_raw_parts(core::ptr::addr_of!(OUT.0) as *const u32, 64);
@@ -451,6 +557,27 @@ pub extern "C" fn wasos_frame(_t: i32) {
 "#;
 
 fn compile_rust_guest(dir: &Path) -> Vec<u8> {
+    let abi_src = repo_root().join("crates/wasos-abi/src/lib.rs");
+    let abi_rlib = dir.join("libwasos_abi.rlib");
+    let st_abi = Command::new("rustc")
+        .args([
+            "--edition=2024",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--crate-type",
+            "rlib",
+            "--crate-name",
+            "wasos_abi",
+            "-C",
+            "opt-level=s",
+            "-o",
+        ])
+        .arg(&abi_rlib)
+        .arg(&abi_src)
+        .status()
+        .expect("compilar wasos-abi");
+    assert!(st_abi.success(), "rustc falló compilando wasos-abi");
+
     let sdk_src = repo_root().join("sdk/wasos-sdk/src/lib.rs");
     let rlib = dir.join("libwasos_sdk.rlib");
     let st_sdk = Command::new("rustc")
@@ -464,8 +591,10 @@ fn compile_rust_guest(dir: &Path) -> Vec<u8> {
             "wasos_sdk",
             "-C",
             "opt-level=s",
-            "-o",
+            "--extern",
         ])
+        .arg(format!("wasos_abi={}", abi_rlib.display()))
+        .arg("-o")
         .arg(&rlib)
         .arg(&sdk_src)
         .status()
@@ -486,8 +615,10 @@ fn compile_rust_guest(dir: &Path) -> Vec<u8> {
             "opt-level=s",
             "-C",
             "panic=abort",
-            "--extern",
+            "-L",
         ])
+        .arg(format!("dependency={}", dir.display()))
+        .arg("--extern")
         .arg(format!("wasos_sdk={}", rlib.display()))
         .arg("-o")
         .arg(&out)
@@ -528,7 +659,7 @@ fn run_parity_guest(host: &wasos_app::Host, tag: &str, wasm: &[u8]) -> Vec<u8> {
 #[test]
 fn gq13_c_rust_parity() {
     let spec = load_contract();
-    verify_contract_spec(&spec).expect("docs/abi/wasos_v0_gpu.json no coincide con el contrato");
+    verify_contract_spec(&spec).expect("docs/abi/wasos_v1_gpu.json no coincide con el contrato");
     verify_published_docs_match(&spec);
 
     let dir = std::env::temp_dir().join(format!("wasos-gq13-{}", std::process::id()));
@@ -547,7 +678,7 @@ fn gq13_c_rust_parity() {
     assert_eq!(out_c, out_rs, "paridad byte a byte C sin SDK vs Rust");
     assert_eq!(u32::from_le_bytes(out_c[136..140].try_into().unwrap()), 2);
     assert_eq!(u32::from_le_bytes(out_c[140..144].try_into().unwrap()), 10);
-    let expected_errs = [-1i32, -4, -1, -1, -3, -1];
+    let expected_errs = [-1i32, -4, -1, -1, -6, -3];
     for (i, exp) in expected_errs.iter().enumerate() {
         let got = i32::from_le_bytes(out_c[144 + i * 4..148 + i * 4].try_into().unwrap());
         assert_eq!(got, *exp, "error de contrato #{i}");
@@ -575,32 +706,29 @@ fn gq13_contract_drift_attack() {
     let bad_ret = build_wat_for_imports(
         wasos_protocol::ABI_MODULE,
         &[(
-            "gpu_read_texture_start",
-            &["i32", "i32", "i32", "i32", "i32"],
+            "gpu_create",
+            &["i32", "i32", "i32"],
             &["i32"], // debe ser i64
         )],
     );
     assert!(ValidatedAbiModule::parse(&bad_ret).is_err());
     let diag = diagnose_abi_module(&bad_ret, &limits).expect_err("diagnóstico esperado");
     assert!(
-        diag.contains("gpu_read_texture_start"),
+        diag.contains("gpu_create"),
         "diagnóstico inesperado: {diag}"
     );
 
     let bad_arity = build_wat_for_imports(
         wasos_protocol::ABI_MODULE,
         &[(
-            "gpu_copy_texture",
-            &["i32", "i32", "i32", "i32", "i32", "i32", "i32"], // faltan 1 param
+            "gpu_copy",
+            &["i64", "i64", "i32"], // falta 1 param
             &["i32"],
         )],
     );
     assert!(ValidatedAbiModule::parse(&bad_arity).is_err());
     let diag = diagnose_abi_module(&bad_arity, &limits).expect_err("diagnóstico esperado");
-    assert!(
-        diag.contains("gpu_copy_texture"),
-        "diagnóstico inesperado: {diag}"
-    );
+    assert!(diag.contains("gpu_copy"), "diagnóstico inesperado: {diag}");
 
     // 2. Módulos/versiones retiradas declaradas en la especificación deben rechazarse antes de ejecutar.
     for retired in spec["retired_modules"].as_array().unwrap() {
@@ -629,7 +757,7 @@ fn gq13_contract_drift_attack() {
         .as_array_mut()
         .unwrap()
         .iter_mut()
-        .find(|i| i["name"].as_str() == Some("gpu_read_texture_start"))
+        .find(|i| i["name"].as_str() == Some("gpu_create"))
         .unwrap()["results"] = serde_json::json!(["i32"]);
     assert!(verify_contract_spec(&drifted_sig).is_err());
 

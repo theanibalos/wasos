@@ -25,10 +25,47 @@ struct NetAdapter {
 }
 
 impl crate::NetBackend for NetAdapter {
-    fn authorized_origin_resolver(&self) -> crate::host::AuthorizedOriginResolver {
+    fn panel_available(&self, s: wasos_protocol::SessionId) -> bool {
+        self.inner.borrow().panel_available(s)
+    }
+    fn record_resource(
+        &mut self,
+        s: wasos_protocol::SessionId,
+        url: &wasos_protocol::NetUrl,
+        received: usize,
+    ) {
+        self.inner.borrow_mut().record_resource(s, url, received)
+    }
+    fn network_panel(&self, s: wasos_protocol::SessionId) -> Option<wasos_protocol::NetworkPanel> {
+        self.inner.borrow().network_panel(s)
+    }
+    fn network_action(
+        &mut self,
+        s: wasos_protocol::SessionId,
+        action: wasos_protocol::NetworkAction,
+    ) -> bool {
+        self.inner.borrow_mut().network_action(s, action)
+    }
+    fn network_notice(&mut self, s: wasos_protocol::SessionId) -> bool {
+        self.inner.borrow_mut().network_notice(s)
+    }
+    fn blocked(&self, s: wasos_protocol::SessionId, url: &wasos_protocol::NetUrl) -> bool {
+        self.inner.borrow().blocked(s, url)
+    }
+    fn enable_public(&mut self, s: wasos_protocol::SessionId, g: wasos_protocol::NavGeneration) {
+        self.inner.borrow_mut().enable_public(s, g)
+    }
+    fn public_enabled(
+        &self,
+        s: wasos_protocol::SessionId,
+        g: wasos_protocol::NavGeneration,
+    ) -> bool {
+        self.inner.borrow().public_enabled(s, g)
+    }
+    fn authorized_origin_resolver(&self, public: bool) -> crate::host::AuthorizedOriginResolver {
         let resolver = self.inner.borrow().fetch_dns_resolver();
         Box::new(move |origin, mode, url| {
-            wasos_net::resolve_authorized_origin_addr(resolver.as_ref(), origin, mode, url)
+            wasos_net::resolve_origin_with_policy(resolver.as_ref(), origin, mode, url, public)
         })
     }
 

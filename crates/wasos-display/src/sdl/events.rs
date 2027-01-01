@@ -539,6 +539,12 @@ impl SdlWindow {
                                 SecurityPopoverHit::PurgeOriginCache => {
                                     out.push(DisplayEvent::PurgeOriginCache);
                                 }
+                                SecurityPopoverHit::OpenNetworkMenu => {
+                                    out.push(DisplayEvent::OpenNetworkMenu)
+                                }
+                                SecurityPopoverHit::NetworkRow(i) => {
+                                    out.push(DisplayEvent::SelectNetworkRow(i))
+                                }
                                 SecurityPopoverHit::OpenGpuMenu => {
                                     out.push(DisplayEvent::OpenGpuMenu)
                                 }

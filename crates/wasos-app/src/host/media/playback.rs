@@ -162,6 +162,7 @@ impl Host {
                 last_leased_pts_ms: None,
                 next_guest_lease_id: 1,
                 remote: None,
+                hls: None,
                 source_file: None,
             },
         );
@@ -277,6 +278,9 @@ impl Host {
             let slot = pb.slots.get(&handle).ok_or(MediaError::DecoderNotFound)?;
             if slot.owner != session {
                 return Err(MediaError::WrongOwner);
+            }
+            if slot.hls.is_some() {
+                return Err(MediaError::Unsupported);
             }
             (slot.audio_format, slot.audio_stream)
         };
@@ -904,6 +908,7 @@ impl Host {
     ) {
         let stale: Vec<MediaPlaybackSlot> = {
             let mut pb = self.media_playback.borrow_mut();
+            pb.revoke_readers(Some(session), None);
             pb.images.remove(&session.0);
             pb.sources
                 .retain(|_, g| !(g.owner == session && g.nav_generation != new_gen));
@@ -948,6 +953,7 @@ impl Host {
     pub(in crate::host) fn close_media_playbacks_for_session(&self, session: SessionId) {
         let removed: Vec<MediaPlaybackSlot> = match self.media_playback.try_borrow_mut() {
             Ok(mut pb) => {
+                pb.revoke_readers(Some(session), None);
                 pb.images.remove(&session.0);
                 pb.sources.retain(|_, g| g.owner != session);
                 pb.open_handles.retain(|_, (owner, _)| *owner != session);
@@ -976,6 +982,7 @@ impl Host {
                 pb.dirty_seeks.clear();
                 pb.dirty_opens.clear();
                 pb.dirty_url_opens.clear();
+                pb.revoke_readers(None, None);
                 pb.images.clear();
                 pb.dirty_pauses.clear();
                 pb.dirty_preview_releases.clear();
@@ -1058,25 +1065,31 @@ impl Host {
         }
     }
 
-    pub(super) fn release_playback_resources(&self, slot: MediaPlaybackSlot) {
-        if let Some([shader, vbuf, pipeline]) = slot.preview_handles {
-            self.destroy_plane_handles(slot.owner, [pipeline, vbuf, shader]);
+    pub(super) fn release_playback_resources(&self, mut slot: MediaPlaybackSlot) {
+        if let Some(list) = slot.hls.take() {
+            list.cancel(self, slot.owner);
         }
-        if let Some(handles) = slot.plane_handles {
-            self.destroy_plane_handles(slot.owner, handles);
-        }
-        if let Some(stream) = slot.audio_stream
-            && let Ok(mut audio) = self.audio.try_borrow_mut()
-            && let Some((_, backend)) = audio.as_mut()
-        {
-            let _ = backend.as_bridge_mut().close_stream(slot.owner, stream);
-        }
+        self.release_outputs(&mut slot);
         if slot.remote.is_none()
             && let Some(fixture) = slot.fixture
             && let Ok(mut media) = self.media.try_borrow_mut()
             && let Some((_, backend)) = media.as_mut()
         {
             let _ = backend.close_helper_session(slot.owner, fixture.helper_handle);
+        }
+    }
+    pub(super) fn release_outputs(&self, slot: &mut MediaPlaybackSlot) {
+        if let Some([shader, vbuf, pipeline]) = slot.preview_handles.take() {
+            self.destroy_plane_handles(slot.owner, [pipeline, vbuf, shader]);
+        }
+        if let Some(handles) = slot.plane_handles.take() {
+            self.destroy_plane_handles(slot.owner, handles);
+        }
+        if let Some(stream) = slot.audio_stream.take()
+            && let Ok(mut audio) = self.audio.try_borrow_mut()
+            && let Some((_, backend)) = audio.as_mut()
+        {
+            let _ = backend.as_bridge_mut().close_stream(slot.owner, stream);
         }
     }
 }

@@ -4,15 +4,52 @@ use wasos_protocol::StorageLimits;
 fn storage_probe_wasm() -> Vec<u8> {
     wat::parse_str(
             r#"(module
-                (import "wasos_v0" "storage_get" (func $get (param i32 i32 i32 i32) (result i32)))
-                (import "wasos_v0" "storage_set" (func $set (param i32 i32 i32 i32) (result i32)))
-                (import "wasos_v0" "storage_delete" (func $del (param i32 i32) (result i32)))
-                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+                (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
 
                 (memory (export "memory") 1)
                 (data (i32.const 1024) "clave")
                 (data (i32.const 1040) "valor")
                 (data (i32.const 1060) "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01")
+                (global $next_req (mut i64) (i64.const 1))
+
+                (func $v1_exec (param $op i32) (param $ptr i32) (param $len i32) (param $out_ptr i32) (param $out_cap i32) (result i32)
+                    (local $req i64)
+                    (local.set $req (global.get $next_req))
+                    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+                    (i64.store (i32.const 8192) (local.get $req))
+                    (i32.store16 (i32.const 8200) (local.get $op))
+                    (i32.store (i32.const 8240) (local.get $ptr))
+                    (i32.store (i32.const 8244) (local.get $len))
+                    (i32.store (i32.const 8248) (local.get $out_ptr))
+                    (i32.store (i32.const 8252) (local.get $out_cap))
+                    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -1)))
+                    )
+                    (if (i32.le_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -5)))
+                    )
+                    (if (i32.ne (i32.load (i32.const 8328)) (i32.const 0))
+                        (then (return (i32.load (i32.const 8328))))
+                    )
+                    (i32.wrap_i64 (i64.load (i32.const 8336)))
+                )
+                (func $get (param $kp i32) (param $kl i32) (param $vp i32) (param $vc i32) (result i32)
+                    (call $v1_exec (i32.const 60) (local.get $kp) (local.get $kl) (local.get $vp) (local.get $vc))
+                )
+                (func $set (param $kp i32) (param $kl i32) (param $vp i32) (param $vl i32) (result i32)
+                    (local $rc i32)
+                    (local.set $rc (call $v1_exec (i32.const 61) (local.get $kp) (local.get $kl) (local.get $vp) (local.get $vl)))
+                    (if (i32.lt_s (local.get $rc) (i32.const 0))
+                        (then (return (local.get $rc)))
+                    )
+                    (i32.const 0)
+                )
+                (func $del (param $kp i32) (param $kl i32) (result i32)
+                    (call $v1_exec (i32.const 62) (local.get $kp) (local.get $kl) (i32.const 0) (i32.const 0))
+                )
 
                 (func $log_i32 (param $v i32)
                     (local $neg i32)
@@ -55,7 +92,7 @@ fn storage_probe_wasm() -> Vec<u8> {
                 (func (export "wasos_init") (param i32 i32))
 
                 (func (export "wasos_frame") (param $dt i32)
-                    ;; dt=1: roundtrip ausente(-1) -> set vacío(0) -> get(0) -> set "valor"(0) -> get(5) -> del(1) -> get(-1)
+                    ;; dt=1: roundtrip ausente(-3) -> set vacío(0) -> get(0) -> set "valor"(0) -> get(5) -> del(1) -> get(-3)
                     (if (i32.eq (local.get $dt) (i32.const 1))
                         (then
                             (call $log_i32 (call $get (i32.const 1024) (i32.const 5) (i32.const 2048) (i32.const 32)))
@@ -67,7 +104,7 @@ fn storage_probe_wasm() -> Vec<u8> {
                             (call $log_i32 (call $get (i32.const 1024) (i32.const 5) (i32.const 2048) (i32.const 32)))
                         )
                     )
-                    ;; dt=2: OOB ptr (-3) + exceso de cuota (-4)
+                    ;; dt=2: OOB ptr (-10) + exceso de cuota (-4)
                     (if (i32.eq (local.get $dt) (i32.const 2))
                         (then
                             (call $log_i32 (call $get (i32.const 65530) (i32.const 16) (i32.const 2048) (i32.const 32)))
@@ -105,11 +142,11 @@ fn run_storage_roundtrip(use_process: bool) -> (Vec<String>, Vec<String>) {
         .unwrap();
     let inst = host.spawn_abi_app(s, &storage_probe_wasm(), 4, 4).unwrap();
     let r1 = host.step_abi_app(s, inst, 1, 10, vec![]).unwrap().logs;
-    assert_eq!(r1, vec!["-1", "0", "0", "0", "5", "1", "-1"]);
+    assert_eq!(r1, vec!["-3", "0", "0", "0", "5", "1", "-3"]);
 
     assert!(host.remove_storage());
     let r2 = host.step_abi_app(s, inst, 3, 20, vec![]).unwrap().logs;
-    assert_eq!(r2, vec!["-5"]);
+    assert_eq!(r2, vec!["-8"]);
 
     host.shutdown();
     assert!(live_children().is_empty());
@@ -157,15 +194,15 @@ fn child_storage_origin_oob_attack() {
                 host.step_abi_app(s_a, i_a, 4, 10, vec![]).unwrap().logs,
                 vec!["0"]
             );
-            // Origen B no ve la clave escrita por A
+            // Origen B no ve la clave escrita por A (-3 NotFound)
             assert_eq!(
                 host.step_abi_app(s_b, i_b, 3, 20, vec![]).unwrap().logs,
-                vec!["-1"]
+                vec!["-3"]
             );
-            // Puntero fuera de rango (-3) y exceso de cuota (-4)
+            // Puntero fuera de rango (-10 MemoryFault) y exceso de cuota (-4 QuotaExceeded)
             assert_eq!(
                 host.step_abi_app(s_a, i_a, 2, 30, vec![]).unwrap().logs,
-                vec!["-3", "-4"]
+                vec!["-10", "-4"]
             );
 
             host.shutdown();

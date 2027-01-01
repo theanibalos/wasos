@@ -159,16 +159,53 @@ mod persistent_tests {
         assert_eq!(mem.storage_stats(), Err(StorageError::Unavailable));
     }
 
+    const STORAGE_V1_HELPERS: &str = r#"
+          (global $v1_req_id (mut i64) (i64.const 1))
+          (func $v1_exec (param $op i32) (param $ptr i32) (param $len i32) (param $out_ptr i32) (param $out_cap i32) (result i32)
+            (local $rc i32)
+            (memory.fill (i32.const 32768) (i32.const 0) (i32.const 96))
+            (i64.store (i32.const 32768) (global.get $v1_req_id))
+            (global.set $v1_req_id (i64.add (global.get $v1_req_id) (i64.const 1)))
+            (i32.store16 (i32.const 32776) (local.get $op))
+            (i32.store (i32.const 32816) (local.get $ptr))
+            (i32.store (i32.const 32820) (local.get $len))
+            (i32.store (i32.const 32824) (local.get $out_ptr))
+            (i32.store (i32.const 32828) (local.get $out_cap))
+            (local.set $rc (call $io_submit (i32.const 32768) (i32.const 1)))
+            (if (i32.lt_s (local.get $rc) (i32.const 0)) (then (return (local.get $rc))))
+            (local.set $rc (call $io_poll (i32.const 32832) (i32.const 1)))
+            (if (i32.le_s (local.get $rc) (i32.const 0)) (then (return (i32.const -5))))
+            (local.set $rc (i32.load (i32.const 32840)))
+            (if (i32.lt_s (local.get $rc) (i32.const 0)) (then (return (local.get $rc))))
+            (i32.wrap_i64 (i64.load (i32.const 32848)))
+          )
+          (func $sget (param $kp i32) (param $kl i32) (param $op i32) (param $oc i32) (result i32)
+            (call $v1_exec (i32.const 60) (local.get $kp) (local.get $kl) (local.get $op) (local.get $oc))
+          )
+          (func $sset (param $kp i32) (param $kl i32) (param $vp i32) (param $vl i32) (result i32)
+            (local $rc i32)
+            (local.set $rc (call $v1_exec (i32.const 61) (local.get $kp) (local.get $kl) (local.get $vp) (local.get $vl)))
+            (if (i32.lt_s (local.get $rc) (i32.const 0)) (then (return (local.get $rc))))
+            (i32.const 0)
+          )
+          (func $sdel (param $kp i32) (param $kl i32) (result i32)
+            (call $v1_exec (i32.const 62) (local.get $kp) (local.get $kl) (i32.const 0) (i32.const 0))
+          )
+    "#;
+
     #[test]
     fn wasm_storage_roundtrip() {
-        use wasos_protocol::{STORAGE_ABI_BUFFER_TOO_SMALL, STORAGE_ABI_NOT_FOUND, STORAGE_ABI_OK};
-        let wat_src = r#"
+        let not_found = wasos_abi::AbiStatus::NotFound.as_i32();
+        let ok = wasos_abi::AbiStatus::Ok.as_i32();
+        let too_small = wasos_abi::AbiStatus::QuotaExceeded.as_i32();
+        let wat_src = format!(
+            r#"
         (module
-          (import "wasos_v0" "storage_get" (func $sget (param i32 i32 i32 i32) (result i32)))
-          (import "wasos_v0" "storage_set" (func $sset (param i32 i32 i32 i32) (result i32)))
-          (import "wasos_v0" "storage_delete" (func $sdel (param i32 i32) (result i32)))
-          (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+          (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
           (memory (export "memory") 1)
+          {STORAGE_V1_HELPERS}
           ;; 0..4: "pref", 16..21: "empty", 32..36: "dark", 40..45: "light"
           (data (i32.const 0) "pref")
           (data (i32.const 16) "empty")
@@ -186,16 +223,16 @@ mod persistent_tests {
             (local.set $mode (i32.load8_u (i32.const 200)))
             (if (i32.eq (local.get $mode) (i32.const 0))
               (then
-                ;; 1. absent key -> -1
+                ;; 1. absent key -> NotFound (-3)
                 (i32.store (i32.const 64) (call $sget (i32.const 0) (i32.const 4) (i32.const 128) (i32.const 16)))
-                ;; 2. set empty value -> 0, get -> 0 (distinto de -1)
+                ;; 2. set empty value -> 0, get -> 0 (distinto de -3)
                 (i32.store (i32.const 68) (call $sset (i32.const 16) (i32.const 5) (i32.const 32) (i32.const 0)))
                 (i32.store (i32.const 72) (call $sget (i32.const 16) (i32.const 5) (i32.const 128) (i32.const 16)))
                 ;; 3. set "pref"="dark"
                 (i32.store (i32.const 76) (call $sset (i32.const 0) (i32.const 4) (i32.const 32) (i32.const 4)))
-                ;; 4. size probe (out_cap = 0) -> 4
+                ;; 4. size probe (out_cap = 0) -> QuotaExceeded (-4) with value=4
                 (i32.store (i32.const 80) (call $sget (i32.const 0) (i32.const 4) (i32.const 0) (i32.const 0)))
-                ;; 5. buffer too small (out_cap = 2) -> -7
+                ;; 5. buffer too small (out_cap = 2) -> QuotaExceeded (-4)
                 (i32.store (i32.const 84) (call $sget (i32.const 0) (i32.const 4) (i32.const 128) (i32.const 2)))
                 ;; 6. full read (out_cap = 16) -> 4
                 (i32.store (i32.const 88) (call $sget (i32.const 0) (i32.const 4) (i32.const 128) (i32.const 16)))
@@ -208,27 +245,31 @@ mod persistent_tests {
             )
           )
         )
-        "#;
-        let wasm_a = wat::parse_str(wat_src).unwrap();
-        let wat_b = r#"
+        "#
+        );
+        let wasm_a = wat::parse_str(&wat_src).unwrap();
+        let wat_b = format!(
+            r#"
         (module
-          (import "wasos_v0" "storage_get" (func $sget (param i32 i32 i32 i32) (result i32)))
-          (import "wasos_v0" "storage_set" (func $sset (param i32 i32 i32 i32) (result i32)))
-          (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+          (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
           (memory (export "memory") 1)
+          {STORAGE_V1_HELPERS}
           (data (i32.const 0) "pref")
           (data (i32.const 40) "light")
           (func (export "wasos_init") (param i32 i32))
           (func (export "wasos_frame") (param i32)
-            ;; Debe ver -1 (no la clave de A), escribir "light" y leer 5 bytes.
-            (i32.store8 (i32.const 64) (select (i32.const 49) (i32.const 48) (i32.eq (call $sget (i32.const 0) (i32.const 4) (i32.const 128) (i32.const 16)) (i32.const -1))))
-            (i32.store8 (i32.const 65) (select (i32.const 49) (i32.const 48) (i32.eq (call $sset (i32.const 0) (i32.const 4) (i32.const 40) (i32.const 5)) (i32.const 0))))
+            ;; Debe ver NotFound (no la clave de A), escribir "light" y leer 5 bytes.
+            (i32.store8 (i32.const 64) (select (i32.const 49) (i32.const 48) (i32.eq (call $sget (i32.const 0) (i32.const 4) (i32.const 128) (i32.const 16)) (i32.const {not_found}))))
+            (i32.store8 (i32.const 65) (select (i32.const 49) (i32.const 48) (i32.eq (call $sset (i32.const 0) (i32.const 4) (i32.const 40) (i32.const 5)) (i32.const {ok}))))
             (i32.store8 (i32.const 66) (select (i32.const 49) (i32.const 48) (i32.eq (call $sget (i32.const 0) (i32.const 4) (i32.const 128) (i32.const 16)) (i32.const 5))))
             (drop (call $log (i32.const 64) (i32.const 3)))
           )
         )
-        "#;
-        let wasm_b = wat::parse_str(wat_b).unwrap();
+        "#
+        );
+        let wasm_b = wat::parse_str(&wat_b).unwrap();
 
         let host = wasos_app::boot().unwrap();
         let o1 = VerifiedOrigin::https("notes.example", None).unwrap();
@@ -274,11 +315,11 @@ mod persistent_tests {
         let wat_codes = format!(
             r#"
         (module
-          (import "wasos_v0" "storage_get" (func $sget (param i32 i32 i32 i32) (result i32)))
-          (import "wasos_v0" "storage_set" (func $sset (param i32 i32 i32 i32) (result i32)))
-          (import "wasos_v0" "storage_delete" (func $sdel (param i32 i32) (result i32)))
-          (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+          (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
           (memory (export "memory") 1)
+          {STORAGE_V1_HELPERS}
           (data (i32.const 0) "missing")
           (data (i32.const 16) "empty")
           (data (i32.const 32) "pref")
@@ -287,7 +328,7 @@ mod persistent_tests {
             (i32.store8 (i32.const 64) (select (i32.const 49) (i32.const 48) (i32.eq (call $sget (i32.const 0) (i32.const 7) (i32.const 128) (i32.const 16)) (i32.const {not_found}))))
             (i32.store8 (i32.const 65) (select (i32.const 49) (i32.const 48) (i32.eq (call $sset (i32.const 16) (i32.const 5) (i32.const 0) (i32.const 0)) (i32.const {ok}))))
             (i32.store8 (i32.const 66) (select (i32.const 49) (i32.const 48) (i32.eq (call $sget (i32.const 16) (i32.const 5) (i32.const 128) (i32.const 16)) (i32.const 0))))
-            (i32.store8 (i32.const 67) (select (i32.const 49) (i32.const 48) (i32.eq (call $sget (i32.const 32) (i32.const 4) (i32.const 0) (i32.const 0)) (i32.const 4))))
+            (i32.store8 (i32.const 67) (select (i32.const 49) (i32.const 48) (i32.eq (call $sget (i32.const 32) (i32.const 4) (i32.const 0) (i32.const 0)) (i32.const {too_small}))))
             (i32.store8 (i32.const 68) (select (i32.const 49) (i32.const 48) (i32.eq (call $sget (i32.const 32) (i32.const 4) (i32.const 128) (i32.const 2)) (i32.const {too_small}))))
             (i32.store8 (i32.const 69) (select (i32.const 49) (i32.const 48) (i32.eq (call $sdel (i32.const 16) (i32.const 5)) (i32.const 1))))
             (i32.store8 (i32.const 70) (select (i32.const 49) (i32.const 48) (i32.eq (call $sdel (i32.const 16) (i32.const 5)) (i32.const 0))))
@@ -295,9 +336,9 @@ mod persistent_tests {
           )
         )
         "#,
-            not_found = STORAGE_ABI_NOT_FOUND,
-            ok = STORAGE_ABI_OK,
-            too_small = STORAGE_ABI_BUFFER_TOO_SMALL,
+            not_found = not_found,
+            ok = ok,
+            too_small = too_small,
         );
         let wasm_codes = wat::parse_str(&wat_codes).unwrap();
         let t3 = host.open_tab(o1.clone()).unwrap();
@@ -318,18 +359,19 @@ mod persistent_tests {
 
     #[test]
     fn wasm_storage_origin_oob_attack() {
-        use wasos_protocol::{
-            STORAGE_ABI_INVALID_KEY, STORAGE_ABI_INVALID_PTR, STORAGE_ABI_NOT_FOUND,
-            STORAGE_ABI_QUOTA, STORAGE_ABI_UNAVAILABLE,
-        };
+        let bad_key = wasos_abi::AbiStatus::InvalidArg.as_i32();
+        let bad_ptr = wasos_abi::AbiStatus::MemoryFault.as_i32();
+        let not_found = wasos_abi::AbiStatus::NotFound.as_i32();
+        let quota = wasos_abi::AbiStatus::QuotaExceeded.as_i32();
+        let unavail = wasos_abi::AbiStatus::Unavailable.as_i32();
         let wat_atk = format!(
             r#"
         (module
-          (import "wasos_v0" "storage_get" (func $sget (param i32 i32 i32 i32) (result i32)))
-          (import "wasos_v0" "storage_set" (func $sset (param i32 i32 i32 i32) (result i32)))
-          (import "wasos_v0" "storage_delete" (func $sdel (param i32 i32) (result i32)))
-          (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+          (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
           (memory (export "memory") 1)
+          {STORAGE_V1_HELPERS}
           (data (i32.const 0) "../escape")
           (data (i32.const 16) "sec")
           (data (i32.const 32) "ok")
@@ -351,10 +393,10 @@ mod persistent_tests {
           )
         )
         "#,
-            bad_key = STORAGE_ABI_INVALID_KEY,
-            bad_ptr = STORAGE_ABI_INVALID_PTR,
-            not_found = STORAGE_ABI_NOT_FOUND,
-            quota = STORAGE_ABI_QUOTA,
+            bad_key = bad_key,
+            bad_ptr = bad_ptr,
+            not_found = not_found,
+            quota = quota,
         );
         let wasm_atk = wat::parse_str(&wat_atk).unwrap();
 
@@ -397,13 +439,15 @@ mod persistent_tests {
                 .is_err()
         );
 
-        // Sin proveedor `storage` devuelve STORAGE_ABI_UNAVAILABLE.
+        // Sin proveedor `storage` devuelve AbiStatus::Unavailable.
         let wat_unavail = format!(
             r#"
         (module
-          (import "wasos_v0" "storage_get" (func $sget (param i32 i32 i32 i32) (result i32)))
-          (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+          (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
           (memory (export "memory") 1)
+          {STORAGE_V1_HELPERS}
           (data (i32.const 0) "k")
           (func (export "wasos_init") (param i32 i32))
           (func (export "wasos_frame") (param i32)
@@ -412,7 +456,7 @@ mod persistent_tests {
           )
         )
         "#,
-            unavail = STORAGE_ABI_UNAVAILABLE,
+            unavail = unavail,
         );
         let wasm_unavail = wat::parse_str(&wat_unavail).unwrap();
         assert!(host.remove_storage());
@@ -441,11 +485,14 @@ mod persistent_tests {
         assert!(!default_host.storage_is_persistent());
         default_host.shutdown();
 
-        let wat_write = r#"
+        let wat_write = format!(
+            r#"
         (module
-          (import "wasos_v0" "storage_set" (func $sset (param i32 i32 i32 i32) (result i32)))
-          (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+          (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
           (memory (export "memory") 1)
+          {STORAGE_V1_HELPERS}
           (data (i32.const 0) "theme")
           (data (i32.const 16) "dark")
           (func (export "wasos_init") (param i32 i32))
@@ -454,14 +501,18 @@ mod persistent_tests {
             (drop (call $log (i32.const 64) (i32.const 1)))
           )
         )
-        "#;
-        let wasm_write = wat::parse_str(wat_write).unwrap();
+        "#
+        );
+        let wasm_write = wat::parse_str(&wat_write).unwrap();
 
-        let wat_read = r#"
+        let wat_read = format!(
+            r#"
         (module
-          (import "wasos_v0" "storage_get" (func $sget (param i32 i32 i32 i32) (result i32)))
-          (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+          (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
           (memory (export "memory") 1)
+          {STORAGE_V1_HELPERS}
           (data (i32.const 0) "theme")
           (func (export "wasos_init") (param i32 i32))
           (func (export "wasos_frame") (param i32)
@@ -472,8 +523,9 @@ mod persistent_tests {
               (else (drop (call $log (i32.const 0) (i32.const 0)))))
           )
         )
-        "#;
-        let wasm_read = wat::parse_str(wat_read).unwrap();
+        "#
+        );
+        let wasm_read = wat::parse_str(&wat_read).unwrap();
 
         // 1. Escribir en dos orígenes con persistencia explícita y cerrar host.
         {
@@ -539,13 +591,16 @@ mod persistent_tests {
         let dir_a = TempDir::new("kv02-dir-a");
         let dir_b = TempDir::new("kv02-dir-b");
         let limits = StorageLimits::new(8, 16, 128, 1024, 4096).unwrap();
+        let not_found = wasos_abi::AbiStatus::NotFound.as_i32();
 
-        let wat_writer = r#"
+        let wat_writer = format!(
+            r#"
         (module
-          (import "wasos_v0" "storage_set" (func $sset (param i32 i32 i32 i32) (result i32)))
-          (import "wasos_v0" "storage_get" (func $sget (param i32 i32 i32 i32) (result i32)))
-          (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+          (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
           (memory (export "memory") 1)
+          {STORAGE_V1_HELPERS}
           (data (i32.const 0) "secret")
           (data (i32.const 16) "from-a")
           (func (export "wasos_init") (param i32 i32))
@@ -554,24 +609,29 @@ mod persistent_tests {
             (drop (call $log (i32.const 128) (call $sget (i32.const 0) (i32.const 6) (i32.const 128) (i32.const 16))))
           )
         )
-        "#;
-        let wat_reader = r#"
+        "#
+        );
+        let wat_reader = format!(
+            r#"
         (module
-          (import "wasos_v0" "storage_get" (func $sget (param i32 i32 i32 i32) (result i32)))
-          (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+          (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+          (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
           (memory (export "memory") 1)
+          {STORAGE_V1_HELPERS}
           (data (i32.const 0) "secret")
           (func (export "wasos_init") (param i32 i32))
           (func (export "wasos_frame") (param i32)
-            (i32.store8 (i32.const 64) (select (i32.const 49) (i32.const 48) (i32.eq (call $sget (i32.const 0) (i32.const 6) (i32.const 128) (i32.const 16)) (i32.const -1))))
+            (i32.store8 (i32.const 64) (select (i32.const 49) (i32.const 48) (i32.eq (call $sget (i32.const 0) (i32.const 6) (i32.const 128) (i32.const 16)) (i32.const {not_found}))))
             (drop (call $log (i32.const 64) (i32.const 1)))
           )
         )
-        "#;
+        "#
+        );
         let path_a = dir_a.0.join("app.wasm");
         let path_b = dir_b.0.join("app.wasm");
-        fs::write(&path_a, wat::parse_str(wat_writer).unwrap()).unwrap();
-        fs::write(&path_b, wat::parse_str(wat_reader).unwrap()).unwrap();
+        fs::write(&path_a, wat::parse_str(&wat_writer).unwrap()).unwrap();
+        fs::write(&path_b, wat::parse_str(&wat_reader).unwrap()).unwrap();
 
         let bytes_a = fs::read(&path_a).unwrap();
         let bytes_b = fs::read(&path_b).unwrap();

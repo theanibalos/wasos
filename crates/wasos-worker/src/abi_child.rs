@@ -107,7 +107,7 @@ fn default_transport_mode(args: &[OsString]) -> FrameTransportMode {
     FrameTransportMode::InlinePipe
 }
 
-/// Gestor multi-sesión que aísla cada instancia `wasos_v0` en un proceso hijo sandboxeado.
+/// Gestor multi-sesión que aísla cada instancia `wasos_v1` en un proceso hijo sandboxeado.
 pub struct ProcessAbiManager {
     program: PathBuf,
     args: Vec<OsString>,
@@ -704,7 +704,7 @@ mod tests {
         if std::env::var_os("WASOS_ABI_SANDBOX_PROBE").is_some() {
             let wasm = wat::parse_str(
                 r#"(module
-                    (import "wasos_v0" "time_now_ms" (func $now (result i64)))
+                    (import "wasos_v1" "time_now_ms" (func $now (result i64)))
                     (memory (export "memory") 1)
                     (data (i32.const 16) "hello-seccomp")
                     (func (export "wasos_init") (param i32 i32))

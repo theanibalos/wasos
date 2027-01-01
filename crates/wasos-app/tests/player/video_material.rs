@@ -49,13 +49,9 @@ struct VsOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
     let wgsl = WGSL_MESH.replace('\n', " ");
     let wasm = wat::parse_str(format!(
         r#"(module
-        (import "wasos_v0" "gpu_create_texture" (func $create (param i32 i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_write_texture" (func $write (param i32 i32 i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_create_texture_pipeline" (func $pipeline (param i32 i32 i32 i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_create_shader" (func $shader (param i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_create_buffer" (func $buffer (param i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_write_buffer" (func $upload (param i32 i32 i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_submit" (func $submit (param i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_create" (func $gpu_create (param i32 i32 i32) (result i64)))
+        (import "wasos_v1" "gpu_write" (func $gpu_write (param i64 i64 i32 i32 i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_submit" (func $gpu_submit (param i32 i32 i32) (result i64)))
         (memory (export "memory") 1)
         ;; 2x2 RGBA: rojo brillante en los 4 píxeles
         (data (i32.const 16) "\ff\00\00\ff\ff\00\00\ff\ff\00\00\ff\ff\00\00\ff")
@@ -66,6 +62,31 @@ struct VsOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
         (data (i32.const 384) "{rot_y_180}")
         (data (i32.const 512) "{wgsl}")
         (func $ok (param i32) (if (local.get 0) (then unreachable)))
+        (func $create (param $w i32) (param $h i32) (param $fmt i32) (result i32)
+            (i32.store (i32.const 8192) (local.get $w))
+            (i32.store (i32.const 8196) (local.get $h))
+            (i32.store (i32.const 8200) (local.get $fmt))
+            (i32.wrap_i64 (call $gpu_create (i32.const 2) (i32.const 8192) (i32.const 12))))
+        (func $write (param $h i32) (param $bpr i32) (param $ptr i32) (param $len i32) (result i32)
+            (i32.store (i32.const 8192) (local.get $bpr))
+            (call $gpu_write (i64.extend_i32_s (local.get $h)) (i64.const 0) (local.get $ptr) (local.get $len) (i32.const 8192) (i32.const 4)))
+        (func $shader (param $ptr i32) (param $len i32) (result i32)
+            (i32.wrap_i64 (call $gpu_create (i32.const 5) (local.get $ptr) (local.get $len))))
+        (func $pipeline (param $sh i32) (param $lay i32) (param $fl i32) (param $p_ptr i32) (param $cnt i32) (result i32)
+            (i32.store (i32.const 8192) (local.get $sh))
+            (i32.store (i32.const 8196) (local.get $lay))
+            (i32.store (i32.const 8200) (local.get $fl))
+            (i32.store (i32.const 8204) (local.get $cnt))
+            (memory.copy (i32.const 8208) (local.get $p_ptr) (i32.mul (local.get $cnt) (i32.const 4)))
+            (i32.wrap_i64 (call $gpu_create (i32.const 7) (i32.const 8192) (i32.add (i32.const 16) (i32.mul (local.get $cnt) (i32.const 4))))))
+        (func $buffer (param $usage i32) (param $size i32) (result i32)
+            (i32.store (i32.const 8192) (local.get $usage))
+            (i32.store (i32.const 8196) (local.get $size))
+            (i32.wrap_i64 (call $gpu_create (i32.const 1) (i32.const 8192) (i32.const 8))))
+        (func $upload (param $h i32) (param $off i32) (param $ptr i32) (param $len i32) (result i32)
+            (call $gpu_write (i64.extend_i32_s (local.get $h)) (i64.extend_i32_u (local.get $off)) (local.get $ptr) (local.get $len) (i32.const 0) (i32.const 0)))
+        (func $submit (param $ptr i32) (param $len i32) (result i32)
+            (i32.wrap_i64 (call $gpu_submit (local.get $ptr) (local.get $len) (i32.const 0))))
         (func (export "wasos_init") (param i32 i32)
             (i32.store (i32.const 0) (call $create (i32.const 2) (i32.const 2) (i32.const 1)))
             (call $ok (call $write (i32.load (i32.const 0)) (i32.const 8) (i32.const 16) (i32.const 16)))
@@ -128,25 +149,30 @@ fn video_material_stale_frame() {
 
     let app_a_wasm = wat::parse_str(
         r#"(module
-        (import "wasos_v0" "gpu_create_texture" (func $create (param i32 i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_write_texture" (func $write (param i32 i32 i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_create" (func $gpu_create (param i32 i32 i32) (result i64)))
+        (import "wasos_v1" "gpu_write" (func $gpu_write (param i64 i64 i32 i32 i32 i32) (result i32)))
         (memory (export "memory") 1)
         (data (i32.const 16) "\ff\00\00\ff\ff\00\00\ff\ff\00\00\ff\ff\00\00\ff")
         (func (export "wasos_init") (param i32 i32)
-            (drop (call $create (i32.const 2) (i32.const 2) (i32.const 1))))
+            (i32.store (i32.const 8192) (i32.const 2))
+            (i32.store (i32.const 8196) (i32.const 2))
+            (i32.store (i32.const 8200) (i32.const 1))
+            (drop (call $gpu_create (i32.const 2) (i32.const 8192) (i32.const 12))))
         (func (export "wasos_frame") (param i32)
-            (drop (call $write (i32.const 1) (i32.const 8) (i32.const 16) (i32.const 16)))))"#,
+            (i32.store (i32.const 8192) (i32.const 8))
+            (drop (call $gpu_write (i64.const 1) (i64.const 0) (i32.const 16) (i32.const 16) (i32.const 8192) (i32.const 4)))))"#,
     )
     .unwrap();
     let app_b_wasm = wat::parse_str(
         r#"(module
-        (import "wasos_v0" "gpu_write_texture" (func $write (param i32 i32 i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_write" (func $gpu_write (param i64 i64 i32 i32 i32 i32) (result i32)))
         (memory (export "memory") 1)
         (func $expect (param i32 i32) (if (i32.ne (local.get 0) (local.get 1)) (then unreachable)))
         (func (export "wasos_init") (param i32 i32))
         (func (export "wasos_frame") (param i32)
-            ;; El handle 1 de A ya no existe tras cerrar A -> InvalidHandle (-1).
-            (call $expect (call $write (i32.const 1) (i32.const 8) (i32.const 0) (i32.const 16)) (i32.const -1))))"#,
+            ;; El handle 1 de A ya no existe tras cerrar A -> InvalidArg (-1).
+            (i32.store (i32.const 8192) (i32.const 8))
+            (call $expect (call $gpu_write (i64.const 1) (i64.const 0) (i32.const 0) (i32.const 16) (i32.const 8192) (i32.const 4)) (i32.const -1))))"#,
     )
     .unwrap();
 

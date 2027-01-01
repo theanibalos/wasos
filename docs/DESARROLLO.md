@@ -77,19 +77,19 @@ rustc --edition=2024 --target wasm32-unknown-unknown --crate-type cdylib \
     -C opt-level=s -C panic=abort -C strip=symbols main.rs -o app.wasm
 ```
 
-Contrato mínimo `wasos_v0` (ver [AI_CONTEXT.md](../AI_CONTEXT.md)):
+Contrato mínimo de las demos estándar según la [ABI wasos_v1](ABI_V1.md)
 
 - **Memoria y exports requeridos**: `memory`, `wasos_init(width: i32, height: i32)` y `wasos_frame(dt_ms: i32)`.
 - **Export opcional**: `wasos_on_demand()` si la app solo necesita redibujar tras eventos (ver [PERF01](evidence/PERF01.md)).
-- **Imports admitidos**: únicamente funciones del módulo `wasos_v0` listadas en `AI_CONTEXT.md` (por ejemplo `surface_present`, `input_poll`, `time_now_ms`, `log`, `nav_request`, `gpu_*`, `resource_*`, `audio_*`, `fs_*`, `storage_*`, `media_*`). Cualquier import fuera de la lista blanca o de otro módulo se rechaza antes de ejecutar `wasos_init`.
+- **Imports admitidos en las demos estándar**. Usa únicamente los 20 imports estándar de `wasos_v1` que necesites. Las funciones de archivos y almacenamiento de [abi_v1.rs](../examples/abi_v1.rs) son auxiliares locales que usan la cola de E/S y los handles de la ABI.
 - **Apertura sin manifiesto**: arrastra `app.wasm` a la ventana de WasOS. Para probar la publicación, copia `app.wasm` a un servidor HTTPS (o HTTP en loopback para laboratorio) y ábrelo en WasOS. Un `404` al consultar `app.wasm.wasman` se trata como ausencia normal de manifiesto.
 - **Publicación de laboratorio**: todas las demos actuales de `examples/` (`audio`, `blog`, `canvas`, `cursor`, `cyberrun`, `devserver`, `egui_demo`, `pacman3d`, `paddle`, `player`, `progressive`, `scene3d`, `texto`) están en `examples/`. Las principales están enlazadas en `examples/index/main.rs` (`index.wasm`).
 
-## Adaptador opcional `egui-wasos` (SDK01)
+## Demo de interfaz inmediata `egui-wasos` (SDK01)
 
-`examples/egui_demo/egui_wasos.rs` proporciona un adaptador `#![no_std]` reutilizable exclusivamente del lado del guest sobre `wasos_v0`, sin `eframe`, sin `wasm-bindgen`, sin WASI y sin modificar el binario del host:
+[egui_wasos.rs](../examples/egui_demo/egui_wasos.rs) implementa controles propios en `#![no_std]` sobre `wasos_v1`. Es un ejemplo independiente del SDK. No integra las bibliotecas `egui` ni `eframe`.
 
 - Traduce `input_poll`, `time_now_ms`, `gpu_*` (incluyendo *alpha blending*, `SetScissorRect` y `LineList` de `GPU04`) y el selector no bloqueante `fs_pick_open`/`fs_pick_poll`/`fs_read`/`fs_close`.
 - `examples/egui_demo/main.rs` lo demuestra renderizando un panel inmediato interactivo sobre un viewport 3D con aristas wireframe en la misma pestaña (`www/egui_demo.wasm`).
 - Pulsa **FPS** debajo del botón azul de la demo para iniciar o detener la medición. Cada medio segundo se actualizan los fotogramas por segundo, el intervalo medio (**MS**) y el más largo (**MAX**) en milisegundos. La demo mide el tiempo entre llamadas a `wasos_frame`. Un valor superior a 999 aparece como `>999`.
-- **Retirada limpia**: eliminar `examples/egui_demo/` y `www/egui_demo.wasm` no afecta a `wasos-protocol`, `wasos-kernel`, `wasos-gpu`, `wasos-worker` ni `wasos-app`.
+- **Dependencias de pruebas**. Las pruebas de [GPU](../crates/wasos-app/tests/gpu.rs) y [reproducción](../crates/wasos-app/tests/player/mp4_playback.rs) incluyen `www/egui_demo.wasm` en la compilación. Para retirar la demo hay que sustituir primero esa muestra en ambas suites.

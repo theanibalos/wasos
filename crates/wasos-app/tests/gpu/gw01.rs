@@ -20,16 +20,16 @@ fn noisy_guest() -> Vec<u8> {
     let data: String = bytes.iter().map(|b| format!("\\{b:02x}")).collect();
     wat::parse_str(format!(
         r#"(module
-        (import "wasos_v0" "gpu_submit" (func $submit (param i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_submit" (func $submit (param i32 i32 i32) (result i64)))
         (memory (export "memory") 1)
         (data (i32.const 0) "{data}")
         (global $first (mut i32) (i32.const 1))
         (func (export "wasos_init") (param i32 i32))
         (func (export "wasos_frame") (param i32)
             (if (global.get $first) (then
-                (if (call $submit (i32.const 0) (i32.const {len})) (then unreachable))
+                (if (i64.ne (call $submit (i32.const 0) (i32.const {len}) (i32.const 0)) (i64.const 0)) (then unreachable))
                 (global.set $first (i32.const 0))))
-            (if (i32.ne (call $submit (i32.const 0) (i32.const {len})) (i32.const -4))
+            (if (i64.ne (call $submit (i32.const 0) (i32.const {len}) (i32.const 0)) (i64.const -4))
                 (then unreachable))))"#,
         len = bytes.len()
     ))
@@ -86,11 +86,11 @@ impl IpcProbe {
             return;
         }
         let extra = usize::from(attack);
-        // 8 + 16 de uniformes, 135 de comandos y 20 de Clear rechazado.
-        assert_eq!(bridge, Some((2 + extra, 159 + 20 * extra)));
+        // 8 + 16 de uniformes, 135 de comandos + 29 de cómputo (aurora) y 20 de Clear rechazado.
+        assert_eq!(bridge, Some((2 + extra, 188 + 20 * extra)));
         let (calls, bytes, wait) = gpu.unwrap();
-        // 20 + 16, 8 + 135 y 16 de lectura. El rechazo no cruza al hijo.
-        assert_eq!((calls, bytes), (3, 195));
+        // 20 + 16, 8 + 135 + 29 y 16 de lectura. El rechazo no cruza al hijo.
+        assert_eq!((calls, bytes), (3, 224));
         assert!(wait <= frame);
         self.submit += wait;
         self.sampled += frame;
@@ -357,7 +357,7 @@ fn gw02_malformed_version_attack() {
     let clear = r"\01\00\00\80\3f\00\00\00\00\00\00\00\00\00\00\80\3f";
     let wasm = wat::parse_str(format!(
         r#"(module
-        (import "wasos_v0" "gpu_submit" (func $submit (param i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_submit" (func $submit (param i32 i32 i32) (result i64)))
         (memory (export "memory") 1)
         (data (i32.const 0) "{clear}")
         (data (i32.const 32) "\83\11\00{clear}")
@@ -368,10 +368,11 @@ fn gw02_malformed_version_attack() {
         (func (export "wasos_init") (param i32 i32))
         (func (export "wasos_frame") (param $i i32)
             (local $rc i32)
-            (local.set $rc (call $submit (i32.mul (local.get $i) (i32.const 32))
+            (local.set $rc (i32.wrap_i64 (call $submit (i32.mul (local.get $i) (i32.const 32))
                 (select (i32.const 17) (select (i32.const 21) (i32.const 20)
-                    (i32.eq (local.get $i) (i32.const 4))) (i32.eqz (local.get $i)))))
-            (if (i32.ne (local.get $rc) (select (i32.const 0) (i32.const -3)
+                    (i32.eq (local.get $i) (i32.const 4))) (i32.eqz (local.get $i)))
+                (i32.const 0))))
+            (if (i32.ne (local.get $rc) (select (i32.const 0) (i32.const -1)
                 (i32.eq (local.get $i) (i32.const 5)))) (then unreachable))))"#
     ))
     .unwrap();

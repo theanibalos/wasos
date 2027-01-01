@@ -1,8 +1,25 @@
 //! SDK seguro (`#![no_std]`, cero dependencias externas) para aplicaciones `.wasm` de WasOS (`wasos_v1`).
 
 #![no_std]
+#![cfg_attr(feature = "threads", feature(asm_experimental_arch))]
 
-#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+#[cfg(all(
+    feature = "threads",
+    not(all(
+        target_arch = "wasm32",
+        target_feature = "atomics",
+        target_feature = "bulk-memory"
+    ))
+))]
+compile_error!("threads requiere wasm32 con atomics y bulk-memory; consulta template-threads");
+#[cfg(all(feature = "threads", target_arch = "wasm32"))]
+pub mod threads;
+
+#[cfg(all(
+    not(feature = "threads"),
+    target_arch = "wasm32",
+    target_feature = "atomics"
+))]
 compile_error!("wasos-sdk requiere wasm32 monohilo sin shared-memory atomics");
 
 use core::cell::UnsafeCell;
@@ -220,7 +237,11 @@ impl<T> AppCell<T> {
     }
 }
 
+#[cfg(not(feature = "threads"))]
 unsafe impl<T> Sync for AppCell<T> {}
+// La guarda exclusiva permite transferir el acceso entre hilos solo para T: Send.
+#[cfg(feature = "threads")]
+unsafe impl<T: Send> Sync for AppCell<T> {}
 
 /// Exporta `wasos_init`, `wasos_frame` (y `#[panic_handler]` en `wasm32`) para una `App`.
 ///

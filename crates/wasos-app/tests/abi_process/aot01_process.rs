@@ -21,7 +21,7 @@ fn temp_cache_dir(tag: &str) -> PathBuf {
 fn heavy_compile_wasm(func_count: usize, tag: u32) -> Vec<u8> {
     let mut wat = String::from(
         r#"(module
-                (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+                (import "wasos_v1" "surface_present" (func $present (param i32 i32 i32) (result i32)))
                 (memory (export "memory") 1)
                 (func (export "wasos_init") (param i32 i32))
             "#,

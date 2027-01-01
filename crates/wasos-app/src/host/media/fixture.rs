@@ -292,15 +292,18 @@ impl Host {
     }
 
     pub(in crate::host) fn sync_session_media_playbacks(&self, session: SessionId, dt_ms: u32) {
-        let ids: Vec<u64> = self
+        let ids: Vec<_> = self
             .media_playback
             .borrow()
             .slots
             .iter()
             .filter(|(_, s)| s.owner == session)
-            .map(|(id, _)| *id)
+            .map(|(id, slot)| (*id, slot.hls.is_some()))
             .collect();
-        for id in ids {
+        for (id, playlist) in ids {
+            if playlist && self.advance_playlist(id, session) {
+                continue;
+            }
             let opening = self
                 .media_playback
                 .borrow()
@@ -340,6 +343,16 @@ impl Host {
             self.pump_fixture_for_playback(session, id);
             let _ = self.media_playback_tick(session, id);
             self.update_fixture_eof_state(session, id);
+            if playlist
+                && self
+                    .media_playback
+                    .borrow()
+                    .slots
+                    .get(&id)
+                    .is_some_and(|s| s.hls.is_some() && s.state == MediaStreamState::Ended)
+            {
+                self.advance_playlist(id, session);
+            }
         }
     }
 

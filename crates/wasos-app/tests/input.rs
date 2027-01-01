@@ -282,8 +282,8 @@ fn background_pause_and_gamepad_focus_isolation() {
     let host = wasos_app::boot().unwrap();
     let wasm = wat::parse_str(
         r#"(module
-            (import "wasos_v0" "input_poll" (func $poll (param i32) (result i32)))
-            (import "wasos_v0" "nav_request" (func $nav (param i32 i32 i32) (result i32)))
+            (import "wasos_v1" "input_poll" (func $poll (param i32) (result i32)))
+            (import "wasos_v1" "nav_request" (func $nav (param i32 i32 i32) (result i32)))
             (memory (export "memory") 1)
             (data (i32.const 64) "/next")
             (func (export "wasos_init") (param i32 i32))
@@ -411,7 +411,7 @@ fn desktop_background_frame_counts() {
     // Módulo mínimo que cuenta cuántas veces se llama a wasos_frame en memoria y lo expone vía log.
     let wasm = wat::parse_str(
         r#"(module
-            (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+            (import "wasos_v1" "surface_present" (func $present (param i32 i32 i32) (result i32)))
             (memory (export "memory") 1)
             (global $frames (mut i32) (i32.const 0))
             (func (export "wasos_init") (param i32 i32))
@@ -629,10 +629,30 @@ fn background_pin_explicit_tab_execution() {
     let host = wasos_app::boot().unwrap();
     let audio_wasm = wat::parse_str(
         r#"(module
-            (import "wasos_v0" "audio_open" (func $open (param i32 i32 i32 i32) (result i32)))
-            (import "wasos_v0" "audio_write_pcm" (func $write (param i32 i32 i32) (result i32)))
+            (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+            (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+            (import "wasos_v1" "audio_write_pcm" (func $write (param i64 i32 i32) (result i32)))
             (memory (export "memory") 1)
-            (global $stream (mut i32) (i32.const 0))
+            (global $stream (mut i64) (i64.const 0))
+            (func $open (param $rate i32) (param $ch i32) (param $fmt i32) (param $ring i32) (result i64)
+                (local $rc i32)
+                (i32.store (i32.const 1024) (local.get $rate))
+                (i32.store (i32.const 1028) (local.get $ch))
+                (i32.store (i32.const 1032) (local.get $fmt))
+                (i32.store (i32.const 1036) (local.get $ring))
+                (memory.fill (i32.const 1040) (i32.const 0) (i32.const 96))
+                (i64.store (i32.const 1040) (i64.const 1))
+                (i32.store16 (i32.const 1048) (i32.const 30))
+                (i32.store (i32.const 1088) (i32.const 1024))
+                (i32.store (i32.const 1092) (i32.const 16))
+                (local.set $rc (call $io_submit (i32.const 1040) (i32.const 1)))
+                (if (i32.lt_s (local.get $rc) (i32.const 0)) (then (return (i64.extend_i32_s (local.get $rc)))))
+                (local.set $rc (call $io_poll (i32.const 1104) (i32.const 1)))
+                (if (i32.le_s (local.get $rc) (i32.const 0)) (then (return (i64.const -5))))
+                (local.set $rc (i32.load (i32.const 1112)))
+                (if (local.get $rc) (then (return (i64.extend_i32_s (local.get $rc)))))
+                (i64.load (i32.const 1120))
+            )
             (func (export "wasos_init") (param i32 i32)
                 ;; AudioSampleFormat::PcmI16 (1) / 2 canales / 48000 Hz / buffer 4800 frames -> stream_id
                 (global.set $stream (call $open (i32.const 48000) (i32.const 2) (i32.const 1) (i32.const 4800)))
@@ -640,7 +660,7 @@ fn background_pin_explicit_tab_execution() {
             (func (export "wasos_frame") (param i32)
                 (local $res i32)
                 ;; Escribe 4 frames estéreo i16 (16 bytes) en cada paso si el stream está abierto
-                (if (i32.gt_s (global.get $stream) (i32.const 0))
+                (if (i64.gt_s (global.get $stream) (i64.const 0))
                     (then
                         (local.set $res (call $write (global.get $stream) (i32.const 64) (i32.const 16)))
                     )

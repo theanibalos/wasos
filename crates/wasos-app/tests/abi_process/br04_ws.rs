@@ -59,16 +59,77 @@ impl WsTransport for EchoWsTransport {
 fn ws_probe_wasm() -> Vec<u8> {
     wat::parse_str(
             r#"(module
-                (import "wasos_v0" "ws_open" (func $open (param i32 i32) (result i64)))
-                (import "wasos_v0" "ws_send" (func $send (param i64 i32 i32 i32) (result i32)))
-                (import "wasos_v0" "ws_recv" (func $recv (param i64 i32 i32) (result i32)))
-                (import "wasos_v0" "ws_close" (func $close (param i64) (result i32)))
-                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+                (import "wasos_v1" "handle_close" (func $close (param i64) (result i32)))
+                (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
 
                 (memory (export "memory") 1)
                 (data (i32.const 1024) "wss://ws.example/echo")
                 (data (i32.const 1100) "hola")
                 (global $ch (mut i64) (i64.const 0))
+                (global $next_req (mut i64) (i64.const 1))
+
+                (func $open (param $ptr i32) (param $len i32) (result i64)
+                    (local $req i64)
+                    (local.set $req (global.get $next_req))
+                    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+                    (i64.store (i32.const 8192) (local.get $req))
+                    (i32.store16 (i32.const 8200) (i32.const 21))
+                    (i32.store (i32.const 8240) (local.get $ptr))
+                    (i32.store (i32.const 8244) (local.get $len))
+                    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                        (then (return (i64.const -1)))
+                    )
+                    (if (i32.le_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                        (then (return (i64.const -5)))
+                    )
+                    (if (i32.ne (i32.load (i32.const 8328)) (i32.const 0))
+                        (then (return (i64.extend_i32_s (i32.load (i32.const 8328)))))
+                    )
+                    (i64.load (i32.const 8336))
+                )
+                (func $send (param $h i64) (param $kind i32) (param $ptr i32) (param $len i32) (result i32)
+                    (local $req i64)
+                    (local.set $req (global.get $next_req))
+                    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+                    (i64.store (i32.const 8192) (local.get $req))
+                    (i32.store16 (i32.const 8200) (i32.const 22))
+                    (i64.store (i32.const 8208) (local.get $h))
+                    (i64.store (i32.const 8224) (i64.extend_i32_u (local.get $kind)))
+                    (i32.store (i32.const 8240) (local.get $ptr))
+                    (i32.store (i32.const 8244) (local.get $len))
+                    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -1)))
+                    )
+                    (if (i32.le_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -5)))
+                    )
+                    (i32.load (i32.const 8328))
+                )
+                (func $recv (param $h i64) (param $out_ptr i32) (param $out_cap i32) (result i32)
+                    (local $req i64)
+                    (local.set $req (global.get $next_req))
+                    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+                    (i64.store (i32.const 8192) (local.get $req))
+                    (i32.store16 (i32.const 8200) (i32.const 23))
+                    (i64.store (i32.const 8208) (local.get $h))
+                    (i32.store (i32.const 8248) (local.get $out_ptr))
+                    (i32.store (i32.const 8252) (local.get $out_cap))
+                    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -1)))
+                    )
+                    (if (i32.le_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const -5)))
+                    )
+                    (if (i32.ne (i32.load (i32.const 8328)) (i32.const 0))
+                        (then (return (i32.load (i32.const 8328))))
+                    )
+                    (i32.wrap_i64 (i64.load (i32.const 8336)))
+                )
 
                 (func $log_i64 (param $v i64)
                     (local $neg i32)
@@ -189,22 +250,22 @@ fn run_ws_echo(
     let r1 = host.step_abi_app(s, inst, 1, 10, vec![]).unwrap().logs;
     let r2 = host.step_abi_app(s, inst, 2, 20, vec![]).unwrap().logs;
     let deadline = Instant::now() + Duration::from_secs(2);
-    let mut r3 = vec!["0".to_owned()];
+    let mut r3 = vec!["-5".to_owned()];
     while Instant::now() < deadline {
         r3 = host.step_abi_app(s, inst, 3, 30, vec![]).unwrap().logs;
-        if r3[0] != "0" {
+        if r3[0] != "-5" {
             break;
         }
         thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(r3, vec!["5"]); // 1 byte kind + 4 bytes "hola"
+    assert_eq!(r3, vec!["4"]); // 4 bytes "hola" (kind goes in CqEntry::aux)
     let r4 = host.step_abi_app(s, inst, 4, 40, vec![]).unwrap().logs;
-    assert_eq!(r4, vec!["1"]);
+    assert_eq!(r4, vec!["0"]);
     assert_eq!(host.ws_stats().unwrap().active_channels, 0);
 
     assert!(host.remove_net());
     let r5 = host.step_abi_app(s, inst, 1, 50, vec![]).unwrap().logs;
-    assert_eq!(r5, vec!["-6"]);
+    assert_eq!(r5, vec!["-8"]);
 
     host.shutdown();
     assert!(live_children().is_empty());
@@ -261,14 +322,14 @@ fn child_ws_queue_attack() {
                     > 0
             );
             let foreign = host.step_abi_app(s_b, i_b, 5, 20, vec![]).unwrap().logs;
-            assert_eq!(foreign, vec!["-5", "-5"]);
+            assert_eq!(foreign, vec!["-1", "-3"]);
             let q = host.step_abi_app(s_a, i_a, 6, 30, vec![]).unwrap().logs;
             ws_tr
                 .hold_tx
                 .store(false, std::sync::atomic::Ordering::Release);
             assert!(
-                q.iter().any(|x| x == "-11"),
-                "se esperaba QueueFull (-11): {q:?}"
+                q.iter().any(|x| x == "-5"),
+                "se esperaba Busy/QueueFull (-5): {q:?}"
             );
 
             // Liberación al navegar

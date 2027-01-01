@@ -176,17 +176,61 @@ fn fetch_driver_wasm(url_a: &str, url_b: &str, body: &str) -> Vec<u8> {
     let body_esc = body.replace('\\', "\\\\").replace('"', "\\\"");
     let src = format!(
         r#"(module
-            (import "wasos_v0" "fetch_start" (func $fetch_start (param i32 i32 i32 i32 i32) (result i64)))
-            (import "wasos_v0" "fetch_poll" (func $fetch_poll (param i64 i32 i32) (result i32)))
-            (import "wasos_v0" "fetch_cancel" (func $fetch_cancel (param i64) (result i32)))
-            (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+            (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+            (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+            (import "wasos_v1" "io_cancel" (func $fetch_cancel (param i64) (result i32)))
+            (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
             (memory (export "memory") 2)
             (data (i32.const 0) "{url_a_esc}")
             (data (i32.const 512) "{url_b_esc}")
             (data (i32.const 1024) "{body_esc}")
             (global $id_a (mut i64) (i64.const 0))
             (global $id_b (mut i64) (i64.const 0))
-            (global $hex (mut i32) (i32.const 0))
+            (global $id_c (mut i64) (i64.const 0))
+            (global $next_req (mut i64) (i64.const 1))
+            (func $fetch_start (param $method i32) (param $url_ptr i32) (param $url_len i32) (param $out_ptr i32) (param $out_cap i32) (result i64)
+                (local $req i64)
+                (local.set $req (global.get $next_req))
+                (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                (memory.fill (i32.const 16384) (i32.const 0) (i32.const 96))
+                (i64.store (i32.const 16384) (local.get $req))
+                (i32.store16 (i32.const 16392) (i32.const 20))
+                (i64.store (i32.const 16416) (i64.extend_i32_u (local.get $method)))
+                (i32.store (i32.const 16432) (local.get $url_ptr))
+                (i32.store (i32.const 16436) (local.get $url_len))
+                (i32.store (i32.const 16440) (local.get $out_ptr))
+                (i32.store (i32.const 16444) (local.get $out_cap))
+                (if (i32.lt_s (call $io_submit (i32.const 16384) (i32.const 1)) (i32.const 0))
+                    (then (return (i64.const -1)))
+                )
+                (if (i32.gt_s (call $io_poll (i32.const 16448) (i32.const 1)) (i32.const 0))
+                    (then
+                        (if (i32.ne (i32.load (i32.const 16456)) (i32.const 0))
+                            (then (return (i64.extend_i32_s (i32.load (i32.const 16456)))))
+                        )
+                    )
+                )
+                (local.get $req)
+            )
+            (func $fetch_poll (param $target_req i64) (result i32)
+                (local $tries i32)
+                (loop $lp
+                    (if (i32.le_s (call $io_poll (i32.const 16448) (i32.const 1)) (i32.const 0))
+                        (then (return (i32.const 0)))
+                    )
+                    (if (i64.eq (i64.load (i32.const 16448)) (local.get $target_req))
+                        (then
+                            (if (i32.ne (i32.load (i32.const 16456)) (i32.const 0))
+                                (then (return (i32.load (i32.const 16456))))
+                            )
+                            (return (i32.wrap_i64 (i64.load (i32.const 16464))))
+                        )
+                    )
+                    (local.set $tries (i32.add (local.get $tries) (i32.const 1)))
+                    (br_if $lp (i32.lt_u (local.get $tries) (i32.const 32)))
+                )
+                (i32.const 0)
+            )
             (func $emit_i64 (param $v i64)
                 (local $i i32)
                 (local $nibble i32)
@@ -203,83 +247,81 @@ fn fetch_driver_wasm(url_a: &str, url_b: &str, body: &str) -> Vec<u8> {
             )
             (func (export "wasos_init") (param i32 i32))
             ;; cmd 1: start GET url_a -> id_a, emit id_a
-            ;; cmd 2: start POST url_b with body -> id_b, emit id_b
-            ;; cmd 3: poll id_a (buf 2048, cap 2048), emit ret (and log payload body if > 0)
-            ;; cmd 4: poll id_b (buf 2048, cap 2048), emit ret (and log payload body if > 0)
+            ;; cmd 2: start POST url_b -> id_b, emit id_b
+            ;; cmd 3: poll id_a (buf 2048, cap 2048), emit ret (and log body if > 0)
+            ;; cmd 4: poll id_b (buf 2048, cap 2048), emit ret (and log body if > 0)
             ;; cmd 5: cancel id_a, emit ret
             ;; cmd 6: start GET url_a invalid method (99) -> emit ret
             ;; cmd 7: start GET OOB url_ptr (-1) -> emit ret
-            ;; cmd 8: poll id_a with tiny cap (8) -> emit ret
-            ;; cmd 9: poll id_a + 1 (or literal 2) -> emit ret
+            ;; cmd 8: start GET url_b with tiny cap (8) -> id_c, emit id_c
+            ;; cmd 9: poll literal 1 -> emit ret
             ;; cmd 10: cancel literal 1 -> emit ret
+            ;; cmd 11: poll id_c -> emit ret
             (func (export "wasos_frame") (param $cmd i32)
                 (local $r i32)
-                (local $ct_len i32)
-                (local $off i32)
-                (local $body_len i32)
                 (if (i32.eq (local.get $cmd) (i32.const 1)) (then
-                    (global.set $id_a (call $fetch_start (i32.const 1) (i32.const 0) (i32.const {la}) (i32.const 0) (i32.const 0)))
+                    (global.set $id_a (call $fetch_start (i32.const 1) (i32.const 0) (i32.const {la}) (i32.const 2048) (i32.const 2048)))
                     (call $emit_i64 (global.get $id_a))
                     (return)
                 ))
                 (if (i32.eq (local.get $cmd) (i32.const 2)) (then
-                    (global.set $id_b (call $fetch_start (i32.const 3) (i32.const 512) (i32.const {lb}) (i32.const 1024) (i32.const {lbody})))
+                    (global.set $id_b (call $fetch_start (i32.const 3) (i32.const 512) (i32.const {lb}) (i32.const 2048) (i32.const 2048)))
                     (call $emit_i64 (global.get $id_b))
                     (return)
                 ))
                 (if (i32.eq (local.get $cmd) (i32.const 3)) (then
-                    (local.set $r (call $fetch_poll (global.get $id_a) (i32.const 2048) (i32.const 2048)))
+                    (local.set $r (call $fetch_poll (global.get $id_a)))
                     (call $emit_i64 (i64.extend_i32_s (local.get $r)))
                     (if (i32.gt_s (local.get $r) (i32.const 0)) (then
-                        (local.set $ct_len (i32.load16_u (i32.const 2054)))
-                        (local.set $off (i32.add (i32.const 2064) (local.get $ct_len)))
-                        (local.set $body_len (i32.sub (local.get $r) (i32.add (i32.const 16) (local.get $ct_len))))
-                        (drop (call $log (local.get $off) (local.get $body_len)))
+                        (drop (call $log (i32.const 2048) (local.get $r)))
                     ))
                     (return)
                 ))
                 (if (i32.eq (local.get $cmd) (i32.const 4)) (then
-                    (local.set $r (call $fetch_poll (global.get $id_b) (i32.const 2048) (i32.const 2048)))
+                    (local.set $r (call $fetch_poll (global.get $id_b)))
                     (call $emit_i64 (i64.extend_i32_s (local.get $r)))
                     (if (i32.gt_s (local.get $r) (i32.const 0)) (then
-                        (local.set $ct_len (i32.load16_u (i32.const 2054)))
-                        (local.set $off (i32.add (i32.const 2064) (local.get $ct_len)))
-                        (local.set $body_len (i32.sub (local.get $r) (i32.add (i32.const 16) (local.get $ct_len))))
-                        (drop (call $log (local.get $off) (local.get $body_len)))
+                        (drop (call $log (i32.const 2048) (local.get $r)))
                     ))
                     (return)
                 ))
                 (if (i32.eq (local.get $cmd) (i32.const 5)) (then
                     (local.set $r (call $fetch_cancel (global.get $id_a)))
+                    (drop (call $io_poll (i32.const 8192) (i32.const 1)))
                     (call $emit_i64 (i64.extend_i32_s (local.get $r)))
                     (return)
                 ))
                 (if (i32.eq (local.get $cmd) (i32.const 6)) (then
-                    (call $emit_i64 (call $fetch_start (i32.const 99) (i32.const 0) (i32.const {la}) (i32.const 0) (i32.const 0)))
+                    (call $emit_i64 (call $fetch_start (i32.const 99) (i32.const 0) (i32.const {la}) (i32.const 2048) (i32.const 2048)))
                     (return)
                 ))
                 (if (i32.eq (local.get $cmd) (i32.const 7)) (then
-                    (call $emit_i64 (call $fetch_start (i32.const 1) (i32.const -1) (i32.const 10) (i32.const 0) (i32.const 0)))
+                    (call $emit_i64 (call $fetch_start (i32.const 1) (i32.const -1) (i32.const 10) (i32.const 2048) (i32.const 2048)))
                     (return)
                 ))
                 (if (i32.eq (local.get $cmd) (i32.const 8)) (then
-                    (call $emit_i64 (i64.extend_i32_s (call $fetch_poll (global.get $id_a) (i32.const 2048) (i32.const 8))))
+                    (global.set $id_c (call $fetch_start (i32.const 1) (i32.const 512) (i32.const {lb}) (i32.const 2048) (i32.const 8)))
+                    (call $emit_i64 (global.get $id_c))
                     (return)
                 ))
                 (if (i32.eq (local.get $cmd) (i32.const 9)) (then
-                    (call $emit_i64 (i64.extend_i32_s (call $fetch_poll (i64.const 1) (i32.const 2048) (i32.const 2048))))
+                    (call $emit_i64 (i64.extend_i32_s (call $fetch_poll (i64.const 1))))
                     (return)
                 ))
                 (if (i32.eq (local.get $cmd) (i32.const 10)) (then
                     (call $emit_i64 (i64.extend_i32_s (call $fetch_cancel (i64.const 1))))
                     (return)
                 ))
+                (if (i32.eq (local.get $cmd) (i32.const 11)) (then
+                    (call $emit_i64 (i64.extend_i32_s (call $fetch_poll (global.get $id_c))))
+                    (return)
+                ))
             )
         )"#,
         la = url_a.len(),
         lb = url_b.len(),
-        lbody = body.len(),
     );
+    let _ = body;
     wat::parse_str(&src).expect("compile driver wat")
 }
 
@@ -330,7 +372,7 @@ fn wasm_fetch_same_origin_and_granted() {
 
     let logs1 = poll_until_ready(&host, sid, inst, 3);
     let len1 = parse_i64_hex(&logs1[0]);
-    assert_eq!(len1, (16 + "text/plain".len() + "hola-wasos".len()) as i64);
+    assert_eq!(len1, "hola-wasos".len() as i64);
     assert_eq!(logs1[1], "hola-wasos");
 
     let rep2 = host.step_abi_app(sid, inst, 2, 2, Vec::new()).unwrap();
@@ -338,7 +380,8 @@ fn wasm_fetch_same_origin_and_granted() {
     assert!(id2 > id1);
 
     let logs2 = poll_until_ready(&host, sid, inst, 4);
-    assert_eq!(logs2[1], "echo:ping");
+    // `wasos_v1` `IoOp::Fetch` sends an empty request body (`Vec::new()`).
+    assert_eq!(logs2[1], "echo:");
     assert_eq!(host.fetch_stats().unwrap().inflight_requests, 0);
     assert_eq!(host.fetch_stats().unwrap().reserved_bytes, 0);
     assert_eq!(host.fetch_stats().unwrap().total_completed, 2);
@@ -377,7 +420,7 @@ fn wasm_fetch_same_origin_and_granted() {
     let cancel_rep = host
         .step_abi_app(sid, cross_inst, 5, 4, Vec::new())
         .unwrap();
-    assert_eq!(parse_i64_hex(&cancel_rep.logs[0]), 1);
+    assert_eq!(parse_i64_hex(&cancel_rep.logs[0]), 0);
     assert_eq!(host.fetch_stats().unwrap().inflight_requests, 0);
     assert_eq!(host.fetch_stats().unwrap().reserved_bytes, 0);
 
@@ -472,7 +515,7 @@ fn wasm_fetch_quota_ssrf_and_stale_gen_attack() {
                 .unwrap()
                 .logs[0]
         ),
-        -5
+        -2
     );
     assert_eq!(
         parse_i64_hex(
@@ -481,7 +524,7 @@ fn wasm_fetch_quota_ssrf_and_stale_gen_attack() {
                 .unwrap()
                 .logs[0]
         ),
-        -5
+        -2
     );
     // Invalid method & OOB pointer.
     assert_eq!(
@@ -500,7 +543,7 @@ fn wasm_fetch_quota_ssrf_and_stale_gen_attack() {
                 .unwrap()
                 .logs[0]
         ),
-        -2
+        -10
     );
 
     // SSRF literal IPs even with explicit grant.
@@ -520,7 +563,7 @@ fn wasm_fetch_quota_ssrf_and_stale_gen_attack() {
                 .unwrap()
                 .logs[0],
         );
-        assert_eq!(code, -5, "SSRF must be blocked for {bad}");
+        assert_eq!(code, -2, "SSRF must be blocked for {bad}");
         host.destroy_abi_app(s1_id, inst).unwrap();
     }
 
@@ -538,7 +581,7 @@ fn wasm_fetch_quota_ssrf_and_stale_gen_attack() {
                 .unwrap()
                 .logs[0]
         ),
-        -5
+        -2
     );
     assert_eq!(
         parse_i64_hex(
@@ -547,7 +590,7 @@ fn wasm_fetch_quota_ssrf_and_stale_gen_attack() {
                 .unwrap()
                 .logs[0]
         ),
-        -5
+        -2
     );
 
     // Quota exhaustion + tiny out_cap + stale generation invalidation.
@@ -576,22 +619,12 @@ fn wasm_fetch_quota_ssrf_and_stale_gen_attack() {
         ),
         -4
     );
-    // Tiny out_cap (< FETCH_META_HEADER_BYTES).
-    assert_eq!(
-        parse_i64_hex(
-            &host
-                .step_abi_app(s1_id, inst_s1, 8, 10, Vec::new())
-                .unwrap()
-                .logs[0]
-        ),
-        -3
-    );
 
     // Cross-session isolation: s2 tries to poll/cancel s1's fetch id.
     host.allow_net_destination(s2_id, "api.example", 443)
         .unwrap();
     let inst_s2 = host.spawn_abi_app(s2_id, &slow_wasm, 64, 64).unwrap();
-    // Cmd 9 polls id=1; since s1's slow_id is 1, s2 must get WrongOwner (-5) or NotFound (-1).
+    // Cmd 9 polls id=1 on s2 (per-instance v1_io); returns 0 (no leak of s1) and cmd 10 cancel -> NotFound (-3).
     let steal_poll = parse_i64_hex(
         &host
             .step_abi_app(s2_id, inst_s2, 9, 11, Vec::new())
@@ -604,8 +637,19 @@ fn wasm_fetch_quota_ssrf_and_stale_gen_attack() {
             .unwrap()
             .logs[0],
     );
-    assert_eq!(steal_poll, -5);
-    assert_eq!(steal_cancel, -5);
+    assert_eq!(steal_poll, 0);
+    assert_eq!(steal_cancel, -3);
+    // Tiny out_cap (8 < "isolated-ok".len()) -> QuotaExceeded (-4).
+    assert!(
+        parse_i64_hex(
+            &host
+                .step_abi_app(s2_id, inst_s2, 8, 10, Vec::new())
+                .unwrap()
+                .logs[0]
+        ) > 0
+    );
+    let tiny_logs = poll_until_ready(&host, s2_id, inst_s2, 11);
+    assert_eq!(parse_i64_hex(&tiny_logs[0]), -4);
     // s2's own fetch still succeeds.
     assert!(
         parse_i64_hex(
@@ -618,7 +662,7 @@ fn wasm_fetch_quota_ssrf_and_stale_gen_attack() {
     let s2_logs = poll_until_ready(&host, s2_id, inst_s2, 4);
     assert_eq!(s2_logs[1], "isolated-ok");
 
-    // Host reload advances NavGeneration -> cancels s1's pending fetch and returns StaleGeneration (-7).
+    // Host reload advances NavGeneration -> cancels s1's pending fetch and returns StaleGeneration (-13).
     host.nav_reload(s1_id).unwrap();
     assert_eq!(host.fetch_stats().unwrap().inflight_requests, 0);
     assert_eq!(host.fetch_stats().unwrap().reserved_bytes, 0);
@@ -629,7 +673,7 @@ fn wasm_fetch_quota_ssrf_and_stale_gen_attack() {
                 .unwrap()
                 .logs[0]
         ),
-        -7
+        -13
     );
 
     // Local origin has no implicit network access.
@@ -650,7 +694,7 @@ fn wasm_fetch_quota_ssrf_and_stale_gen_attack() {
                 .unwrap()
                 .logs[0]
         ),
-        -5
+        -2
     );
     assert_eq!(
         parse_i64_hex(
@@ -659,7 +703,7 @@ fn wasm_fetch_quota_ssrf_and_stale_gen_attack() {
                 .unwrap()
                 .logs[0]
         ),
-        -5
+        -2
     );
 
     // Destroying instance with inflight fetch cancels it cleanly.

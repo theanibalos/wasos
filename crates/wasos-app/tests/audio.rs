@@ -219,37 +219,66 @@ fn audio_wasm_playback() {
         .collect();
 
     // Imports:
-    // 0: audio_open (i32,i32,i32,i32) -> i32   [type 0]
-    // 1: audio_write_pcm (i32,i32,i32) -> i32  [type 1]
-    // 2: audio_clock_ms (i32) -> i64           [type 2]
-    // 3: audio_close (i32) -> i32              [type 3]
+    // 0: io_submit (i32,i32) -> i32            [type 0]
+    // 1: io_poll (i32,i32) -> i32              [type 0]
+    // 2: audio_write_pcm (i64,i32,i32) -> i32  [type 1]
+    // 3: audio_clock_ms (i64) -> i64           [type 2]
+    // 4: handle_close (i64) -> i32             [type 3]
     // Local funcs:
-    // 4: wasos_init (i32,i32) -> ()            [type 4]
-    // 5: wasos_frame (i32) -> ()               [type 5]
+    // 5: wasos_init (i32,i32) -> ()            [type 4]
+    // 6: wasos_frame (i32) -> ()               [type 5]
+    let mut audio_cfg = Vec::with_capacity(16);
+    audio_cfg.extend_from_slice(&48_000u32.to_le_bytes());
+    audio_cfg.extend_from_slice(&2u32.to_le_bytes());
+    audio_cfg.extend_from_slice(&1u32.to_le_bytes());
+    audio_cfg.extend_from_slice(&4_800u32.to_le_bytes());
+    let mut sq_open = [0u8; 64];
+    sq_open[0..8].copy_from_slice(&1u64.to_le_bytes()); // req_id = 1
+    sq_open[8..10].copy_from_slice(&30u16.to_le_bytes()); // IoOp::AudioOpen = 30
+    sq_open[48..52].copy_from_slice(&4096u32.to_le_bytes()); // ptr = 4096
+    sq_open[52..56].copy_from_slice(&16u32.to_le_bytes()); // len = 16
+
     let mut init_body = Vec::new();
-    // store stream_id at mem[0] = audio_open(48000, 2, 1, 4800)
-    i32_const(&mut init_body, 0);
-    i32_const(&mut init_body, 48_000);
-    i32_const(&mut init_body, 2);
+    // io_submit(4112, 1) >= 0
+    i32_const(&mut init_body, 4112);
     i32_const(&mut init_body, 1);
-    i32_const(&mut init_body, 4_800);
-    init_body.extend_from_slice(&[0x10, 0x00]); // call audio_open
-    init_body.extend_from_slice(&[0x36, 0x02, 0x00]); // i32.store offset=0
+    init_body.extend_from_slice(&[0x10, 0x00]); // call io_submit
+    i32_const(&mut init_body, 0);
+    init_body.push(0x48); // i32.lt_s
+    init_body.extend_from_slice(&[0x04, 0x40, 0x00, 0x0b]);
+    // io_poll(4176, 1) == 1
+    i32_const(&mut init_body, 4176);
+    i32_const(&mut init_body, 1);
+    init_body.extend_from_slice(&[0x10, 0x01]); // call io_poll
+    i32_const(&mut init_body, 1);
+    init_body.push(0x47); // i32.ne
+    init_body.extend_from_slice(&[0x04, 0x40, 0x00, 0x0b]);
+    // cq.status (mem[4184]) == 0
+    i32_const(&mut init_body, 4184);
+    init_body.extend_from_slice(&[0x28, 0x02, 0x00]); // i32.load
+    i32_const(&mut init_body, 0);
+    init_body.push(0x47); // i32.ne
+    init_body.extend_from_slice(&[0x04, 0x40, 0x00, 0x0b]);
+    // mem[0] (i64) = cq.value (mem[4192])
+    i32_const(&mut init_body, 0);
+    i32_const(&mut init_body, 4192);
+    init_body.extend_from_slice(&[0x29, 0x03, 0x00]); // i64.load
+    init_body.extend_from_slice(&[0x37, 0x03, 0x00]); // i64.store
 
     // frame_fn(dt):
     //   dt == 1: write 1920 bytes from mem[64], assert returns 480 frames
     //   dt == 2: assert audio_clock_ms(stream_id) == 5
-    //   dt == 3: assert audio_close(stream_id) == 0
+    //   dt == 3: assert handle_close(stream_id) == 0
     let mut frame_body = Vec::new();
     // if dt == 1
     frame_body.extend_from_slice(&[0x20, 0x00]); // local.get 0 (dt)
     i32_const(&mut frame_body, 1);
     frame_body.push(0x46); // i32.eq
     frame_body.extend_from_slice(&[0x04, 0x40]); // if
-    frame_body.extend_from_slice(&[0x41, 0x00, 0x28, 0x02, 0x00]); // i32.load mem[0] (stream_id)
+    frame_body.extend_from_slice(&[0x41, 0x00, 0x29, 0x03, 0x00]); // i64.load mem[0] (stream_id)
     i32_const(&mut frame_body, 64);
     i32_const(&mut frame_body, 1_920);
-    frame_body.extend_from_slice(&[0x10, 0x01]); // call audio_write_pcm
+    frame_body.extend_from_slice(&[0x10, 0x02]); // call audio_write_pcm
     i32_const(&mut frame_body, 480);
     frame_body.push(0x47); // i32.ne
     frame_body.extend_from_slice(&[0x04, 0x40, 0x00, 0x0b]); // if unreachable end
@@ -260,8 +289,8 @@ fn audio_wasm_playback() {
     i32_const(&mut frame_body, 2);
     frame_body.push(0x46);
     frame_body.extend_from_slice(&[0x04, 0x40]);
-    frame_body.extend_from_slice(&[0x41, 0x00, 0x28, 0x02, 0x00]); // stream_id
-    frame_body.extend_from_slice(&[0x10, 0x02]); // call audio_clock_ms
+    frame_body.extend_from_slice(&[0x41, 0x00, 0x29, 0x03, 0x00]); // stream_id (i64)
+    frame_body.extend_from_slice(&[0x10, 0x03]); // call audio_clock_ms
     i64_const(&mut frame_body, 5);
     frame_body.push(0x52); // i64.ne
     frame_body.extend_from_slice(&[0x04, 0x40, 0x00, 0x0b]);
@@ -272,8 +301,8 @@ fn audio_wasm_playback() {
     i32_const(&mut frame_body, 3);
     frame_body.push(0x46);
     frame_body.extend_from_slice(&[0x04, 0x40]);
-    frame_body.extend_from_slice(&[0x41, 0x00, 0x28, 0x02, 0x00]); // stream_id
-    frame_body.extend_from_slice(&[0x10, 0x03]); // call audio_close
+    frame_body.extend_from_slice(&[0x41, 0x00, 0x29, 0x03, 0x00]); // stream_id (i64)
+    frame_body.extend_from_slice(&[0x10, 0x04]); // call handle_close
     i32_const(&mut frame_body, 0);
     frame_body.push(0x47);
     frame_body.extend_from_slice(&[0x04, 0x40, 0x00, 0x0b]);
@@ -281,21 +310,22 @@ fn audio_wasm_playback() {
 
     let wasm = build_module(
         &[
-            (&[I32, I32, I32, I32], &[I32]),
-            (&[I32, I32, I32], &[I32]),
-            (&[I32], &[I64]),
-            (&[I32], &[I32]),
+            (&[I32, I32], &[I32]),
+            (&[I64, I32, I32], &[I32]),
+            (&[I64], &[I64]),
+            (&[I64], &[I32]),
             (&[I32, I32], &[]),
             (&[I32], &[]),
         ],
         &[
-            ("wasos_v0", "audio_open", 0),
-            ("wasos_v0", "audio_write_pcm", 1),
-            ("wasos_v0", "audio_clock_ms", 2),
-            ("wasos_v0", "audio_close", 3),
+            ("wasos_v1", "io_submit", 0),
+            ("wasos_v1", "io_poll", 0),
+            ("wasos_v1", "audio_write_pcm", 1),
+            ("wasos_v1", "audio_clock_ms", 2),
+            ("wasos_v1", "handle_close", 3),
         ],
         &[(4, &[], &init_body), (5, &[], &frame_body)],
-        &[(64, &pcm)],
+        &[(64, &pcm), (4096, &audio_cfg), (4112, &sq_open)],
     );
 
     let (sink, handle) = wasos_audio::RecordingAudioSink::new();
@@ -363,15 +393,16 @@ fn audio_wasm_sandbox_attack() {
 
     // 1. Firmas inválidas rechazadas en spawn_abi_app con ForbiddenImport.
     let bad_sigs = [
-        ("audio_open", (&[I32, I32][..], &[I32][..])),
+        ("io_submit", (&[I32][..], &[I32][..])),
+        ("io_poll", (&[I32][..], &[I32][..])),
         ("audio_write_pcm", (&[I32, I32][..], &[I32][..])),
         ("audio_clock_ms", (&[I32][..], &[I32][..])),
-        ("audio_close", (&[I32][..], &[I64][..])),
+        ("handle_close", (&[I32][..], &[I64][..])),
     ];
     for (name, (params, results)) in bad_sigs {
         let bad = build_module(
             &[(params, results), (&[I32, I32], &[]), (&[I32], &[])],
-            &[("wasos_v0", name, 0)],
+            &[("wasos_v1", name, 0)],
             &[(1, &[], &[]), (2, &[], &[])],
             &[],
         );
@@ -382,39 +413,71 @@ fn audio_wasm_sandbox_attack() {
         );
     }
 
-    // 2. Punteros OOB y longitudes negativas rechazados con -2 sin escribir bytes.
-    let mut oob_init = Vec::new();
-    i32_const(&mut oob_init, 0);
-    i32_const(&mut oob_init, 48_000);
-    i32_const(&mut oob_init, 2);
-    i32_const(&mut oob_init, 1);
-    i32_const(&mut oob_init, 4_800);
-    oob_init.extend_from_slice(&[0x10, 0x00, 0x36, 0x02, 0x00]); // mem[0] = stream_id
+    let mut audio_cfg = Vec::with_capacity(16);
+    audio_cfg.extend_from_slice(&48_000u32.to_le_bytes());
+    audio_cfg.extend_from_slice(&2u32.to_le_bytes());
+    audio_cfg.extend_from_slice(&1u32.to_le_bytes());
+    audio_cfg.extend_from_slice(&4_800u32.to_le_bytes());
+    let mut sq_open = [0u8; 64];
+    sq_open[0..8].copy_from_slice(&1u64.to_le_bytes());
+    sq_open[8..10].copy_from_slice(&30u16.to_le_bytes()); // IoOp::AudioOpen
+    sq_open[48..52].copy_from_slice(&4096u32.to_le_bytes());
+    sq_open[52..56].copy_from_slice(&16u32.to_le_bytes());
+
+    let make_open_init = || {
+        let mut init = Vec::new();
+        i32_const(&mut init, 4112);
+        i32_const(&mut init, 1);
+        init.extend_from_slice(&[0x10, 0x00]); // io_submit
+        i32_const(&mut init, 0);
+        init.push(0x48);
+        init.extend_from_slice(&[0x04, 0x40, 0x00, 0x0b]);
+        i32_const(&mut init, 4176);
+        i32_const(&mut init, 1);
+        init.extend_from_slice(&[0x10, 0x01]); // io_poll
+        i32_const(&mut init, 1);
+        init.push(0x47);
+        init.extend_from_slice(&[0x04, 0x40, 0x00, 0x0b]);
+        i32_const(&mut init, 4184);
+        init.extend_from_slice(&[0x28, 0x02, 0x00]);
+        i32_const(&mut init, 0);
+        init.push(0x47);
+        init.extend_from_slice(&[0x04, 0x40, 0x00, 0x0b]);
+        i32_const(&mut init, 0);
+        i32_const(&mut init, 4192);
+        init.extend_from_slice(&[0x29, 0x03, 0x00]); // i64.load cq.value
+        init.extend_from_slice(&[0x37, 0x03, 0x00]); // i64.store mem[0]
+        init
+    };
+
+    // 2. Punteros OOB (-10 MemoryFault) y longitudes negativas (-1 InvalidArg) sin escribir bytes.
+    let oob_init = make_open_init();
 
     let mut oob_frame = Vec::new();
-    for (ptr, len) in [(65_530, 16), (-1, 16), (0, -4)] {
-        oob_frame.extend_from_slice(&[0x41, 0x00, 0x28, 0x02, 0x00]); // stream_id
+    for (ptr, len, expected) in [(65_530, 16, -10), (-1, 16, -10), (0, -4, -1)] {
+        oob_frame.extend_from_slice(&[0x41, 0x00, 0x29, 0x03, 0x00]); // stream_id (i64)
         i32_const(&mut oob_frame, ptr);
         i32_const(&mut oob_frame, len);
-        oob_frame.extend_from_slice(&[0x10, 0x01]); // audio_write_pcm
-        i32_const(&mut oob_frame, -2);
+        oob_frame.extend_from_slice(&[0x10, 0x02]); // audio_write_pcm
+        i32_const(&mut oob_frame, expected);
         oob_frame.push(0x47); // ne
-        oob_frame.extend_from_slice(&[0x04, 0x40, 0x00, 0x0b]); // trap if != -2
+        oob_frame.extend_from_slice(&[0x04, 0x40, 0x00, 0x0b]); // trap if != expected
     }
 
     let oob_wasm = build_module(
         &[
-            (&[I32, I32, I32, I32], &[I32]),
-            (&[I32, I32, I32], &[I32]),
+            (&[I32, I32], &[I32]),
+            (&[I64, I32, I32], &[I32]),
             (&[I32, I32], &[]),
             (&[I32], &[]),
         ],
         &[
-            ("wasos_v0", "audio_open", 0),
-            ("wasos_v0", "audio_write_pcm", 1),
+            ("wasos_v1", "io_submit", 0),
+            ("wasos_v1", "io_poll", 0),
+            ("wasos_v1", "audio_write_pcm", 1),
         ],
         &[(2, &[], &oob_init), (3, &[], &oob_frame)],
-        &[],
+        &[(4096, &audio_cfg), (4112, &sq_open)],
     );
     let oob_inst = host
         .spawn_abi_app(session_a.id(), &oob_wasm, 16, 16)
@@ -422,83 +485,78 @@ fn audio_wasm_sandbox_attack() {
     host.step_abi_app(session_a.id(), oob_inst, 16, 16, Vec::new())
         .unwrap();
     assert_eq!(host.audio_stats().unwrap().buffered_bytes, 0);
-    // Destruir oob_inst libera su stream (id 1).
+    // Destruir oob_inst libera su stream.
     host.destroy_abi_app(session_a.id(), oob_inst).unwrap();
     assert_eq!(host.audio_stats().unwrap().active_streams, 0);
 
-    // 3. Handles ajenos entre sesiones rechazados con -5 (WrongOwner).
-    // Sesión A abre un nuevo stream (id 2) y escribe 16 bytes.
-    let mut a_init = Vec::new();
-    i32_const(&mut a_init, 0);
-    i32_const(&mut a_init, 48_000);
-    i32_const(&mut a_init, 2);
-    i32_const(&mut a_init, 1);
-    i32_const(&mut a_init, 4_800);
-    a_init.extend_from_slice(&[0x10, 0x00, 0x36, 0x02, 0x00]); // mem[0] = stream_id (2)
+    // 3. Handles ajenos entre sesiones rechazados: write/clock -> -1 (InvalidArg), close -> -3 (NotFound).
+    // Sesión A abre un nuevo stream (handle 4294967296 = 1 << 32) y escribe 16 bytes.
+    let a_init = make_open_init();
 
     let mut a_frame = Vec::new();
-    a_frame.extend_from_slice(&[0x41, 0x00, 0x28, 0x02, 0x00]);
+    a_frame.extend_from_slice(&[0x41, 0x00, 0x29, 0x03, 0x00]); // i64.load mem[0]
     i32_const(&mut a_frame, 64);
     i32_const(&mut a_frame, 16);
-    a_frame.extend_from_slice(&[0x10, 0x01]);
+    a_frame.extend_from_slice(&[0x10, 0x02]);
     i32_const(&mut a_frame, 4);
     a_frame.push(0x47);
     a_frame.extend_from_slice(&[0x04, 0x40, 0x00, 0x0b]);
 
     let a_wasm = build_module(
         &[
-            (&[I32, I32, I32, I32], &[I32]),
-            (&[I32, I32, I32], &[I32]),
+            (&[I32, I32], &[I32]),
+            (&[I64, I32, I32], &[I32]),
             (&[I32, I32], &[]),
             (&[I32], &[]),
         ],
         &[
-            ("wasos_v0", "audio_open", 0),
-            ("wasos_v0", "audio_write_pcm", 1),
+            ("wasos_v1", "io_submit", 0),
+            ("wasos_v1", "io_poll", 0),
+            ("wasos_v1", "audio_write_pcm", 1),
         ],
         &[(2, &[], &a_init), (3, &[], &a_frame)],
-        &[(64, &[0xAB; 16])],
+        &[(64, &[0xAB; 16]), (4096, &audio_cfg), (4112, &sq_open)],
     );
     let a_inst = host.spawn_abi_app(session_a.id(), &a_wasm, 16, 16).unwrap();
     host.step_abi_app(session_a.id(), a_inst, 16, 16, Vec::new())
         .unwrap();
     assert_eq!(host.audio_stats().unwrap().buffered_bytes, 16);
 
-    // Sesión B intenta escribir, leer reloj y cerrar stream_id=dt (2, de sesión A).
+    // Sesión B intenta escribir, leer reloj y cerrar el handle de A (1i64 << 32 = 4294967296).
     let mut b_frame = Vec::new();
-    // write_pcm(dt, 64, 16) == -5
-    b_frame.extend_from_slice(&[0x20, 0x00]); // local.get 0 (target stream id)
+    // write_pcm(4294967296, 64, 16) == -1 (InvalidArg)
+    i64_const(&mut b_frame, 1i64 << 32);
     i32_const(&mut b_frame, 64);
     i32_const(&mut b_frame, 16);
     b_frame.extend_from_slice(&[0x10, 0x00]);
-    i32_const(&mut b_frame, -5);
+    i32_const(&mut b_frame, -1);
     b_frame.push(0x47);
     b_frame.extend_from_slice(&[0x04, 0x40, 0x00, 0x0b]);
-    // clock_ms(dt) == -5
-    b_frame.extend_from_slice(&[0x20, 0x00]);
+    // clock_ms(4294967296) == -1 (InvalidArg)
+    i64_const(&mut b_frame, 1i64 << 32);
     b_frame.extend_from_slice(&[0x10, 0x01]);
-    i64_const(&mut b_frame, -5);
+    i64_const(&mut b_frame, -1);
     b_frame.push(0x52);
     b_frame.extend_from_slice(&[0x04, 0x40, 0x00, 0x0b]);
-    // close(dt) == -5
-    b_frame.extend_from_slice(&[0x20, 0x00]);
+    // handle_close(4294967296) == -3 (NotFound)
+    i64_const(&mut b_frame, 1i64 << 32);
     b_frame.extend_from_slice(&[0x10, 0x02]);
-    i32_const(&mut b_frame, -5);
+    i32_const(&mut b_frame, -3);
     b_frame.push(0x47);
     b_frame.extend_from_slice(&[0x04, 0x40, 0x00, 0x0b]);
 
     let b_wasm = build_module(
         &[
-            (&[I32, I32, I32], &[I32]),
-            (&[I32], &[I64]),
-            (&[I32], &[I32]),
+            (&[I64, I32, I32], &[I32]),
+            (&[I64], &[I64]),
+            (&[I64], &[I32]),
             (&[I32, I32], &[]),
             (&[I32], &[]),
         ],
         &[
-            ("wasos_v0", "audio_write_pcm", 0),
-            ("wasos_v0", "audio_clock_ms", 1),
-            ("wasos_v0", "audio_close", 2),
+            ("wasos_v1", "audio_write_pcm", 0),
+            ("wasos_v1", "audio_clock_ms", 1),
+            ("wasos_v1", "handle_close", 2),
         ],
         &[(3, &[], &[]), (4, &[], &b_frame)],
         &[(64, &[0xCD; 16])],

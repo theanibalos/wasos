@@ -4,6 +4,7 @@ mod gpu_menu;
 mod loader;
 mod modals;
 mod navigation;
+mod network_menu;
 mod tab_budget;
 #[cfg(test)]
 mod tests;
@@ -250,6 +251,7 @@ fn run_window_once(
     let mut host_dialog = false;
     let mut address_editing = false;
     let mut security_popover_open = false;
+    let mut network_menu: Option<network_menu::Menu> = None;
     let mut gpu_menu: Option<gpu_menu::Menu> = None;
     let mut toast_expire_at_ms: Option<u64> = None;
     let mut last_alert_for_toast: Option<String> = None;
@@ -580,6 +582,7 @@ fn run_window_once(
                         continue;
                     }
                     gpu_menu = None;
+                    network_menu = None;
                     security_popover_open = !security_popover_open;
                     if security_popover_open {
                         window.set_mouse_captured(false);
@@ -794,8 +797,29 @@ fn run_window_once(
                         )));
                     }
                 }
+                DisplayEvent::OpenNetworkMenu | DisplayEvent::SelectNetworkRow(_) => {
+                    if security_popover_open
+                        && gpu_menu.is_none()
+                        && pending_confirm.is_none()
+                        && loading_job.is_none()
+                        && active_pick.is_none()
+                    {
+                        let sid = tabs[active_idx].session;
+                        if let DisplayEvent::SelectNetworkRow(i) = ev {
+                            if let Some(menu) = network_menu.as_mut()
+                                && menu.valid(&host, sid)
+                            {
+                                menu.select(&host, i);
+                            }
+                        } else {
+                            network_menu = network_menu::Menu::open(&host, sid);
+                        }
+                        last_gpu_frame = None;
+                    }
+                }
                 DisplayEvent::OpenGpuMenu => {
                     if gpu_process
+                        && network_menu.is_none()
                         && security_popover_open
                         && gpu_menu.is_none()
                         && pending_confirm.is_none()
@@ -1813,6 +1837,9 @@ fn run_window_once(
             active_pick = Some(ActiveNativePick { request, dialog });
         }
 
+        if tabs[active_idx].alert.is_none() && host.network_notice(tabs[active_idx].session) {
+            tabs[active_idx].alert = Some("Consumo de red de esta pestaña alcanzó 1 GiB".into());
+        }
         let active = &tabs[active_idx];
         chrome_tabs.truncate(tabs.len());
         let mut tab_meta = Vec::with_capacity(tabs.len());
@@ -1885,8 +1912,16 @@ fn run_window_once(
         if gpu_menu.as_mut().is_some_and(gpu_menu::Menu::poll) {
             last_gpu_frame = None;
         }
+        if !security_popover_open
+            || network_menu
+                .as_ref()
+                .is_some_and(|m| !m.valid(&host, active.session))
+        {
+            network_menu = None;
+        }
         let popover_spec = security_popover_open.then(|| {
             let mut spec = build_security_popover_spec(&host, active, &bg_scheduler);
+            spec.network_rows = network_menu.as_ref().map(network_menu::Menu::rows);
             spec.gpu_rows = gpu_menu.as_ref().map(gpu_menu::Menu::rows);
             spec
         });

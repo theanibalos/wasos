@@ -9,9 +9,11 @@ Workspace independiente del navegador para crear y publicar aplicaciones `.wasm`
 
 **Empieza por [Tu primera aplicación publicada](../docs/GUIA_APPS.md#tu-primera-aplicación-publicada).** El paquete con manual incluye esta guía en `docs/GUIA_APPS.md`. Ejecuta los comandos desde la carpeta que contiene `sdk/` y `docs/`.
 
+La [plantilla multihilo opcional](template-threads/README.md) habilita un cálculo auxiliar en Rust con autorización del perfil pesado.
+
 ## Compatibilidad con WasOS v0.2.7-beta
 
-Esta entrega de `wasos-sdk`, sus tres plantillas y [`wgpu-wasos`](wgpu-wasos/) usa la versión de Cargo `0.2.7-beta`. La ABI sigue siendo `wasos_v0`. El protocolo GPU cambió a `0x82`. Recompila las aplicaciones GPU anteriores y actualiza juntos el escritorio y sus auxiliares.
+Esta entrega de `wasos-sdk`, sus tres plantillas estándar y [`wgpu-wasos`](wgpu-wasos/) usa la versión de Cargo `0.2.7-beta`. La ABI es `wasos_v1` (20 imports estándar + 2 opcionales de hilos). El protocolo GPU es `0x82`. Recompila las aplicaciones GPU anteriores y actualiza juntos el escritorio y sus auxiliares.
 
 Para comprobar ambos espacios de trabajo desde la carpeta que contiene `sdk/`, instala el destino `wasm32-unknown-unknown` y ejecuta
 
@@ -50,13 +52,13 @@ Arrastra `sdk/target/wasm32-unknown-unknown/release/wasos_template_gpu.wasm` a W
 
 El ejemplo usa un fondo de resolución fija para acotar el coste. El tamaño de ventana cambia el aspecto y las coordenadas del puntero. Las funciones de creación devuelven un identificador positivo si tienen éxito. Las escrituras y el envío devuelven cero. Si un comando no cabe, se descarta la lista incompleta. Si falla la preparación o el envío, `Drop` libera los recursos adquiridos y la app dibuja bandas con `Canvas` a 320 × 180. La pausa y el puntero siguen funcionando. Esta alternativa la implementa la propia app.
 
-Para integrar otro motor, puedes conservar solo la subida de datos y el codificador `gpu::CommandBuffer`. También puedes implementar [`wasos_v0`](../docs/GUIA_APPS.md) directamente, como [scene3d](../examples/scene3d/main.rs). Las plantillas son independientes entre sí.
+Para integrar otro motor, puedes conservar solo la subida de datos y el codificador `gpu::CommandBuffer`. También puedes implementar [`wasos_v1`](../docs/ABI_V1.md) directamente, como [scene3d](../examples/scene3d/main.rs). Las plantillas son independientes entre sí.
 
 Recompila las aplicaciones GPU anteriores a GW02. Reserva tres bytes adicionales por lote dentro de los 64 KiB. El SDK incluye la cabecera en `CommandBuffer::as_bytes()` y `len()` desde el primer comando válido. Comprueba el resultado de cada operación antes de llamar a `gpu::submit`.
 
 ## Contenido
 
-- **`wasos-sdk/`** — Crate `#![no_std]` con cero dependencias externas que envuelve los **83 imports estándar de `wasos_v0`** (el validador admite además `thread_spawn`/`thread_join` bajo perfil pesado `THR01`, total **85**):
+- **`wasos-sdk/`** — Crate `#![no_std]` con cero dependencias externas que envuelve los **20 imports estándar de `wasos_v1`** (el validador admite además `thread_spawn`/`thread_join` bajo perfil pesado `THR01`, total **22**):
   - Núcleo: `App`, `export_app!`, `use_default_allocator!`, `heap::{FreeListHeap, WasmLinearAllocator}`, `Canvas` (`copy_within`, `scroll_y`, `blit_row`, `get_pixel`, `pixels`, `pixels_mut`), `rgba`, `surface_present`, `time_now_ms`, `random_get`, `log`, `nav_request`
   - Entrada: `input::Event`, `input::poll`, `input::capture`, `input::gamepad_state`
   - Archivos y carpetas: `fs::{pick_open, pick_poll, pick_cancel, read, write, close, dir_pick_open, dir_pick_poll, dir_pick_cancel, dir_list, dir_open_file, dir_close}`

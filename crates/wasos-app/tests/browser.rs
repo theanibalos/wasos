@@ -742,16 +742,14 @@ mod or01_suite {
 
         let src = format!(
             r#"(module
-                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
-                (import "wasos_v0" "resource_info" (func $resource_info (param i32 i32) (result i32)))
-                (import "wasos_v0" "resource_read_start" (func $resource_read_start (param i64 i64 i32) (result i64)))
-                (import "wasos_v0" "resource_read_poll" (func $resource_read_poll (param i64 i32 i32) (result i32)))
-                (import "wasos_v0" "fetch_start" (func $fetch_start (param i32 i32 i32 i32 i32) (result i64)))
-                (import "wasos_v0" "fetch_poll" (func $fetch_poll (param i64 i32 i32) (result i32)))
+                (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
                 (memory (export "memory") 1)
                 (data (i32.const 0) "{u1}")
                 (data (i32.const 256) "{u2}")
                 (data (i32.const 512) "{uf}")
+                (global $next_id (mut i64) (i64.const 1))
                 (global $init_ri (mut i32) (i32.const 0))
                 (global $init_rr (mut i64) (i64.const 0))
                 (global $init_f1 (mut i64) (i64.const 0))
@@ -761,6 +759,128 @@ mod or01_suite {
                 (global $ff_req (mut i64) (i64.const 0))
                 (global $fr_done (mut i32) (i32.const 0))
                 (global $ff_done (mut i32) (i32.const 0))
+                (global $fr_val (mut i32) (i32.const 0))
+                (global $ff_val (mut i32) (i32.const 0))
+                (global $fr_ready (mut i32) (i32.const 0))
+                (global $ff_ready (mut i32) (i32.const 0))
+
+                (func $next_req_id (result i64)
+                    (local $id i64)
+                    (local.set $id (global.get $next_id))
+                    (global.set $next_id (i64.add (local.get $id) (i64.const 1)))
+                    (local.get $id)
+                )
+                (func $resource_info (param $idx i32) (param $out i32) (result i32)
+                    (local $rc i32)
+                    (memory.fill (i32.const 16384) (i32.const 0) (i32.const 96))
+                    (i64.store (i32.const 16384) (call $next_req_id))
+                    (i32.store16 (i32.const 16392) (i32.const 10))
+                    (i64.store (i32.const 16416) (i64.extend_i32_u (local.get $idx)))
+                    (i32.store (i32.const 16440) (local.get $out))
+                    (i32.store (i32.const 16444) (i32.const 16))
+                    (local.set $rc (call $io_submit (i32.const 16384) (i32.const 1)))
+                    (if (i32.lt_s (local.get $rc) (i32.const 0)) (then (return (local.get $rc))))
+                    (local.set $rc (call $io_poll (i32.const 16448) (i32.const 1)))
+                    (if (i32.le_s (local.get $rc) (i32.const 0)) (then (return (i32.const -5))))
+                    (local.set $rc (i32.load (i32.const 16456)))
+                    (if (local.get $rc) (then (return (local.get $rc))))
+                    (i32.wrap_i64 (i64.load (i32.const 16464)))
+                )
+                (func $record_cq (param $cq i32)
+                    (local $id i64)
+                    (local $st i32)
+                    (local $val i32)
+                    (local.set $id (i64.load (local.get $cq)))
+                    (local.set $st (i32.load (i32.add (local.get $cq) (i32.const 8))))
+                    (local.set $val (select (local.get $st) (i32.wrap_i64 (i64.load (i32.add (local.get $cq) (i32.const 16)))) (i32.lt_s (local.get $st) (i32.const 0))))
+                    (if (i64.eq (local.get $id) (global.get $fr_req))
+                        (then
+                            (global.set $fr_val (local.get $val))
+                            (global.set $fr_ready (i32.const 1))
+                        )
+                    )
+                    (if (i64.eq (local.get $id) (global.get $ff_req))
+                        (then
+                            (global.set $ff_val (local.get $val))
+                            (global.set $ff_ready (i32.const 1))
+                        )
+                    )
+                )
+                (func $drain_one (param $cq i32) (result i32)
+                    (local $got i32)
+                    (local.set $got (call $io_poll (local.get $cq) (i32.const 1)))
+                    (if (i32.le_s (local.get $got) (i32.const 0)) (then (return (i32.const 0))))
+                    (call $record_cq (local.get $cq))
+                    (i32.const 1)
+                )
+                (func $resource_read_start (param $res i64) (param $off i64) (param $len i32) (result i64)
+                    (local $id i64)
+                    (local $rc i32)
+                    (local $cid i64)
+                    (local $st i32)
+                    (local.set $id (call $next_req_id))
+                    (memory.fill (i32.const 16384) (i32.const 0) (i32.const 96))
+                    (i64.store (i32.const 16384) (local.get $id))
+                    (i32.store16 (i32.const 16392) (i32.const 11))
+                    (i64.store (i32.const 16400) (local.get $res))
+                    (i64.store (i32.const 16408) (local.get $off))
+                    (i64.store (i32.const 16416) (i64.extend_i32_u (local.get $len)))
+                    (i32.store (i32.const 16440) (i32.const 4096))
+                    (i32.store (i32.const 16444) (i32.const 256))
+                    (local.set $rc (call $io_submit (i32.const 16384) (i32.const 1)))
+                    (if (i32.lt_s (local.get $rc) (i32.const 0)) (then (return (i64.extend_i32_s (local.get $rc)))))
+                    (local.set $rc (call $io_poll (i32.const 16448) (i32.const 1)))
+                    (if (i32.gt_s (local.get $rc) (i32.const 0))
+                        (then
+                            (local.set $cid (i64.load (i32.const 16448)))
+                            (local.set $st (i32.load (i32.const 16456)))
+                            (if (i32.and (i64.eq (local.get $cid) (local.get $id)) (i32.lt_s (local.get $st) (i32.const 0)))
+                                (then (return (i64.extend_i32_s (local.get $st))))
+                            )
+                            (call $record_cq (i32.const 16448))
+                        )
+                    )
+                    (local.get $id)
+                )
+                (func $resource_read_poll (param $req i64) (param $out i32) (param $cap i32) (result i32)
+                    (drop (call $drain_one (i32.const 16448)))
+                    (if (global.get $fr_ready) (then (return (global.get $fr_val))))
+                    (i32.const 0)
+                )
+                (func $fetch_start (param $method i32) (param $ptr i32) (param $len i32) (param $bptr i32) (param $blen i32) (result i64)
+                    (local $id i64)
+                    (local $rc i32)
+                    (local $cid i64)
+                    (local $st i32)
+                    (local.set $id (call $next_req_id))
+                    (memory.fill (i32.const 16384) (i32.const 0) (i32.const 96))
+                    (i64.store (i32.const 16384) (local.get $id))
+                    (i32.store16 (i32.const 16392) (i32.const 20))
+                    (i64.store (i32.const 16416) (i64.extend_i32_u (local.get $method)))
+                    (i32.store (i32.const 16432) (local.get $ptr))
+                    (i32.store (i32.const 16436) (local.get $len))
+                    (i32.store (i32.const 16440) (i32.const 8192))
+                    (i32.store (i32.const 16444) (i32.const 256))
+                    (local.set $rc (call $io_submit (i32.const 16384) (i32.const 1)))
+                    (if (i32.lt_s (local.get $rc) (i32.const 0)) (then (return (i64.extend_i32_s (local.get $rc)))))
+                    (local.set $rc (call $io_poll (i32.const 16448) (i32.const 1)))
+                    (if (i32.gt_s (local.get $rc) (i32.const 0))
+                        (then
+                            (local.set $cid (i64.load (i32.const 16448)))
+                            (local.set $st (i32.load (i32.const 16456)))
+                            (if (i32.and (i64.eq (local.get $cid) (local.get $id)) (i32.lt_s (local.get $st) (i32.const 0)))
+                                (then (return (i64.extend_i32_s (local.get $st))))
+                            )
+                            (call $record_cq (i32.const 16448))
+                        )
+                    )
+                    (local.get $id)
+                )
+                (func $fetch_poll (param $req i64) (param $out i32) (param $cap i32) (result i32)
+                    (drop (call $drain_one (i32.const 16448)))
+                    (if (global.get $ff_ready) (then (return (global.get $ff_val))))
+                    (i32.const 0)
+                )
 
                 (func $write_byte (param $off i32) (param $b i32) (result i32)
                     (i32.store8 (local.get $off) (local.get $b))
@@ -1189,7 +1309,7 @@ mod or01_suite {
         );
         assert_eq!(
             parse_tag(&logs_b, "FR"),
-            Some(0),
+            Some(-3),
             "B no debe ver recursos de A: {logs_b:?}"
         );
         assert!(
@@ -1285,7 +1405,7 @@ mod or01_suite {
         assert!(parse_tag(&logs_local, "IS").unwrap() < 0);
         assert!(parse_tag(&logs_local, "I1").unwrap() < 0);
         assert!(parse_tag(&logs_local, "I2").unwrap() < 0);
-        assert_eq!(parse_tag(&logs_local, "FR"), Some(0));
+        assert_eq!(parse_tag(&logs_local, "FR"), Some(-3));
         assert!(parse_tag(&logs_local, "FS").unwrap() < 0);
         assert_eq!(fetch_calls.lock().unwrap().len(), fc_local);
 
@@ -1590,7 +1710,7 @@ mod or01_suite {
         assert_eq!(host.blocks_async_stats().unwrap().active_resources, 0);
         let logs_local = step_collect_logs(&host, sid, local_app.instance, surf, 20);
         assert!(parse_tag(&logs_local, "IR").unwrap() < 0);
-        assert_eq!(parse_tag(&logs_local, "FR"), Some(0));
+        assert_eq!(parse_tag(&logs_local, "FR"), Some(-3));
         assert!(parse_tag(&logs_local, "FS").unwrap() < 0);
         assert_eq!(fetch_calls.lock().unwrap().len(), fc_before_local);
         assert_eq!(host.abi_stats().unwrap().active_instances, 1);
@@ -1669,7 +1789,7 @@ use core::cell::UnsafeCell;
 use core::panic::PanicInfo;
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! { loop {} }
-#[link(wasm_import_module = "wasos_v0")]
+#[link(wasm_import_module = "wasos_v1")]
 unsafe extern "C" {
     fn surface_present(ptr: i32, width: i32, height: i32) -> i32;
     fn input_poll(out_ptr: i32) -> i32;

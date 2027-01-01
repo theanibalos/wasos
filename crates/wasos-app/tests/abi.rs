@@ -491,7 +491,7 @@ mod rt01_suite {
         // Cada iteración ejecuta operaciones SIMD 128-bit y bucle > 20M de fuel.
         wat::parse_str(format!(
             r#"(module
-                (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+                (import "wasos_v1" "surface_present" (func $present (param i32 i32 i32) (result i32)))
                 (memory (export "memory") 64)
                 (func (export "wasos_init") (param i32 i32))
                 (func (export "wasos_frame") (param i32)
@@ -581,7 +581,7 @@ mod rt01_suite {
     fn healthy_pixel_wasm() -> Vec<u8> {
         wat::parse_str(
             r#"(module
-                (import "wasos_v0" "surface_present" (func $present (param i32 i32 i32) (result i32)))
+                (import "wasos_v1" "surface_present" (func $present (param i32 i32 i32) (result i32)))
                 (memory (export "memory") 1)
                 (data (i32.const 0) "\10\c0\40\ff")
                 (func (export "wasos_init") (param i32 i32))
@@ -997,7 +997,7 @@ mod sdk01_m45_tests {
             "template-alloc no debe usar extern \"C\""
         );
 
-        // 2. Solo importa símbolos de wasos_v0 (cero WASI, cero env).
+        // 2. Solo importa símbolos de wasos_v1 (cero WASI, cero env).
         let wasm = build_template_alloc_wasm();
         assert!(
             wasm.len() < ABI_DEFAULT_MEMORY_BYTES,
@@ -1007,7 +1007,7 @@ mod sdk01_m45_tests {
         let imports = parse_wasm_import_modules(wasm);
         assert!(!imports.is_empty());
         for m in &imports {
-            assert_eq!(m, "wasos_v0", "import prohibido detectado: {m}");
+            assert_eq!(m, "wasos_v1", "import prohibido detectado: {m}");
         }
 
         // 3. Ejecución en Host con Canvas rápido (scroll_y / copy_within) y alloc.

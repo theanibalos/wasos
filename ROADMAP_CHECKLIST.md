@@ -42,6 +42,12 @@ Entrega 1 (`GQ01`–`GQ02`), Entrega 2 (`GQ03`–`GQ05`), Entrega 3 (`GQ06`–`G
 - [ ] **GP09 · GPU física** (aplazado hasta disponer de Intel, [evidencia parcial](docs/evidence/GP09.md)). Probar Intel y comparar con AMD y NVIDIA. Registrar equipo, controlador, transporte, recuperación ante caída del hijo y progreso de otra sesión. Comparar con AMD y documentar los límites del controlador.
 - [ ] **[GQ14](docs/ENTREGAS.md#gq14) · Validación física** (aplazado tras GP09). Comprobar la misma carga y la continuidad de otra sesión en AMD, NVIDIA e Intel, incluida la retirada del proveedor.
 
+### Red pública multiorigen · Tras THR02
+
+[Fichas y criterios de aceptación](docs/RED_PUBLICA.md) · [Checklist del laboratorio](docs/LAB_RED.md)
+
+- [ ] **RED01 · Internet público multiorigen · En curso**. [Evidencia](docs/evidence/RED01.md). Implementar NETOPEN01–08 de corrido, con aislamiento entre pestañas, exclusión de redes internas y revocación. Una línea base, una comparación final y una puerta compartida para todo el bloque.
+
 ### Estable · Continuación de las validaciones
 
 - [ ] **STAB01 · Resistencia**. Ejecutar sesiones de 24–72 h con carga normal, cierres y reinicios de auxiliares. Medir progreso de sesiones sanas y registrar bloqueos o caídas.
@@ -61,6 +67,13 @@ Cerrado el 2026-12-31 (`CMP01`–`CMP04`; [CMP01](docs/evidence/CMP01.md), [CMP0
 ## Piezas en espera
 
 Estas propuestas no son IDs habilitados. Al activarlas, convertir cada paso en una fila con ficha, casos y retirada. No se resuelven aquí las [preguntas de diseño](OPEN_QUESTIONS.md).
+
+### Red · Opcionales tras RED01, sin bloquear la estable
+
+[Fichas y criterios de aceptación](docs/RED_PUBLICA.md) · [Checklist del laboratorio](docs/LAB_RED.md)
+
+- [ ] **RED02 · Panel y control temporal · En curso**. [Evidencia](docs/evidence/RED02.md). Agrupar NETSTAT01, NETUI01, NETBLOCK01 y NETLIMIT01. Retirar extras costosos sin afectar a RED01.
+- [ ] **RED03 · Player y streaming · En curso**. [Evidencia](docs/evidence/RED03.md). Agrupar STREAM01–05 desde MP4 remoto hasta HLS en directo. Depende de RED01 y puede activarse sin RED02.
 
 ### Refactor del host y del ensamblaje
 

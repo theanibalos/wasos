@@ -3,14 +3,41 @@ use super::*;
 fn audio_probe_wasm() -> Vec<u8> {
     wat::parse_str(
             r#"(module
-                (import "wasos_v0" "audio_open" (func $open (param i32 i32 i32 i32) (result i32)))
-                (import "wasos_v0" "audio_write_pcm" (func $write (param i32 i32 i32) (result i32)))
-                (import "wasos_v0" "audio_clock_ms" (func $clock (param i32) (result i64)))
-                (import "wasos_v0" "audio_close" (func $close (param i32) (result i32)))
-                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+                (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
+                (import "wasos_v1" "audio_write_pcm" (func $write (param i64 i32 i32) (result i32)))
+                (import "wasos_v1" "audio_clock_ms" (func $clock (param i64) (result i64)))
+                (import "wasos_v1" "handle_close" (func $close (param i64) (result i32)))
+                (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
 
                 (memory (export "memory") 1)
-                (global $sid (mut i32) (i32.const 0))
+                (global $sid (mut i64) (i64.const 0))
+                (global $next_req (mut i64) (i64.const 1))
+
+                (func $open (param $rate i32) (param $ch i32) (param $fmt i32) (param $ring i32) (result i64)
+                    (local $req i64)
+                    (i32.store (i32.const 8448) (local.get $rate))
+                    (i32.store (i32.const 8452) (local.get $ch))
+                    (i32.store (i32.const 8456) (local.get $fmt))
+                    (i32.store (i32.const 8460) (local.get $ring))
+                    (local.set $req (global.get $next_req))
+                    (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+                    (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+                    (i64.store (i32.const 8192) (local.get $req))
+                    (i32.store16 (i32.const 8200) (i32.const 30))
+                    (i32.store (i32.const 8240) (i32.const 8448))
+                    (i32.store (i32.const 8244) (i32.const 16))
+                    (if (i32.lt_s (call $io_submit (i32.const 8192) (i32.const 1)) (i32.const 0))
+                        (then (return (i64.const -1)))
+                    )
+                    (if (i32.le_s (call $io_poll (i32.const 8320) (i32.const 1)) (i32.const 0))
+                        (then (return (i64.const -5)))
+                    )
+                    (if (i32.ne (i32.load (i32.const 8328)) (i32.const 0))
+                        (then (return (i64.extend_i32_s (i32.load (i32.const 8328)))))
+                    )
+                    (i64.load (i32.const 8336))
+                )
 
                 (func $log_i64 (param $v i64)
                     (local $neg i32)
@@ -53,13 +80,13 @@ fn audio_probe_wasm() -> Vec<u8> {
                 (func (export "wasos_init") (param i32 i32))
 
                 (func (export "wasos_frame") (param $dt i32)
-                    (local $s i32)
+                    (local $s i64)
                     ;; dt=1: open 48000 Hz, 1 ch, PcmI16 (1), ring 1920 B (960 frames = 20 ms)
                     (if (i32.eq (local.get $dt) (i32.const 1))
                         (then
                             (local.set $s (call $open (i32.const 48000) (i32.const 1) (i32.const 1) (i32.const 1920)))
                             (global.set $sid (local.get $s))
-                            (call $log_i64 (i64.extend_i32_s (local.get $s)))
+                            (call $log_i64 (local.get $s))
                         )
                     )
                     ;; dt=2: write 960 bytes (480 frames = 10 ms)
@@ -91,9 +118,9 @@ fn audio_probe_wasm() -> Vec<u8> {
                     ;; dt=6: write to foreign stream id 1
                     (if (i32.eq (local.get $dt) (i32.const 6))
                         (then
-                            (call $log_i64 (i64.extend_i32_s (call $write (i32.const 1) (i32.const 0) (i32.const 4))))
-                            (call $log_i64 (call $clock (i32.const 1)))
-                            (call $log_i64 (i64.extend_i32_s (call $close (i32.const 1))))
+                            (call $log_i64 (i64.extend_i32_s (call $write (i64.const 1) (i32.const 0) (i32.const 4))))
+                            (call $log_i64 (call $clock (i64.const 1)))
+                            (call $log_i64 (i64.extend_i32_s (call $close (i64.const 1))))
                         )
                     )
                     ;; dt=7: open + write + trap
@@ -137,7 +164,7 @@ fn run_clock_mute(
         );
     }
     let r_open = host.step_abi_app(s, inst, 1, 10, vec![]).unwrap().logs;
-    assert!(r_open[0].parse::<i32>().unwrap() > 0);
+    assert!(r_open[0].parse::<i64>().unwrap() > 0);
     let r_write = host.step_abi_app(s, inst, 2, 20, vec![]).unwrap().logs;
     assert_eq!(r_write, vec!["480"]);
     host.set_audio_session_muted(s, true);
@@ -149,10 +176,10 @@ fn run_clock_mute(
     assert_eq!(r_close, vec!["0"]);
     assert_eq!(host.audio_stats().unwrap().active_streams, 0);
 
-    // Sin proveedor audio -> Unavailable (-6)
+    // Sin proveedor audio -> Unavailable (-8)
     assert!(host.remove_audio());
     let r_unavail = host.step_abi_app(s, inst, 1, 50, vec![]).unwrap().logs;
-    assert_eq!(r_unavail, vec!["-6"]);
+    assert_eq!(r_unavail, vec!["-8"]);
 
     host.shutdown();
     assert!(live_children().is_empty());
@@ -191,12 +218,12 @@ fn child_pcm_overflow_attack() {
 
             assert_eq!(
                 host.step_abi_app(s_a, i_a, 1, 10, vec![]).unwrap().logs,
-                vec!["1"]
+                vec!["4294967296"]
             );
             let ov = host.step_abi_app(s_a, i_a, 5, 20, vec![]).unwrap().logs;
-            assert_eq!(ov, vec!["960", "-7", "-3"]);
+            assert_eq!(ov, vec!["960", "-5", "-1"]);
             let foreign = host.step_abi_app(s_b, i_b, 6, 30, vec![]).unwrap().logs;
-            assert_eq!(foreign, vec!["-5", "-5", "-5"]);
+            assert_eq!(foreign, vec!["-1", "-1", "-3"]);
 
             // Trap cleanup
             let surf_b = host

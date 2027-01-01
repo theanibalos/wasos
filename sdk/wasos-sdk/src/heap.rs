@@ -268,6 +268,19 @@ impl WasmLinearAllocator {
         }
     }
 
+    // La sección crítica no llama a la app ni espera al otro hilo. Si un
+    // trap la interrumpe, el host mantiene el límite de ejecución del frame.
+    #[cfg(feature = "threads")]
+    fn acquire(&self) {
+        while self
+            .in_use
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     fn grow_for_layout(heap: &mut FreeListHeap, layout: Layout) -> bool {
         let extra = layout.align().max(MIN_ALIGN).saturating_add(HDR_SIZE);
@@ -303,6 +316,9 @@ unsafe impl Sync for WasmLinearAllocator {}
 
 unsafe impl GlobalAlloc for WasmLinearAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        #[cfg(feature = "threads")]
+        self.acquire();
+        #[cfg(not(feature = "threads"))]
         if self
             .in_use
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -333,6 +349,9 @@ unsafe impl GlobalAlloc for WasmLinearAllocator {
         if ptr.is_null() {
             return;
         }
+        #[cfg(feature = "threads")]
+        self.acquire();
+        #[cfg(not(feature = "threads"))]
         if self
             .in_use
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)

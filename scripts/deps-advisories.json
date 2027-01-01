@@ -1,12 +1,12 @@
 {
   "schema_version": 2,
   "source": "wasos-synced-advisory-db",
-  "updated_at": "2026-12-31",
+  "updated_at": "2027-01-01",
   "feeds": {
     "rust": {
       "source": "osv-crates.io-rustsec",
       "source_uri": "https://api.osv.dev/v1/querybatch",
-      "updated_at": "2026-12-31",
+      "updated_at": "2027-01-01",
       "record_count": 261,
       "sha256": "997b6847fae8004408dfdf0421eebf93f84bdb8380f5de7ba9fd53c76941802c",
       "filter_policy": "exact-crate-version-match"
@@ -14,14 +14,14 @@
     "native": {
       "source": "osv-debian-13-security-tracker",
       "source_uri": "https://api.osv.dev/v1/querybatch",
-      "updated_at": "2026-12-31",
+      "updated_at": "2027-01-01",
       "record_count": 11,
       "sha256": "02a4e3baf30a8888dd26a0aa6024ffdfdc7b55c4d3080772303fa6f1538c93a3",
       "filter_policy": "debian-dsa-open-for-target-version"
     }
   },
   "coverage": {
-    "cargo_lock_sha256": "23bc449eb84b0a3bd003bbfe65b144a0d895e55687e6d4e10270e748f7accca5",
+    "cargo_lock_sha256": "4b290bb4ae2780b50ec2cf3360a1865817b0c2a4a02cbce83b102b59ebf809ff",
     "rust_packages_queried": [
       {
         "name": "ab_glyph_rasterizer",

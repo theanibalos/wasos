@@ -551,59 +551,75 @@ def check_boundaries(
     return violations
 
 
-def parse_wasos_v0(root: Path) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """Extrae los imports y exports requeridos de `wasos_v0` en crates/wasos-worker/src/abi."""
-    candidates = [
-        root / "crates/wasos-worker/src/abi/validate.rs",
-        root / "crates/wasos-worker/src/abi/mod.rs",
-        root / "crates/wasos-worker/src/abi.rs",
-    ]
-    abi_path = next((p for p in candidates if p.is_file()), None)
-    if abi_path is None:
-        return [], []
-    text = abi_path.read_text(encoding="utf-8")
+def parse_wasos_v1(root: Path) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Extrae los imports y exports requeridos de `wasos_v1` en crates/wasos-worker/src/abi."""
+    v1_path = root / "crates/wasos-worker/src/abi/v1/mod.rs"
+    validate_path = root / "crates/wasos-worker/src/abi/validate.rs"
     imports: list[tuple[str, str]] = []
-    match_start = text.find("let valid_sig = match name {")
-    if match_start != -1:
-        block_end = text.find("\n                _ => false,", match_start)
-        if block_end != -1:
-            block = text[match_start:block_end]
-            for arm in re.finditer(r'"([a-z0-9_]+)"\s*=>\s*\{?(.*?)(?=\n\s*"|\Z)', block, re.S):
-                fname = arm.group(1)
-                body = arm.group(2)
-                if "params().is_empty()" in body:
-                    params = "()"
-                else:
-                    pm = re.search(r"params\(\)\s*==\s*\[([^\]]*)\]", body)
-                    pitems = (
-                        [VAL_TYPE_MAP.get(x.strip(), x.strip()) for x in pm.group(1).split(",") if x.strip()]
-                        if pm
-                        else []
-                    )
-                    params = f"({', '.join(pitems)})"
-                if "results().is_empty()" in body:
-                    results = "()"
-                else:
-                    rm = re.search(r"results\(\)\s*==\s*\[([^\]]*)\]", body)
-                    ritems = (
-                        [VAL_TYPE_MAP.get(x.strip(), x.strip()) for x in rm.group(1).split(",") if x.strip()]
-                        if rm
-                        else []
-                    )
-                    results = ", ".join(ritems) if ritems else "()"
-                imports.append((fname, f"{params} -> {results}"))
+    if v1_path.is_file():
+        text = v1_path.read_text(encoding="utf-8")
+        match_start = text.find("pub(crate) fn validate_v1_import(")
+        if match_start != -1:
+            block_start = text.find("match name {", match_start)
+            block_end = text.find("\n        _ => false,", block_start)
+            if block_start != -1 and block_end != -1:
+                block = text[block_start:block_end]
+                for arm in re.finditer(
+                    r'"([a-z0-9_]+)"(?:\s*\|\s*"([a-z0-9_]+)")*\s*=>\s*(.*?)(?=\n\s*"|\Z)',
+                    block,
+                    re.S,
+                ):
+                    raw_line = arm.group(0).split("=>", 1)[0]
+                    names = re.findall(r'"([a-z0-9_]+)"', raw_line)
+                    body = arm.group(3)
+                    if "params.is_empty()" in body:
+                        params = "()"
+                    else:
+                        pm = re.search(r"params\s*==\s*\[([^\]]*)\]", body)
+                        pitems = (
+                            [
+                                VAL_TYPE_MAP.get(x.strip(), x.strip().lower())
+                                for x in pm.group(1).split(",")
+                                if x.strip()
+                            ]
+                            if pm
+                            else []
+                        )
+                        params = f"({', '.join(pitems)})"
+                    if "results.is_empty()" in body:
+                        results = "()"
+                    else:
+                        rm = re.search(r"results\s*==\s*\[([^\]]*)\]", body)
+                        ritems = (
+                            [
+                                VAL_TYPE_MAP.get(x.strip(), x.strip().lower())
+                                for x in rm.group(1).split(",")
+                                if x.strip()
+                            ]
+                            if rm
+                            else []
+                        )
+                        results = ", ".join(ritems) if ritems else "()"
+                    for fname in names:
+                        imports.append((fname, f"{params} -> {results}"))
 
     exports: list[tuple[str, str]] = []
-    exp_start = text.find("core_exports()")
-    if exp_start != -1:
-        exp_end = text.find("if !(has_memory", exp_start)
-        exp_block = text[exp_start:exp_end] if exp_end != -1 else text[exp_start : exp_start + 800]
-        if '("memory", EntityType::Memory(_))' in exp_block:
-            exports.append(("memory", "memory"))
-        if '("wasos_init", EntityType::Func(' in exp_block:
-            exports.append(("wasos_init", "(i32, i32) -> ()"))
-        if '("wasos_frame", EntityType::Func(' in exp_block:
-            exports.append(("wasos_frame", "(i32) -> ()"))
+    if validate_path.is_file():
+        vtext = validate_path.read_text(encoding="utf-8")
+        exp_start = vtext.find("core_exports()")
+        if exp_start != -1:
+            exp_end = vtext.find("if !(has_memory", exp_start)
+            exp_block = (
+                vtext[exp_start:exp_end]
+                if exp_end != -1
+                else vtext[exp_start : exp_start + 1200]
+            )
+            if '("memory", EntityType::Memory(' in exp_block:
+                exports.append(("memory", "memory"))
+            if '("wasos_init", EntityType::Func(' in exp_block:
+                exports.append(("wasos_init", "(i32, i32) -> ()"))
+            if '("wasos_frame", EntityType::Func(' in exp_block:
+                exports.append(("wasos_frame", "(i32) -> ()"))
 
     return imports, exports
 
@@ -958,14 +974,14 @@ def render_context(root: Path, members: list[dict], providers: list[dict]) -> st
             )
     lines.append("")
 
-    # Contrato wasos_v0
-    imports, exports = parse_wasos_v0(root)
+    # Contrato wasos_v1
+    imports, exports = parse_wasos_v1(root)
     abi_label = (
-        "crates/wasos-worker/src/abi/"
-        if (root / "crates/wasos-worker/src/abi").is_dir()
-        else "crates/wasos-worker/src/abi.rs"
+        "crates/wasos-worker/src/abi/v1/"
+        if (root / "crates/wasos-worker/src/abi/v1").is_dir()
+        else "crates/wasos-worker/src/abi/"
     )
-    lines.append(f"## Contrato guest `wasos_v0` (`{abi_label}`)")
+    lines.append(f"## Contrato guest `wasos_v1` (`{abi_label}`)")
     lines.append("")
     if exports:
         exp_str = ", ".join(f"`{n}` `{sig}`" for n, sig in exports)

@@ -394,6 +394,18 @@ impl BlockReader {
         Ok(ResourceId(id))
     }
 
+    pub fn revoke_network_origin(&mut self, caller: SessionId, origin: &str) {
+        let ids: Vec<_> = self
+            .resources
+            .iter()
+            .filter(|(_, r)| r.owner == caller && r.uses_https && r.url.network_origin() == origin)
+            .map(|(&id, _)| ResourceId(id))
+            .collect();
+        for id in ids {
+            let _ = self.revoke_verified_resource(caller, id);
+        }
+    }
+
     pub fn revoke_verified_resource(
         &mut self,
         caller: SessionId,

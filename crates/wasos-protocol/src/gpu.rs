@@ -6,7 +6,7 @@ pub use caps::*;
 pub use commands::*;
 pub use limits::*;
 
-/// Flags de pipeline compatibles con `wasos_v0::gpu_create_pipeline`.
+/// Flags de pipeline compatibles con `wasos_v1::gpu_create`.
 pub const GPU_PIPELINE_FLAG_DEPTH_TEST: u32 = 1 << 0;
 pub const GPU_PIPELINE_FLAG_CULL_BACK: u32 = 1 << 1;
 pub const GPU_PIPELINE_FLAG_ALPHA_BLEND: u32 = 1 << 2;

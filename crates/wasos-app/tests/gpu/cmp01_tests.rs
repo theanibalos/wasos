@@ -64,17 +64,74 @@ fn cmp01_wgsl_compute_pipeline_and_readback() {
 
     let wat = format!(
         r#"(module
-        (import "wasos_v0" "gpu_create_buffer" (func $buf (param i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_write_buffer" (func $wbuf (param i32 i32 i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_read_buffer" (func $rbuf (param i32 i32 i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_create_bind_group" (func $bg (param i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_create_shader" (func $sh (param i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_create_compute_pipeline" (func $pl_cs (param i32 i32 i32 i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_submit" (func $sub (param i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_create" (func $gpu_create (param i32 i32 i32) (result i64)))
+        (import "wasos_v1" "gpu_write" (func $gpu_write (param i64 i64 i32 i32 i32 i32) (result i32)))
+        (import "wasos_v1" "gpu_submit" (func $sub (param i32 i32 i32) (result i64)))
+        (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+        (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
         (memory (export "memory") 1)
         (data (i32.const {in_p}) "{in_esc}")
         (data (i32.const {ent_p}) "{ent_esc}")
         (data (i32.const {sh_p}) "{sh_esc}")
+        (global $next_req (mut i64) (i64.const 1))
+        ;; 8192: SQ (64B), 8320: CQ (32B), 8448: desc
+        (func $buf (param $u i32) (param $sz i32) (result i32)
+            (i32.store (i32.const 8448) (local.get $u))
+            (i32.store (i32.const 8452) (local.get $sz))
+            (i32.wrap_i64 (call $gpu_create (i32.const 1) (i32.const 8448) (i32.const 8))))
+        (func $wbuf (param $h i32) (param $off i32) (param $ptr i32) (param $len i32) (result i32)
+            (call $gpu_write (i64.extend_i32_u (local.get $h)) (i64.extend_i32_u (local.get $off)) (local.get $ptr) (local.get $len) (i32.const 0) (i32.const 0)))
+        (func $rbuf (param $h i32) (param $off i32) (param $out_ptr i32) (param $out_cap i32) (result i32)
+            (local $req i64) (local $rc i32) (local $spins i32)
+            (local.set $req (global.get $next_req))
+            (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+            (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+            (i64.store (i32.const 8192) (local.get $req))
+            (i32.store16 (i32.const 8200) (i32.const 50))
+            (i64.store (i32.const 8208) (i64.extend_i32_u (local.get $h)))
+            (i64.store (i32.const 8216) (i64.extend_i32_u (local.get $off)))
+            (i32.store (i32.const 8248) (local.get $out_ptr))
+            (i32.store (i32.const 8252) (local.get $out_cap))
+            (local.set $rc (call $io_submit (i32.const 8192) (i32.const 1)))
+            (if (i32.lt_s (local.get $rc) (i32.const 0)) (then (return (local.get $rc))))
+            (block $got
+                (loop $wait
+                    (local.set $rc (call $io_poll (i32.const 8320) (i32.const 1)))
+                    (if (i32.lt_s (local.get $rc) (i32.const 0)) (then (return (local.get $rc))))
+                    (br_if $got (i32.gt_s (local.get $rc) (i32.const 0)))
+                    (local.set $spins (i32.add (local.get $spins) (i32.const 1)))
+                    (if (i32.ge_u (local.get $spins) (i32.const 100000)) (then (return (i32.const -5))))
+                    (br $wait)))
+            (i32.load (i32.const 8328)))
+        (func $bg (param $ptr i32) (param $cnt i32) (result i32)
+            (local $i i32) (local $src i32) (local $dst i32)
+            (memory.fill (i32.const 8448) (i32.const 0) (i32.add (i32.const 4) (i32.mul (local.get $cnt) (i32.const 20))))
+            (i32.store (i32.const 8448) (local.get $cnt))
+            (local.set $i (i32.const 0))
+            (block $done
+                (loop $lp
+                    (br_if $done (i32.ge_u (local.get $i) (local.get $cnt)))
+                    (local.set $src (i32.add (local.get $ptr) (i32.mul (local.get $i) (i32.const 12))))
+                    (local.set $dst (i32.add (i32.const 8452) (i32.mul (local.get $i) (i32.const 20))))
+                    (i32.store (local.get $dst) (i32.load (local.get $src)))
+                    (i32.store (i32.add (local.get $dst) (i32.const 4)) (i32.load (i32.add (local.get $src) (i32.const 4))))
+                    (i32.store (i32.add (local.get $dst) (i32.const 8)) (i32.load (i32.add (local.get $src) (i32.const 8))))
+                    (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                    (br $lp)))
+            (i32.wrap_i64 (call $gpu_create (i32.const 4) (i32.const 8448) (i32.add (i32.const 4) (i32.mul (local.get $cnt) (i32.const 20))))))
+        (func $sh (param $ptr i32) (param $len i32) (result i32)
+            (i32.wrap_i64 (call $gpu_create (i32.const 5) (local.get $ptr) (local.get $len))))
+        (func $pl_cs (param $sh i32) (param $ent_ptr i32) (param $ent_len i32) (param $bgs i32) (param $cnt i32) (result i32)
+            (local $ent_off i32)
+            (i32.store (i32.const 8448) (local.get $sh))
+            (i32.store (i32.const 8452) (local.get $ent_len))
+            (i32.store (i32.const 8456) (local.get $cnt))
+            (if (i32.gt_u (local.get $cnt) (i32.const 0))
+                (then (memory.copy (i32.const 8460) (local.get $bgs) (i32.mul (local.get $cnt) (i32.const 4)))))
+            (local.set $ent_off (i32.add (i32.const 8460) (i32.mul (local.get $cnt) (i32.const 4))))
+            (memory.copy (local.get $ent_off) (local.get $ent_ptr) (local.get $ent_len))
+            (i32.wrap_i64 (call $gpu_create (i32.const 9) (i32.const 8448)
+                (i32.add (i32.add (i32.const 12) (i32.mul (local.get $cnt) (i32.const 4))) (local.get $ent_len)))))
         (func (export "wasos_init") (param i32 i32)
             (local $in_b i32) (local $out_b i32) (local $sh_h i32) (local $bg_h i32) (local $cp i32)
             ;; Storage = 4, 16 bytes each
@@ -126,7 +183,7 @@ fn cmp01_wgsl_compute_pipeline_and_readback() {
             (i32.store (i32.const {c_z}) (i32.const 1))
             (i32.store8 (i32.const {c_b28}) (i32.const 16))
 
-            (if (call $sub (i32.const {cmd_p}) (i32.const 32)) (then unreachable))
+            (if (i32.wrap_i64 (call $sub (i32.const {cmd_p}) (i32.const 32) (i32.const 0))) (then unreachable))
             (if (call $rbuf (local.get $out_b) (i32.const 0) (i32.const {out_p}) (i32.const 16)) (then unreachable))
 
             ;; Verify [1,2,3,4] * 3 + 7 == [10,13,16,19]
@@ -332,7 +389,7 @@ fn cmp01_compute_oob_workgroup_timeout_and_crash_attack() {
     svc.close_session(s5);
     assert_eq!(svc.total_vram_bytes(), 0);
 
-    // Hostile WASM boundary attacks on wasos_v0::gpu_read_buffer.
+    // Hostile WASM boundary attacks on wasos_v1::io_submit (GpuReadBuffer).
     let host = wasos_app::boot_desktop().unwrap();
     let tab = host
         .open_tab(VerifiedOrigin::local("cmp01-atk").unwrap())
@@ -344,25 +401,53 @@ fn cmp01_compute_oob_workgroup_timeout_and_crash_attack() {
     host.activate_tab(tab).unwrap();
     let hostile_wasm = wat::parse_str(
         r#"(module
-        (import "wasos_v0" "gpu_create_buffer" (func $buf (param i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_read_buffer" (func $rbuf (param i32 i32 i32 i32) (result i32)))
-        (import "wasos_v0" "gpu_destroy" (func $del (param i32) (result i32)))
+        (import "wasos_v1" "gpu_create" (func $gpu_create (param i32 i32 i32) (result i64)))
+        (import "wasos_v1" "handle_close" (func $del (param i64) (result i32)))
+        (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+        (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
         (memory (export "memory") 1)
+        (global $next_req (mut i64) (i64.const 1))
+        (func $buf (param $u i32) (param $sz i32) (result i32)
+            (i32.store (i32.const 8448) (local.get $u))
+            (i32.store (i32.const 8452) (local.get $sz))
+            (i32.wrap_i64 (call $gpu_create (i32.const 1) (i32.const 8448) (i32.const 8))))
+        (func $rbuf (param $h i32) (param $off i32) (param $out_ptr i32) (param $out_cap i32) (result i32)
+            (local $req i64) (local $rc i32) (local $spins i32)
+            (local.set $req (global.get $next_req))
+            (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
+            (memory.fill (i32.const 8192) (i32.const 0) (i32.const 64))
+            (i64.store (i32.const 8192) (local.get $req))
+            (i32.store16 (i32.const 8200) (i32.const 50))
+            (i64.store (i32.const 8208) (i64.extend_i32_u (local.get $h)))
+            (i64.store (i32.const 8216) (i64.extend_i32_u (local.get $off)))
+            (i32.store (i32.const 8248) (local.get $out_ptr))
+            (i32.store (i32.const 8252) (local.get $out_cap))
+            (local.set $rc (call $io_submit (i32.const 8192) (i32.const 1)))
+            (if (i32.lt_s (local.get $rc) (i32.const 0)) (then (return (local.get $rc))))
+            (block $got
+                (loop $wait
+                    (local.set $rc (call $io_poll (i32.const 8320) (i32.const 1)))
+                    (if (i32.lt_s (local.get $rc) (i32.const 0)) (then (return (local.get $rc))))
+                    (br_if $got (i32.gt_s (local.get $rc) (i32.const 0)))
+                    (local.set $spins (i32.add (local.get $spins) (i32.const 1)))
+                    (if (i32.ge_u (local.get $spins) (i32.const 100000)) (then (return (i32.const -5))))
+                    (br $wait)))
+            (i32.load (i32.const 8328)))
         (func (export "wasos_init") (param i32 i32)
             (local $h i32)
             (local.set $h (call $buf (i32.const 4) (i32.const 16)))
             (if (i32.le_s (local.get $h) (i32.const 0)) (then unreachable))
-            ;; Negative dst_ptr -> -2
-            (if (i32.ne (call $rbuf (local.get $h) (i32.const 0) (i32.const -1) (i32.const 4)) (i32.const -2)) (then unreachable))
-            ;; OOB over 64 KiB page -> -2
-            (if (i32.ne (call $rbuf (local.get $h) (i32.const 0) (i32.const 65532) (i32.const 8)) (i32.const -2)) (then unreachable))
-            ;; start + len overflow -> -2
-            (if (i32.ne (call $rbuf (local.get $h) (i32.const 0) (i32.const 2147483647) (i32.const 4)) (i32.const -2)) (then unreachable))
-            ;; > GPU_MAX_READBACK_BYTES -> -4
+            ;; Negative dst_ptr -> -10 (MemoryFault)
+            (if (i32.ne (call $rbuf (local.get $h) (i32.const 0) (i32.const -1) (i32.const 4)) (i32.const -10)) (then unreachable))
+            ;; OOB over 64 KiB page -> -10 (MemoryFault)
+            (if (i32.ne (call $rbuf (local.get $h) (i32.const 0) (i32.const 65532) (i32.const 8)) (i32.const -10)) (then unreachable))
+            ;; start + len overflow -> -10 (MemoryFault)
+            (if (i32.ne (call $rbuf (local.get $h) (i32.const 0) (i32.const 2147483647) (i32.const 4)) (i32.const -10)) (then unreachable))
+            ;; > GPU_MAX_READBACK_BYTES -> -4 (QuotaExceeded)
             (if (i32.ne (call $rbuf (local.get $h) (i32.const 0) (i32.const 0) (i32.const 4194308)) (i32.const -4)) (then unreachable))
-            ;; Destroyed handle -> -5 (PermissionDenied from isolated host tracker)
-            (if (call $del (local.get $h)) (then unreachable))
-            (if (i32.ne (call $rbuf (local.get $h) (i32.const 0) (i32.const 0) (i32.const 4)) (i32.const -5)) (then unreachable))
+            ;; Destroyed handle -> -1 (InvalidArg, handle removed from session table)
+            (if (call $del (i64.extend_i32_u (local.get $h))) (then unreachable))
+            (if (i32.ne (call $rbuf (local.get $h) (i32.const 0) (i32.const 0) (i32.const 4)) (i32.const -1)) (then unreachable))
         )
         (func (export "wasos_frame") (param i32)))"#,
     )

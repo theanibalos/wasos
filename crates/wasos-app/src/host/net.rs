@@ -35,7 +35,19 @@ pub(crate) type AuthorizedOriginResolver = Box<
 
 #[allow(dead_code)]
 pub(crate) trait NetBackend {
-    fn authorized_origin_resolver(&self) -> AuthorizedOriginResolver;
+    fn panel_available(&self, s: SessionId) -> bool;
+    fn record_resource(&mut self, s: SessionId, url: &NetUrl, received: usize);
+    fn network_panel(&self, s: wasos_protocol::SessionId) -> Option<wasos_protocol::NetworkPanel>;
+    fn network_action(
+        &mut self,
+        s: wasos_protocol::SessionId,
+        action: wasos_protocol::NetworkAction,
+    ) -> bool;
+    fn network_notice(&mut self, s: wasos_protocol::SessionId) -> bool;
+    fn blocked(&self, s: wasos_protocol::SessionId, url: &wasos_protocol::NetUrl) -> bool;
+    fn enable_public(&mut self, session: SessionId, generation: NavGeneration);
+    fn public_enabled(&self, session: SessionId, generation: NavGeneration) -> bool;
+    fn authorized_origin_resolver(&self, public: bool) -> AuthorizedOriginResolver;
     fn allow_destination(
         &mut self,
         session: SessionId,
@@ -471,6 +483,11 @@ impl Host {
             return EgressMode::Standard;
         }
         self.revoke_streams(Some(session));
+        if mode != EgressMode::Standard
+            && let Some((_, backend)) = self.blocks.borrow_mut().as_mut()
+        {
+            backend.close_session(session);
+        }
         match mode {
             EgressMode::Standard => {
                 // Fail-closed: volver a modo estándar no restaura permisos previamente revocados
@@ -552,6 +569,9 @@ impl Host {
         origin: VerifiedOrigin,
         url: NetUrl,
     ) -> Result<crate::host::media::AuthorizedRangeOpener, wasos_protocol::MediaError> {
+        if self.network_blocked(session, &url) {
+            return Err(wasos_protocol::MediaError::WrongOwner);
+        }
         let mode = self.session_egress_mode(session);
         let resolve = self
             .net
@@ -559,7 +579,15 @@ impl Host {
             .as_ref()
             .ok_or(wasos_protocol::MediaError::Unavailable)?
             .1
-            .authorized_origin_resolver();
+            .authorized_origin_resolver(
+                self.public_enabled(
+                    session,
+                    self.current_nav_binding(session)
+                        .map_err(|_| wasos_protocol::MediaError::StaleGeneration)?
+                        .1,
+                ),
+            );
+        self.record_resource(session, &url, 0);
         let probe = self
             .https
             .borrow()
@@ -582,6 +610,41 @@ impl Host {
             }
             probe(addr, url, cancel).map_err(|_| wasos_protocol::MediaError::Unavailable)
         }))
+    }
+
+    /// Laboratorio RED01. Sólo el host activa la generación actual.
+    pub fn enable_public_network(&self, session: SessionId) -> Result<(), NetError> {
+        let (origin, generation) = self
+            .current_nav_binding(session)
+            .map_err(|_| NetError::UnauthorizedDestination)?;
+        if origin.is_local() || !self.session_egress_mode(session).allows_internet() {
+            return Err(NetError::UnauthorizedDestination);
+        }
+        let url = NetUrl::parse_https(origin.as_str())?;
+        if url.host() == "localhost"
+            || url
+                .host()
+                .parse()
+                .is_ok_and(|ip| !wasos_protocol::is_public_ip(ip))
+        {
+            return Err(NetError::BlockedDestination);
+        }
+        self.net
+            .borrow_mut()
+            .as_mut()
+            .ok_or(NetError::Unavailable)?
+            .1
+            .enable_public(session, generation);
+        Ok(())
+    }
+
+    pub(super) fn public_enabled(&self, session: SessionId, generation: NavGeneration) -> bool {
+        self.session_egress_mode(session).allows_internet()
+            && self
+                .net
+                .borrow()
+                .as_ref()
+                .is_some_and(|(_, b)| b.public_enabled(session, generation))
     }
 
     pub fn allow_net_destination(
@@ -609,7 +672,17 @@ impl Host {
     ) -> Result<bool, NetError> {
         let mut net = self.net.borrow_mut();
         let (_, backend) = net.as_mut().ok_or(NetError::Unavailable)?;
-        Ok(backend.revoke_destination(session, host, port))
+        let removed = backend.revoke_destination(session, host, port);
+        drop(net);
+        if self
+            .current_nav_binding(session)
+            .is_ok_and(|(_, g)| self.public_enabled(session, g))
+        {
+            // Sin lista persistente: una retirada explícita invalida la concesión amplia.
+            self.set_session_egress_mode(session, EgressMode::Airgap);
+            return Ok(true);
+        }
+        Ok(removed)
     }
 
     pub fn net_fetch(
@@ -909,5 +982,54 @@ impl Host {
         };
         backend.clear_all();
         self.kernel.borrow_mut().unregister(id)
+    }
+}
+
+impl Host {
+    pub fn network_panel_available(&self, s: SessionId) -> bool {
+        self.net
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, b)| b.panel_available(s))
+    }
+    pub(super) fn record_resource(&self, s: SessionId, url: &NetUrl, received: usize) {
+        if let Some((_, b)) = self.net.borrow_mut().as_mut() {
+            b.record_resource(s, url, received);
+        }
+    }
+    pub fn network_panel(&self, s: SessionId) -> Option<wasos_protocol::NetworkPanel> {
+        self.net.borrow().as_ref()?.1.network_panel(s)
+    }
+    pub fn network_action(&self, s: SessionId, action: wasos_protocol::NetworkAction) -> bool {
+        let revoke = match &action {
+            wasos_protocol::NetworkAction::Block(name, true) if name.starts_with("https://") => {
+                Some(name.clone())
+            }
+            _ => None,
+        };
+        let applied = self
+            .net
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|(_, b)| b.network_action(s, action));
+        if applied && let Some(name) = revoke {
+            if let Some((_, blocks)) = self.blocks.borrow_mut().as_mut() {
+                blocks.revoke_network_origin(s, &name);
+            }
+            self.revoke_remote_origin(Some(s), Some(&name));
+        }
+        applied
+    }
+    pub fn network_notice(&self, s: SessionId) -> bool {
+        self.net
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|(_, b)| b.network_notice(s))
+    }
+    pub(super) fn network_blocked(&self, s: SessionId, url: &NetUrl) -> bool {
+        self.net
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, b)| b.blocked(s, url))
     }
 }

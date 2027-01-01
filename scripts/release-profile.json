@@ -87,7 +87,7 @@
   },
   "mitigations": {
     "jit_and_process_isolation": [
-      "Sin WASI ambiental: lista blanca estricta wasos_v0",
+      "Sin WASI ambiental: lista blanca estricta wasos_v1",
       "Un subproceso independiente por pestaña/origen (proveedor 20, wasos-abi-process) sin fallback local en escritorio (UI02)",
       "Fuel acotado a 20_000_000 por frame y memoria lineal máxima de 8 MiB por defecto (configurable solo por el host)",
       "Activación de usuario controlada exclusivamente en el padre (TurnActivation consumible una vez por frame y sesión)"
@@ -194,7 +194,7 @@
       "control": "Enmarcado de 20 bytes, deadline absoluto O_NONBLOCK + poll, correlación única"
     },
     {
-      "route": "Puentes wasos_v0 BR01-BR09 en hijo aislado",
+      "route": "Puentes wasos_v1 BR01-BR09 en hijo aislado",
       "evidence": "docs/evidence/M31.md",
       "control": "Paridad IPC v2, limpieza ante trap/cierre/SIGKILL, cuotas por sesión y globales"
     },

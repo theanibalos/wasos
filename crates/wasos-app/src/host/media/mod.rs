@@ -2,6 +2,7 @@
 
 mod bridge;
 mod fixture;
+mod hls;
 mod http_range;
 mod images;
 pub mod ops;
@@ -189,6 +190,7 @@ pub(super) struct MediaPlaybackSlot {
     pub(super) guest_lease: Option<(MediaFrameLeaseId, MediaGeneration)>,
     pub(super) last_leased_pts_ms: Option<u64>,
     pub(super) next_guest_lease_id: u64,
+    hls: Option<Box<hls::Playlist>>,
     remote: Option<std::rc::Rc<std::cell::RefCell<streaming::RemoteStream>>>,
     pub(super) source_file: Option<wasos_protocol::FileHandle>,
 }
@@ -239,6 +241,11 @@ pub(in crate::host) struct MediaPlaybackState {
     pub(super) dirty_closes: Vec<MediaPlaybackSlot>,
     pub(super) dirty_opens: Vec<(u64, SessionId, NavGeneration, wasos_protocol::FileHandle)>,
     images: BTreeMap<u64, images::ImageJob>,
+    pub(super) direct_readers: Vec<(
+        SessionId,
+        String,
+        std::sync::Weak<std::sync::atomic::AtomicBool>,
+    )>,
     pub(super) dirty_url_opens: Vec<(u64, SessionId, NavGeneration, String)>,
     pub(super) dirty_seeks: Vec<u64>,
     pub(super) dirty_pauses: Vec<(u64, bool)>,
@@ -257,6 +264,7 @@ impl Default for MediaPlaybackState {
             open_handles: BTreeMap::new(),
             dirty_closes: Vec::new(),
             dirty_opens: Vec::new(),
+            direct_readers: Vec::new(),
             dirty_url_opens: Vec::new(),
             images: BTreeMap::new(),
             dirty_seeks: Vec::new(),

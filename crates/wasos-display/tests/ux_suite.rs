@@ -517,6 +517,8 @@ fn ux11_security_popover_controls_and_dismiss() {
         tab_vram_bytes: 7 * 1024 * 1024,
         origin_cache_bytes: 18 * 1024 * 1024,
         gpu_available: true,
+        network_available: false,
+        network_rows: None,
         gpu_rows: None,
     };
     let rgba = render_security_popover_rgba_default(
@@ -553,6 +555,20 @@ fn ux11_security_popover_controls_and_dismiss() {
     assert_eq!(
         spec.hit(800, 600, 68, x, y),
         SecurityPopoverHit::OpenGpuMenu
+    );
+    let mut network = SecurityPopoverSpec {
+        network_available: true,
+        ..spec.clone()
+    };
+    let nx = layout.rect.x + layout.gpu_btn.x - 26.0;
+    assert_eq!(
+        network.hit(800, 600, 68, nx, y),
+        SecurityPopoverHit::OpenNetworkMenu
+    );
+    network.network_rows = Some(vec!["Bloquear  https://a.example:443".into()]);
+    assert_eq!(
+        network.hit(800, 600, 68, x, layout.rect.y + 64.0),
+        SecurityPopoverHit::NetworkRow(0)
     );
     let menu = SecurityPopoverSpec {
         gpu_rows: Some(vec!["Actual · Automática".into(), "NVIDIA".into()]),

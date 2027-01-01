@@ -1,4 +1,4 @@
-//! Adaptador reutilizable `egui-wasos` sobre el contrato `wasos_v0` (`#![no_std]`).
+//! Controles propios de interfaz inmediata sobre `wasos_v1` (`#![no_std]`), sin depender de egui.
 //!
 //! Vive completamente del lado del guest (sin `eframe`, sin `wasm-bindgen`, sin WASI
 //! y sin acoplamiento al binario del host). Traduce entrada, reloj, primitivas GPU
@@ -6,24 +6,15 @@
 
 #![allow(dead_code)]
 
+#[path = "../abi_v1.rs"]
+mod abi_v1;
+
 pub mod abi {
-    #[link(wasm_import_module = "wasos_v1")]
-    unsafe extern "C" {
-        pub fn input_poll(out_ptr: i32) -> i32;
-        pub fn time_now_ms() -> i64;
-        pub fn log(ptr: i32, len: i32) -> i32;
-        pub fn gpu_create_buffer(usage: i32, size: i32) -> i32;
-        pub fn gpu_write_buffer(handle: i32, offset: i32, ptr: i32, len: i32) -> i32;
-        pub fn gpu_create_shader(ptr: i32, len: i32) -> i32;
-        pub fn gpu_create_pipeline(shader: i32, layout: i32, flags: i32) -> i32;
-        pub fn gpu_submit(ptr: i32, len: i32) -> i32;
-        pub fn gpu_destroy(handle: i32) -> i32;
-        pub fn fs_pick_open(rights: i32) -> i64;
-        pub fn fs_pick_poll() -> i64;
-        pub fn fs_pick_cancel() -> i32;
-        pub fn fs_read(handle: i64, offset: i64, out_ptr: i32, out_cap: i32) -> i32;
-        pub fn fs_close(handle: i64) -> i32;
-    }
+    pub use super::abi_v1::{
+        fs_close, fs_pick_cancel, fs_pick_open, fs_pick_poll, fs_read, gpu_create_buffer,
+        gpu_create_pipeline, gpu_create_shader, gpu_destroy, gpu_submit_v0 as gpu_submit,
+        gpu_write_buffer, input_poll, log, time_now_ms,
+    };
 
     pub fn log_str(msg: &str) {
         let bytes = msg.as_bytes();

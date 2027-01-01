@@ -191,21 +191,21 @@ mod gpu_attack_cases {
     fn gpu_invalid_shader_rejected_individually() {
         let (code, submitted, stats) = run_single_attack(
             r#"(module
-              (import "wasos_v0" "gpu_create_shader" (func $shader (param i32 i32) (result i32)))
-              (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+              (import "wasos_v1" "gpu_create" (func $gpu_create (param i32 i32 i32) (result i64)))
+              (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
               (memory (export "memory") 1)
               (data (i32.const 0) "not valid wgsl @@@")
               (data (i32.const 64) "-0")
               (func (export "wasos_init") (param i32 i32))
               (func (export "wasos_frame") (param i32)
                 (local $rc i32)
-                (local.set $rc (call $shader (i32.const 0) (i32.const 18)))
+                (local.set $rc (i32.wrap_i64 (call $gpu_create (i32.const 5) (i32.const 0) (i32.const 18))))
                 (i32.store8 (i32.const 65) (i32.add (i32.const 48) (i32.sub (i32.const 0) (local.get $rc))))
                 (drop (call $log (i32.const 64) (i32.const 2)))
               )
             )"#,
         );
-        assert_eq!(code, -3, "shader inválido debe devolver -3 (ShaderInvalid)");
+        assert_eq!(code, -1, "shader inválido debe devolver -1 (InvalidArg)");
         assert!(!submitted);
         assert_eq!(stats, zero_stats(), "no debe quedar reserva residual");
     }
@@ -214,14 +214,16 @@ mod gpu_attack_cases {
     fn gpu_oversized_buffer_rejected_by_quota() {
         let (code, submitted, stats) = run_single_attack(
             r#"(module
-              (import "wasos_v0" "gpu_create_buffer" (func $buf (param i32 i32) (result i32)))
-              (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+              (import "wasos_v1" "gpu_create" (func $gpu_create (param i32 i32 i32) (result i64)))
+              (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
               (memory (export "memory") 1)
               (data (i32.const 64) "-0")
               (func (export "wasos_init") (param i32 i32))
               (func (export "wasos_frame") (param i32)
                 (local $rc i32)
-                (local.set $rc (call $buf (i32.const 1) (i32.const 536870912)))
+                (i32.store (i32.const 0) (i32.const 1))
+                (i32.store (i32.const 4) (i32.const 536870912))
+                (local.set $rc (i32.wrap_i64 (call $gpu_create (i32.const 1) (i32.const 0) (i32.const 8))))
                 (i32.store8 (i32.const 65) (i32.add (i32.const 48) (i32.sub (i32.const 0) (local.get $rc))))
                 (drop (call $log (i32.const 64) (i32.const 2)))
               )
@@ -236,20 +238,28 @@ mod gpu_attack_cases {
     fn gpu_submit_oob_pointer_rejected_invalid_memory() {
         let (code, submitted, stats) = run_single_attack(
             r#"(module
-              (import "wasos_v0" "gpu_submit" (func $submit (param i32 i32) (result i32)))
-              (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+              (import "wasos_v1" "gpu_submit" (func $submit (param i32 i32 i32) (result i64)))
+              (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
               (memory (export "memory") 1)
-              (data (i32.const 64) "-0")
+              (data (i32.const 64) "-00")
               (func (export "wasos_init") (param i32 i32))
               (func (export "wasos_frame") (param i32)
                 (local $rc i32)
-                (local.set $rc (call $submit (i32.const 0x3ffffff0) (i32.const 64)))
-                (i32.store8 (i32.const 65) (i32.add (i32.const 48) (i32.sub (i32.const 0) (local.get $rc))))
-                (drop (call $log (i32.const 64) (i32.const 2)))
+                (local $abs i32)
+                (local.set $rc (i32.wrap_i64 (call $submit (i32.const 0x3ffffff0) (i32.const 64) (i32.const 0))))
+                (local.set $abs (i32.sub (i32.const 0) (local.get $rc)))
+                (if (i32.ge_s (local.get $abs) (i32.const 10))
+                    (then
+                        (i32.store8 (i32.const 65) (i32.add (i32.const 48) (i32.div_u (local.get $abs) (i32.const 10))))
+                        (i32.store8 (i32.const 66) (i32.add (i32.const 48) (i32.rem_u (local.get $abs) (i32.const 10))))
+                        (drop (call $log (i32.const 64) (i32.const 3))))
+                    (else
+                        (i32.store8 (i32.const 65) (i32.add (i32.const 48) (local.get $abs)))
+                        (drop (call $log (i32.const 64) (i32.const 2)))))
               )
             )"#,
         );
-        assert_eq!(code, -2, "puntero OOB debe devolver -2 (memoria inválida)");
+        assert_eq!(code, -10, "puntero OOB debe devolver -10 (MemoryFault)");
         assert!(!submitted);
         assert_eq!(stats, zero_stats(), "no debe quedar reserva residual");
     }
@@ -385,14 +395,12 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f }
         let white_u: Vec<u8> = [1.0_f32; 4].iter().flat_map(|v| v.to_le_bytes()).collect();
         let wasm = wat::parse_str(format!(
             r#"(module
-            (import "wasos_v0" "gpu_create_shader" (func $shader (param i32 i32) (result i32)))
-            (import "wasos_v0" "gpu_create_pipeline" (func $pipe (param i32 i32 i32) (result i32)))
-            (import "wasos_v0" "gpu_create_buffer" (func $buf (param i32 i32) (result i32)))
-            (import "wasos_v0" "gpu_write_buffer" (func $wbuf (param i32 i32 i32 i32) (result i32)))
-            (import "wasos_v0" "gpu_submit" (func $submit (param i32 i32) (result i32)))
+            (import "wasos_v1" "gpu_create" (func $gpu_create (param i32 i32 i32) (result i64)))
+            (import "wasos_v1" "gpu_write" (func $gpu_write (param i64 i64 i32 i32 i32 i32) (result i32)))
+            (import "wasos_v1" "gpu_submit" (func $submit (param i32 i32 i32) (result i64)))
             (memory (export "memory") 1)
             ;; 0..144 red_quad, 144..288 blue_quad, 288..336 green_line, 336..352 white_u
-            ;; 512.. wgsl_op, 1024.. wgsl_ha, 2048.. cmd buf (129B)
+            ;; 512.. wgsl_op, 1024.. wgsl_ha, 2048.. cmd buf (129B), 4096.. scratch
             (global $p_op (mut i32) (i32.const 0))
             (global $p_bl (mut i32) (i32.const 0))
             (global $p_ln (mut i32) (i32.const 0))
@@ -407,6 +415,19 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f }
             (data (i32.const 512) "{wgsl_op}")
             (data (i32.const 1024) "{wgsl_ha}")
             (func $ok (param i32) (if (local.get 0) (then unreachable)))
+            (func $shader (param $ptr i32) (param $len i32) (result i32)
+                (i32.wrap_i64 (call $gpu_create (i32.const 5) (local.get $ptr) (local.get $len))))
+            (func $pipe (param $sh i32) (param $lay i32) (param $fl i32) (result i32)
+                (i32.store (i32.const 4096) (local.get $sh))
+                (i32.store (i32.const 4100) (local.get $lay))
+                (i32.store (i32.const 4104) (local.get $fl))
+                (i32.wrap_i64 (call $gpu_create (i32.const 6) (i32.const 4096) (i32.const 12))))
+            (func $buf (param $u i32) (param $sz i32) (result i32)
+                (i32.store (i32.const 4096) (local.get $u))
+                (i32.store (i32.const 4100) (local.get $sz))
+                (i32.wrap_i64 (call $gpu_create (i32.const 1) (i32.const 4096) (i32.const 8))))
+            (func $wbuf (param $h i32) (param $off i32) (param $ptr i32) (param $len i32) (result i32)
+                (call $gpu_write (i64.extend_i32_u (local.get $h)) (i64.extend_i32_u (local.get $off)) (local.get $ptr) (local.get $len) (i32.const 0) (i32.const 0)))
             (func (export "wasos_init") (param i32 i32)
                 (local $s_op i32)
                 (local $s_ha i32)
@@ -473,7 +494,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f }
                 (i32.store (i32.const 2169) (i32.const 0x01000002))
                 (i32.store (i32.const 2173) (i32.const 0)))
             (func (export "wasos_frame") (param i32)
-                (call $ok (call $submit (i32.const 2045) (i32.const 132)))))"#,
+                (call $ok (i32.wrap_i64 (call $submit (i32.const 2045) (i32.const 132) (i32.const 0))))))"#,
             red_data = esc(&red_quad),
             blu_data = esc(&blue_quad),
             grn_data = esc(&green_line),
@@ -573,11 +594,9 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f }
 
         let atk_wasm = wat::parse_str(format!(
             r#"(module
-            (import "wasos_v0" "gpu_create_shader" (func $shader (param i32 i32) (result i32)))
-            (import "wasos_v0" "gpu_create_pipeline" (func $pipe (param i32 i32 i32) (result i32)))
-            (import "wasos_v0" "gpu_create_buffer" (func $buf (param i32 i32) (result i32)))
-            (import "wasos_v0" "gpu_write_buffer" (func $wbuf (param i32 i32 i32 i32) (result i32)))
-            (import "wasos_v0" "gpu_submit" (func $submit (param i32 i32) (result i32)))
+            (import "wasos_v1" "gpu_create" (func $gpu_create (param i32 i32 i32) (result i64)))
+            (import "wasos_v1" "gpu_write" (func $gpu_write (param i64 i64 i32 i32 i32 i32) (result i32)))
+            (import "wasos_v1" "gpu_submit" (func $submit (param i32 i32 i32) (result i64)))
             (memory (export "memory") 1)
             (data (i32.const 0) "{tri_data}")
             (data (i32.const 256) "{zero_w}")
@@ -586,6 +605,19 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f }
             (data (i32.const 448) "{off_target}")
             (data (i32.const 1024) "{wgsl}")
             (func $expect (param i32 i32) (if (i32.ne (local.get 0) (local.get 1)) (then unreachable)))
+            (func $shader (param $ptr i32) (param $len i32) (result i32)
+                (i32.wrap_i64 (call $gpu_create (i32.const 5) (local.get $ptr) (local.get $len))))
+            (func $pipe (param $sh i32) (param $lay i32) (param $fl i32) (result i32)
+                (i32.store (i32.const 4096) (local.get $sh))
+                (i32.store (i32.const 4100) (local.get $lay))
+                (i32.store (i32.const 4104) (local.get $fl))
+                (i32.wrap_i64 (call $gpu_create (i32.const 6) (i32.const 4096) (i32.const 12))))
+            (func $buf (param $u i32) (param $sz i32) (result i32)
+                (i32.store (i32.const 4096) (local.get $u))
+                (i32.store (i32.const 4100) (local.get $sz))
+                (i32.wrap_i64 (call $gpu_create (i32.const 1) (i32.const 4096) (i32.const 8))))
+            (func $wbuf (param $h i32) (param $off i32) (param $ptr i32) (param $len i32) (result i32)
+                (call $gpu_write (i64.extend_i32_u (local.get $h)) (i64.extend_i32_u (local.get $off)) (local.get $ptr) (local.get $len) (i32.const 0) (i32.const 0)))
             (func (export "wasos_init") (param i32 i32)
                 (local $sh i32)
                 (local $pl i32)
@@ -596,14 +628,14 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f }
                 (local.set $pl (call $pipe (local.get $sh) (i32.const 1) (i32.const 0)))
                 (local.set $vb (call $buf (i32.const 1) (i32.const 72)))
                 (call $expect (call $wbuf (local.get $vb) (i32.const 0) (i32.const 0) (i32.const 72)) (i32.const 0))
-                (call $expect (call $submit (i32.const 256) (i32.const {zw_len})) (i32.const -3))
-                (call $expect (call $submit (i32.const 320) (i32.const {ov_len})) (i32.const -3))
-                (call $expect (call $submit (i32.const 384) (i32.const {tw_len})) (i32.const -3))
+                (call $expect (i32.wrap_i64 (call $submit (i32.const 256) (i32.const {zw_len}) (i32.const 0))) (i32.const -1))
+                (call $expect (i32.wrap_i64 (call $submit (i32.const 320) (i32.const {ov_len}) (i32.const 0))) (i32.const -1))
+                (call $expect (i32.wrap_i64 (call $submit (i32.const 384) (i32.const {tw_len}) (i32.const 0))) (i32.const -1))
                 ;; Patch handles in off_target command stream (SetPipeline at +38, SetVertexBuffer at +47).
                 (i32.store (i32.const 486) (local.get $pl))
                 (i32.store (i32.const 495) (local.get $vb)))
             (func (export "wasos_frame") (param i32)
-                (call $expect (call $submit (i32.const 448) (i32.const {ot_len})) (i32.const 0))))"#,
+                (call $expect (i32.wrap_i64 (call $submit (i32.const 448) (i32.const {ot_len}) (i32.const 0))) (i32.const 0))))"#,
             tri_data = esc(&tri),
             zero_w = esc(&zero_w),
             overflow = esc(&overflow),
@@ -645,17 +677,28 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f }
         let white_u: Vec<u8> = [1.0_f32; 4].iter().flat_map(|v| v.to_le_bytes()).collect();
         let ok_wasm = wat::parse_str(format!(
             r#"(module
-            (import "wasos_v0" "gpu_create_shader" (func $shader (param i32 i32) (result i32)))
-            (import "wasos_v0" "gpu_create_pipeline" (func $pipe (param i32 i32 i32) (result i32)))
-            (import "wasos_v0" "gpu_create_buffer" (func $buf (param i32 i32) (result i32)))
-            (import "wasos_v0" "gpu_write_buffer" (func $wbuf (param i32 i32 i32 i32) (result i32)))
-            (import "wasos_v0" "gpu_submit" (func $submit (param i32 i32) (result i32)))
+            (import "wasos_v1" "gpu_create" (func $gpu_create (param i32 i32 i32) (result i64)))
+            (import "wasos_v1" "gpu_write" (func $gpu_write (param i64 i64 i32 i32 i32 i32) (result i32)))
+            (import "wasos_v1" "gpu_submit" (func $submit (param i32 i32 i32) (result i64)))
             (memory (export "memory") 1)
             (data (i32.const 0) "{grn_data}")
             (data (i32.const 160) "{u_data}")
             (data (i32.const 256) "{ok_cmds}")
             (data (i32.const 512) "{wgsl}")
             (func $ok (param i32) (if (local.get 0) (then unreachable)))
+            (func $shader (param $ptr i32) (param $len i32) (result i32)
+                (i32.wrap_i64 (call $gpu_create (i32.const 5) (local.get $ptr) (local.get $len))))
+            (func $pipe (param $sh i32) (param $lay i32) (param $fl i32) (result i32)
+                (i32.store (i32.const 4096) (local.get $sh))
+                (i32.store (i32.const 4100) (local.get $lay))
+                (i32.store (i32.const 4104) (local.get $fl))
+                (i32.wrap_i64 (call $gpu_create (i32.const 6) (i32.const 4096) (i32.const 12))))
+            (func $buf (param $u i32) (param $sz i32) (result i32)
+                (i32.store (i32.const 4096) (local.get $u))
+                (i32.store (i32.const 4100) (local.get $sz))
+                (i32.wrap_i64 (call $gpu_create (i32.const 1) (i32.const 4096) (i32.const 8))))
+            (func $wbuf (param $h i32) (param $off i32) (param $ptr i32) (param $len i32) (result i32)
+                (call $gpu_write (i64.extend_i32_u (local.get $h)) (i64.extend_i32_u (local.get $off)) (local.get $ptr) (local.get $len) (i32.const 0) (i32.const 0)))
             (func (export "wasos_init") (param i32 i32)
                 (local $sh i32)
                 (local $pl i32)
@@ -672,7 +715,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f }
                 (i32.store (i32.const 269) (local.get $pl))
                 (i32.store (i32.const 278) (local.get $vb)))
             (func (export "wasos_frame") (param i32)
-                (call $ok (call $submit (i32.const 256) (i32.const {ok_len})))))"#,
+                (call $ok (i32.wrap_i64 (call $submit (i32.const 256) (i32.const {ok_len}) (i32.const 0))))))"#,
             grn_data = esc(&green_quad),
             u_data = esc(&white_u),
             ok_cmds = esc(&ok_cmds),
@@ -884,10 +927,10 @@ mod sdk01_tests {
     fn egui_wasos_isolation_attack() {
         let bytes = include_bytes!("../../../www/egui_demo.wasm");
         let imports = wasm_imports(bytes);
-        assert!(!imports.is_empty(), "egui_demo.wasm debe importar wasos_v0");
+        assert!(!imports.is_empty(), "egui_demo.wasm debe importar wasos_v1");
         assert!(
-            imports.iter().all(|(m, _)| m == "wasos_v0"),
-            "imports fuera de wasos_v0 detectados: {imports:?}"
+            imports.iter().all(|(m, _)| m == "wasos_v1"),
+            "imports fuera de wasos_v1 detectados: {imports:?}"
         );
         assert!(imports.iter().any(|(_, n)| n == "input_poll"));
         assert!(imports.iter().any(|(_, n)| n == "gpu_submit"));
@@ -916,14 +959,23 @@ mod sdk01_tests {
             );
         }
 
-        // Un guest que llama fs_pick_open(0) sin gesto del usuario recibe -9 (denegado).
+        // Un guest que solicita IoOp::FsPickFile sin gesto del usuario recibe -2 (PermissionDenied).
         let ungestured_fs = wat::parse_str(
             r#"(module
-            (import "wasos_v0" "fs_pick_open" (func $pick (param i32) (result i64)))
+            (import "wasos_v1" "io_submit" (func $io_submit (param i32 i32) (result i32)))
+            (import "wasos_v1" "io_poll" (func $io_poll (param i32 i32) (result i32)))
             (memory (export "memory") 1)
             (func (export "wasos_init") (param i32 i32))
             (func (export "wasos_frame") (param i32)
-                (if (i64.ne (call $pick (i32.const 0)) (i64.const -9))
+                (memory.fill (i32.const 512) (i32.const 0) (i32.const 96))
+                (i64.store (i32.const 512) (i64.const 1))
+                (i32.store16 (i32.const 520) (i32.const 1))
+                (i64.store (i32.const 544) (i64.const 0))
+                (if (i32.ne (call $io_submit (i32.const 512) (i32.const 1)) (i32.const 1))
+                    (then unreachable))
+                (if (i32.ne (call $io_poll (i32.const 576) (i32.const 1)) (i32.const 1))
+                    (then unreachable))
+                (if (i32.ne (i32.load (i32.const 584)) (i32.const -2))
                     (then unreachable))))"#,
         )
         .unwrap();

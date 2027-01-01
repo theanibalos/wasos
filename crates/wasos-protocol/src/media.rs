@@ -7,7 +7,7 @@
 //! No cruzan punteros nativos ni rutas de archivo. Todas las longitudes y desplazamientos
 //! se comprueban antes de reservar o consumir salida.
 //!
-//! ## Firmas de control del guest previstas para `MED05` (`wasos_v0`, sin rutas ni píxeles)
+//! ## Firmas de control del guest previstas para `MED05` (`wasos_v1`, sin rutas ni píxeles)
 //!
 //! - `media_open(source_handle: i64) -> i64`: devuelve un identificador opaco `> 0` o un
 //!   código negativo `MEDIA_ABI_ERR_*`. Solo acepta una referencia concedida por el host.

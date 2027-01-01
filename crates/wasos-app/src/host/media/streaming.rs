@@ -10,7 +10,12 @@ use wasos_protocol::{
     EgressMode, FetchOriginPolicy, MediaError, NavGeneration, NetUrl, SessionId, VerifiedOrigin,
 };
 
-pub(super) fn authorize(
+#[cfg(test)]
+fn authorize(origin: &VerifiedOrigin, mode: EgressMode, raw: &str) -> Result<NetUrl, MediaError> {
+    authorize_url(false, origin, mode, raw)
+}
+pub(super) fn authorize_url(
+    public: bool,
     origin: &VerifiedOrigin,
     mode: EgressMode,
     raw: &str,
@@ -22,14 +27,15 @@ pub(super) fn authorize(
     if mode == EgressMode::LoopbackOnly && !crate::host::net::is_strict_loopback_net_url(&url) {
         return Err(MediaError::WrongOwner);
     }
-    FetchOriginPolicy::authorize(origin, &Default::default(), &url)
+    FetchOriginPolicy::authorize_resource(origin, &url, public)
         .map_err(|_| MediaError::WrongOwner)?;
     Ok(url)
 }
 
 pub(super) struct RemoteStream {
-    cancel: super::MediaReaderCancel,
-    handle: Box<dyn MediaStreamHandle>,
+    pub(super) destination: String,
+    pub(super) cancel: super::MediaReaderCancel,
+    pub(super) handle: Box<dyn MediaStreamHandle>,
 }
 
 impl Drop for RemoteStream {
@@ -86,9 +92,27 @@ impl Host {
             return Err(MediaError::StaleGeneration);
         }
         self.media_check_source_format(raw)?;
-        let url = authorize(&origin, self.session_egress_mode(session), raw)?;
+        let url = authorize_url(
+            self.public_enabled(session, current),
+            &origin,
+            self.session_egress_mode(session),
+            raw,
+        )?;
         let opener = self.prepare_authorized_range_opener(session, origin, url.clone())?;
         let cancel = super::MediaReaderCancel::new();
+        if self.network_panel_available(session) {
+            let mut pb = self.media_playback.borrow_mut();
+            pb.direct_readers
+                .retain(|(_, _, weak)| weak.strong_count() > 0);
+            if pb.direct_readers.len() >= 64 {
+                return Err(MediaError::Unavailable);
+            }
+            pb.direct_readers.push((
+                session,
+                url.network_origin(),
+                std::sync::Arc::downgrade(&cancel.as_atomic()),
+            ));
+        }
         let (source, _) = HttpRangeSource::open(opener, cancel.as_atomic())?;
         Ok((Box::new(source), cancel))
     }
@@ -106,8 +130,18 @@ impl Host {
         if current != generation || self.net.borrow().is_none() {
             return Err(MediaError::StaleGeneration);
         }
+        if raw.split('?').next().is_some_and(|p| p.ends_with(".m3u8"))
+            && self.public_enabled(session, current)
+        {
+            return self.begin_playlist(id, session, generation, raw);
+        }
         self.media_check_source_format(raw)?;
-        let url = authorize(&origin, self.session_egress_mode(session), raw)?;
+        let url = authorize_url(
+            self.public_enabled(session, current),
+            &origin,
+            self.session_egress_mode(session),
+            raw,
+        )?;
         let opener = self.prepare_authorized_range_opener(session, origin, url.clone())?;
         let cancel = super::MediaReaderCancel::new();
         let stopped = cancel.as_atomic();
@@ -134,6 +168,7 @@ impl Host {
             .filter(|s| s.owner == session && s.nav_generation == generation)
             .ok_or(MediaError::StaleGeneration)?;
         slot.remote = Some(std::rc::Rc::new(std::cell::RefCell::new(RemoteStream {
+            destination: url.network_origin(),
             cancel,
             handle,
         })));
@@ -141,15 +176,45 @@ impl Host {
     }
 
     pub(in crate::host) fn revoke_streams(&self, owner: Option<SessionId>) {
+        self.revoke_remote_origin(owner, None);
+    }
+
+    pub(in crate::host) fn revoke_remote_origin(
+        &self,
+        owner: Option<SessionId>,
+        origin: Option<&str>,
+    ) {
         let mut pb = self.media_playback.borrow_mut();
-        pb.dirty_url_opens
-            .retain(|(_, s, _, _)| owner.is_some_and(|id| id != *s));
-        let ids: Vec<_> = pb
-            .slots
-            .iter()
-            .filter(|(_, s)| s.remote.is_some() && owner.is_none_or(|id| id == s.owner))
-            .map(|(&id, _)| id)
-            .collect();
+        pb.revoke_readers(owner, origin);
+        let matches = |s: SessionId, dest: &str| {
+            owner.is_none_or(|id| id == s) && origin.is_none_or(|o| o == dest)
+        };
+        let mut ids = Vec::new();
+        pb.dirty_url_opens.retain(|(id, s, _, raw)| {
+            if owner.is_none_or(|o| o == *s)
+                && origin.is_none_or(|o| {
+                    NetUrl::parse_https(raw).is_ok_and(|url| url.network_origin() == o)
+                })
+            {
+                ids.push(*id);
+                false
+            } else {
+                true
+            }
+        });
+        ids.extend(
+            pb.slots
+                .iter()
+                .filter(|(_, s)| {
+                    s.hls.as_ref().is_some_and(|list| {
+                        owner.is_none_or(|o| o == s.owner) && list.matches(origin)
+                    }) || s
+                        .remote
+                        .as_ref()
+                        .is_some_and(|r| matches(s.owner, &r.borrow().destination))
+                })
+                .map(|(&id, _)| id),
+        );
         pb.open_handles.retain(|_, (_, id)| !ids.contains(id));
         let slots: Vec<_> = ids
             .into_iter()
@@ -159,6 +224,22 @@ impl Host {
         for slot in slots {
             self.release_playback_resources(slot);
         }
+    }
+}
+
+impl super::MediaPlaybackState {
+    pub(super) fn revoke_readers(&mut self, owner: Option<SessionId>, origin: Option<&str>) {
+        self.direct_readers.retain(|(s, dest, weak)| {
+            let Some(flag) = weak.upgrade() else {
+                return false;
+            };
+            if owner.is_none_or(|o| o == *s) && origin.is_none_or(|o| o == dest) {
+                flag.store(true, std::sync::atomic::Ordering::Release);
+                false
+            } else {
+                true
+            }
+        })
     }
 }
 

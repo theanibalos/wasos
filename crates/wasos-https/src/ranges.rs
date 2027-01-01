@@ -327,6 +327,9 @@ fn connect_range_conn(
     slice: Duration,
     cancel: &AtomicBool,
 ) -> Result<RangeConn, BlockError> {
+    if !addr.ip().is_loopback() && !crate::route::public(addr) {
+        return Err(TransportFailed);
+    }
     let tcp = TcpStream::connect_timeout(&addr, total_timeout).map_err(|_| {
         if cancel.load(Ordering::Acquire) {
             Cancelled
@@ -383,6 +386,9 @@ fn fetch_range_inner(
         let is_reused = reused.is_some();
         let mut conn = match reused {
             Some(mut c) => {
+                if !addr.ip().is_loopback() && !crate::route::public(addr) {
+                    return Err(TransportFailed);
+                }
                 if c.set_timeouts(slice).is_err() {
                     continue;
                 }

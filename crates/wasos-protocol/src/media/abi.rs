@@ -293,7 +293,7 @@ impl MediaAbiVideoPlanes {
     }
 }
 
-/// Frontera de control `wasos_v0` (`MED05`) sin rutas, URLs ni píxeles.
+/// Frontera de control `wasos_v1` (`MED05`) sin rutas, URLs ni píxeles.
 pub trait MediaAbiBridge {
     fn open(&mut self, session: SessionId, source_handle: u64) -> Result<u64, MediaError>;
     fn open_file(

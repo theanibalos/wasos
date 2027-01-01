@@ -24,7 +24,7 @@ pub fn run_desktop_profile(
     run_desktop_profile_with_gpu_adapter(path, fixture, storage, None, profile)
 }
 
-/// Valida un `.wasm` contra `wasos_v0`, ejecuta `wasos_init` y `frames` frames en modo
+/// Valida un `.wasm` contra `wasos_v1`, ejecuta `wasos_init` y `frames` frames en modo
 /// headless, e imprime tiempos por frame, logs y estadísticas GPU.
 pub fn run_check_wasm(path: &Path, frames: u32, compute_gpu: bool) -> ExitCode {
     #[cfg(all(
@@ -50,7 +50,7 @@ pub fn run_check_wasm(path: &Path, frames: u32, compute_gpu: bool) -> ExitCode {
             eprintln!("[check] ABI INVALIDA: {why}");
             return ExitCode::from(1);
         }
-        println!("[check] ABI OK (wasos_v0)");
+        println!("[check] ABI OK (wasos_v1)");
 
         let host = match super::boot_desktop() {
             Ok(h) => h,

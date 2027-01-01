@@ -7,7 +7,7 @@ use wasos_worker::ProcessAbiManager;
 fn wasi_lite_roundtrip_wasm() -> Vec<u8> {
     wat::parse_str(
             r#"(module
-                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
                 (import "wasi_snapshot_preview1" "clock_time_get" (func $clock (param i32 i64 i32) (result i32)))
                 (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
                 (import "wasi_snapshot_preview1" "random_get" (func $random_get (param i32 i32) (result i32)))
@@ -150,7 +150,7 @@ fn wasi_lite_roundtrip_wasm() -> Vec<u8> {
 fn wasi_lite_runtime_attack_wasm() -> Vec<u8> {
     wat::parse_str(
             r#"(module
-                (import "wasos_v0" "log" (func $log (param i32 i32) (result i32)))
+                (import "wasos_v1" "log" (func $log (param i32 i32) (result i32)))
                 (import "wasi_snapshot_preview1" "clock_time_get" (func $clock (param i32 i64 i32) (result i32)))
                 (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
                 (import "wasi_snapshot_preview1" "random_get" (func $random_get (param i32 i32) (result i32)))
@@ -500,13 +500,13 @@ fn random_get_process_without_wasi() {
         )
         .unwrap();
         let wasm=wat::parse_str(r#"(module
-        (import "wasos_v0" "random_get" (func $rand (param i32 i32) (result i32)))
+        (import "wasos_v1" "random_get" (func $rand (param i32 i32) (result i32)))
         (memory (export "memory") 1)
         (func (export "wasos_init") (param i32 i32))
         (func (export "wasos_frame") (param i32)
             (if (i32.ne (call $rand (i32.const 0) (i32.const 65536)) (i32.const 65536)) (then unreachable))
-            (if (i32.ne (call $rand (i32.const 0) (i32.const 65537)) (i32.const -1)) (then unreachable))
-            (if (i32.ne (call $rand (i32.const 65535) (i32.const 2)) (i32.const -2)) (then unreachable))))"#).unwrap();
+            (if (i32.ne (call $rand (i32.const 0) (i32.const 65537)) (i32.const -4)) (then unreachable))
+            (if (i32.ne (call $rand (i32.const 65535) (i32.const 2)) (i32.const -10)) (then unreachable))))"#).unwrap();
         let session = SessionId(803);
         let id = mgr.spawn(session, &wasm, 4, 4).unwrap();
         let report = mgr.step_frame(session, id, 16, 0, vec![]).unwrap();

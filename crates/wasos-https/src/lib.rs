@@ -1,5 +1,6 @@
 //! Cliente HTTP/1.1 sobre TLS real (`rustls` + `aws-lc-rs`) para WasOS.
 mod ranges;
+mod route;
 pub use ranges::{
     CachedRangeReader, OwnedRangeTransport, PinnedRangeTransport, RANGE_CACHE_BLOCK_BYTES,
     RANGE_CACHE_MAX_BLOCKS,
@@ -22,7 +23,7 @@ use std::time::Duration;
 use wasos_protocol::{
     BlockError, DownloadResult, FetchError, FetchLimits, FetchMethod, FetchRequest,
     FetchResponseMeta, FetchTransport, HttpsError, HttpsLimits, NetError, NetMethod, NetRequest,
-    NetResponse, NetTransport, NetUrl, Provider, SessionId, is_public_ip,
+    NetResponse, NetTransport, NetUrl, Provider, SessionId,
 };
 
 pub const HTTPS_PROVIDER_ID: u64 = 11;
@@ -114,6 +115,9 @@ impl HttpsClient {
         url: &NetUrl,
         connected: impl FnOnce(&TcpStream) -> Result<(), HttpsError>,
     ) -> Result<(u16, Option<String>, Option<String>, Vec<u8>), HttpsError> {
+        if !addr.ip().is_loopback() && !route::public(addr) {
+            return Err(HttpsError::TransportFailed);
+        }
         let server_name = ServerName::try_from(url.host().to_owned())
             .map_err(|_| HttpsError::InvalidCertificate)?;
         let timeout = Duration::from_millis(self.limits.timeout_ms);
@@ -675,7 +679,7 @@ impl FetchTransport for OwnedFetchTransport {
                 cancelled,
             )
         } else {
-            if !is_public_ip(resolved.ip()) {
+            if !crate::route::public(resolved) {
                 return Err(FetchError::BlockedDestination);
             }
             let refs: Vec<&[u8]> = self.trusted_cas.iter().map(Vec::as_slice).collect();

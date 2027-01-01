@@ -186,10 +186,13 @@ pub unsafe fn audio_close(handle: i64) -> i32 {
     unsafe { handle_close(handle) }
 }
 
+static LAST_PICK_REQ: AtomicU32 = AtomicU32::new(0);
+
 // --- FS / Storage / Clipboard ---
 pub unsafe fn fs_pick_open(rights: i32) -> i64 {
+    let req_id = next_req_id();
     let sq = encode_sq(
-        next_req_id(),
+        req_id,
         OP_FS_PICK_FILE,
         0,
         0,
@@ -208,6 +211,7 @@ pub unsafe fn fs_pick_open(rights: i32) -> i64 {
     let mut cq = [0u8; 32];
     let got = unsafe { io_poll(cq.as_mut_ptr() as i32, 1) };
     if got == 0 {
+        LAST_PICK_REQ.store(req_id as u32, Ordering::Relaxed);
         return 0;
     }
     if got < 0 {
@@ -215,6 +219,14 @@ pub unsafe fn fs_pick_open(rights: i32) -> i64 {
     }
     let (_id, st, val, _) = decode_cq(&cq);
     if st == 0 { val } else { st as i64 }
+}
+
+pub unsafe fn fs_pick_cancel() -> i32 {
+    let req = LAST_PICK_REQ.swap(0, Ordering::Relaxed);
+    if req == 0 {
+        return -3;
+    }
+    unsafe { io_cancel(req as i64) }
 }
 
 pub unsafe fn fs_pick_poll() -> i64 {
@@ -357,8 +369,21 @@ pub unsafe fn resource_info(index: i32, out_ptr: i32) -> i32 {
     if st == 0 { val as i32 } else { st }
 }
 
+const RES_SLOTS: usize = 4;
+const RES_SLOT_CAP: usize = 16 * 1024;
+static mut RES_STAGING: [[u8; RES_SLOT_CAP]; RES_SLOTS] = [[0; RES_SLOT_CAP]; RES_SLOTS];
+static mut RES_SLOT_REQ: [u64; RES_SLOTS] = [0; RES_SLOTS];
+static mut RES_SLOT_RESULT: [i32; RES_SLOTS] = [i32::MIN; RES_SLOTS];
+
 pub unsafe fn resource_read_start(res_id: i64, offset: i64, len: i32) -> i64 {
+    if len <= 0 || (len as usize) > RES_SLOT_CAP {
+        return -1;
+    }
+    let Some(slot) = (0..RES_SLOTS).find(|&i| unsafe { RES_SLOT_REQ[i] == 0 }) else {
+        return -4;
+    };
     let req_id = next_req_id();
+    let out_ptr = unsafe { RES_STAGING[slot].as_mut_ptr() as u32 };
     let sq = encode_sq(
         req_id,
         OP_RESOURCE_READ,
@@ -369,28 +394,69 @@ pub unsafe fn resource_read_start(res_id: i64, offset: i64, len: i32) -> i64 {
         0,
         0,
         0,
-        0,
-        0,
+        out_ptr,
+        len as u32,
     );
     let rc = unsafe { io_submit(sq.as_ptr() as i32, 1) };
     if rc < 0 {
         rc as i64
     } else {
+        unsafe {
+            RES_SLOT_REQ[slot] = req_id;
+            RES_SLOT_RESULT[slot] = i32::MIN;
+        }
         req_id as i64
     }
 }
 
-pub unsafe fn resource_read_poll(_req_id: i64, _out_ptr: i32, _out_cap: i32) -> i32 {
+pub unsafe fn resource_read_poll(req_id: i64, out_ptr: i32, out_cap: i32) -> i32 {
+    let target = req_id as u64;
+    let Some(slot) = (0..RES_SLOTS).find(|&i| unsafe { RES_SLOT_REQ[i] == target }) else {
+        return -3;
+    };
     let mut cq = [0u8; 32];
-    let got = unsafe { io_poll(cq.as_mut_ptr() as i32, 1) };
-    if got <= 0 {
-        return got;
+    for _ in 0..RES_SLOTS {
+        if unsafe { io_poll(cq.as_mut_ptr() as i32, 1) } <= 0 {
+            break;
+        }
+        let (cid, st, val, _) = decode_cq(&cq);
+        if let Some(j) = (0..RES_SLOTS).find(|&j| unsafe { RES_SLOT_REQ[j] == cid }) {
+            unsafe {
+                RES_SLOT_RESULT[j] = if st == 0 { val as i32 } else { st };
+            }
+        }
     }
-    let (_id, st, val, _) = decode_cq(&cq);
-    if st == 0 { val as i32 } else { st }
+    let res = unsafe { RES_SLOT_RESULT[slot] };
+    if res == i32::MIN {
+        return 0;
+    }
+    if res > 0 {
+        if out_cap < res {
+            return -1;
+        }
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                RES_STAGING[slot].as_ptr(),
+                out_ptr as *mut u8,
+                res as usize,
+            );
+        }
+    }
+    unsafe {
+        RES_SLOT_REQ[slot] = 0;
+        RES_SLOT_RESULT[slot] = i32::MIN;
+    }
+    res
 }
 
 pub unsafe fn resource_read_cancel(req_id: i64) -> i32 {
+    let target = req_id as u64;
+    if let Some(i) = (0..RES_SLOTS).find(|&i| unsafe { RES_SLOT_REQ[i] == target }) {
+        unsafe {
+            RES_SLOT_REQ[i] = 0;
+            RES_SLOT_RESULT[i] = i32::MIN;
+        }
+    }
     unsafe { io_cancel(req_id) }
 }
 
@@ -407,7 +473,7 @@ pub unsafe fn gpu_write_buffer(handle: i32, offset: i32, ptr: i32, len: i32) -> 
 }
 
 pub unsafe fn gpu_read_buffer(handle: i32, offset: i32, out_ptr: i32, len: i32) -> i32 {
-    let (st, val, _) = unsafe {
+    let (st, _val, _) = unsafe {
         io_exec_sync(
             OP_GPU_READ_BUFFER,
             0,
@@ -421,7 +487,7 @@ pub unsafe fn gpu_read_buffer(handle: i32, offset: i32, out_ptr: i32, len: i32) 
             len,
         )
     };
-    if st == 0 { val as i32 } else { st }
+    if st == 0 { 0 } else { st }
 }
 
 pub unsafe fn gpu_upload_from_file(
@@ -431,7 +497,7 @@ pub unsafe fn gpu_upload_from_file(
     gpu_offset: i32,
     len: i32,
 ) -> i32 {
-    let (st, val, _) = unsafe {
+    let (st, _val, _) = unsafe {
         io_exec_sync(
             OP_GPU_UPLOAD_FROM_FILE,
             0,
@@ -445,7 +511,7 @@ pub unsafe fn gpu_upload_from_file(
             0,
         )
     };
-    if st == 0 { val as i32 } else { st }
+    if st == 0 { 0 } else { st }
 }
 
 pub unsafe fn gpu_create_texture(w: i32, h: i32, fmt: i32) -> i32 {

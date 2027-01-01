@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use wasos_protocol::{
     HttpsLimits, WsConnection, WsError, WsLimits, WsMessage, WsMessageKind, WsTransport, WsUrl,
-    is_public_ip,
 };
 
 const WS_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -167,7 +166,7 @@ impl WsTransport for OwnedWsTransport {
                 ws_limits.max_message_bytes,
             )))
         } else {
-            if !is_public_ip(resolved.ip()) {
+            if !crate::route::public(resolved) {
                 return Err(WsError::BlockedDestination);
             }
             let refs: Vec<&[u8]> = self.trusted_cas.iter().map(Vec::as_slice).collect();

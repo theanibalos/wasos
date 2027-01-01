@@ -64,5 +64,5 @@ Diseño de la nueva ABI `wasos_v1` para sustituir a `wasos_v0` (83 imports está
 - [x] **ABI1-08 · Recompilar apps y fixtures**. Recompilar todos los módulos `.wasm` de prueba y validar paridad funcional.
 
 ### Fase 4 · Retirada de `wasos_v0` y puerta completa
-- [ ] **ABI1-09 · Retirar `wasos_v0` (cero legacy)**. Eliminar el validador y dispatch antiguo de `wasos_v0`.
-- [ ] **ABI1-10 · Verificación completa**. Ejecutar `./dev --remote gate`, `test-ai-context.py`, `test-docs.py` y actualizar `AI_CONTEXT.md` y `SECURITY.md`.
+- [x] **ABI1-09 · Retirar `wasos_v0` (cero legacy)**. Eliminar el validador y dispatch antiguo de `wasos_v0`.
+- [x] **ABI1-10 · Verificación completa**. Ejecutar `./dev --remote gate`, `test-ai-context.py`, `test-docs.py` y actualizar `AI_CONTEXT.md` y `SECURITY.md`.

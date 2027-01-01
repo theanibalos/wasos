@@ -363,7 +363,7 @@ pub trait ClipboardBridge {
 pub const GAMEPAD_STATE_BYTES: usize = 24;
 pub const GAMEPAD_TABLE_BYTES: usize = (MAX_GAMEPAD_INDEX as usize + 1) * GAMEPAD_STATE_BYTES;
 
-/// Instantánea del estado de un mando por frame (`gamepad_state` en `wasos_v0`).
+/// Instantánea del estado de un mando por frame (`gamepad_state` en `wasos_v1`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GamepadSnapshot {
     pub connected: bool,

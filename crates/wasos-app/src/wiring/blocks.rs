@@ -184,6 +184,11 @@ impl crate::BlocksBackend for BlocksAdapter {
         )
     }
 
+    fn revoke_network_origin(&mut self, caller: wasos_protocol::SessionId, origin: &str) {
+        self.inner
+            .borrow_mut()
+            .revoke_network_origin(caller, origin);
+    }
     fn revoke_verified_resource(
         &mut self,
         caller: wasos_protocol::SessionId,

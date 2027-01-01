@@ -1,4 +1,5 @@
-use super::super::{AbiInstance, AbiVersion, EpochTicker, ValidatedAbiModule};
+use super::super::validate::AbiVersion;
+use super::super::{AbiInstance, EpochTicker, ValidatedAbiModule};
 use std::collections::BTreeMap;
 use wasos_abi::{
     ABI_V1_MODULE, AbiStatus, CQ_ENTRY_BYTES, CqEntry, GpuCreateKind, IoOp, MAX_IO_BATCH,
@@ -718,6 +719,13 @@ fn abi_v1_handle_table_gpu_and_media_ctrl_valid_and_adversarial() {
     let mut cdesc = [0u8; 12];
     cdesc[8..12].copy_from_slice(&16u32.to_le_bytes());
     mem.write(&mut inst.store, 2100, &cdesc).unwrap();
+    // Valid GPU batch header version byte at 2300.
+    mem.write(
+        &mut inst.store,
+        2300,
+        &[wasos_protocol::GPU_BATCH_VERSION, 0, 0, 0],
+    )
+    .unwrap();
     // SQ MediaOpenFile with raw handle 5
     let sq_media = SqEntry {
         req_id: 7,

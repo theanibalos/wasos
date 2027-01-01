@@ -10,3 +10,6 @@ wasos-abi = { path = "../../crates/wasos-abi" }
 
 [lib]
 path = "src/lib.rs"
+
+[features]
+threads = []
