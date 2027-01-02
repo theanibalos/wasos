@@ -322,6 +322,14 @@ fn fetch_driver_wasm(url_a: &str, url_b: &str, body: &str) -> Vec<u8> {
                     (call $emit_i64 (i64.extend_i32_s (call $fetch_poll (global.get $id_c))))
                     (return)
                 ))
+                (if (i32.eq (local.get $cmd) (i32.const 12)) (then
+                    (call $emit_i64 (call $fetch_start (i32.const 3) (i32.const 512) (i32.const {lb}) (i32.const 1024) (i32.const 2097153) (i32.const 2048) (i32.const 2048)))
+                    (return)
+                ))
+                (if (i32.eq (local.get $cmd) (i32.const 13)) (then
+                    (call $emit_i64 (call $fetch_start (i32.const 3) (i32.const 512) (i32.const {lb}) (i32.const -1) (i32.const 16) (i32.const 2048) (i32.const 2048)))
+                    (return)
+                ))
             )
         )"#,
         la = url_a.len(),
@@ -630,6 +638,25 @@ fn wasm_fetch_quota_ssrf_and_stale_gen_attack() {
     host.allow_net_destination(s2_id, "api.example", 443)
         .unwrap();
     let inst_s2 = host.spawn_abi_app(s2_id, &slow_wasm, 64, 64).unwrap();
+    // Adversarial body packing in `arg1`: > FETCH_MAX_BODY_BYTES -> QuotaExceeded (-4), OOB ptr -> MemoryFault (-10).
+    assert_eq!(
+        parse_i64_hex(
+            &host
+                .step_abi_app(s2_id, inst_s2, 12, 10, Vec::new())
+                .unwrap()
+                .logs[0]
+        ),
+        wasos_abi::AbiStatus::QuotaExceeded.as_i32() as i64
+    );
+    assert_eq!(
+        parse_i64_hex(
+            &host
+                .step_abi_app(s2_id, inst_s2, 13, 10, Vec::new())
+                .unwrap()
+                .logs[0]
+        ),
+        wasos_abi::AbiStatus::MemoryFault.as_i32() as i64
+    );
     // Cmd 9 polls id=1 on s2 (per-instance v1_io); returns 0 (no leak of s1) and cmd 10 cancel -> NotFound (-3).
     let steal_poll = parse_i64_hex(
         &host

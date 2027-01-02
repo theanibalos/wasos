@@ -31,6 +31,28 @@ def _load_required_binaries(profile_path: Path) -> tuple[str, ...]:
 
 REQUIRED_BINARIES = _load_required_binaries(DEFAULT_PROFILE)
 REQUIRED_FILES = ("LICENSE", "run-wasos.sh")
+VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
+MAX_TAR_MEMBERS = 64
+MAX_TAR_EXTRACT_BYTES = 512 * 1024 * 1024
+
+
+def is_valid_version(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and VERSION_RE.fullmatch(value) is not None
+        and ".." not in value
+    )
+
+
+def is_safe_manifest_filename(name: object) -> bool:
+    return (
+        isinstance(name, str)
+        and bool(name)
+        and name not in (".", "..")
+        and "/" not in name
+        and "\\" not in name
+        and "\x00" not in name
+    )
 
 
 def sha256_file(path: Path) -> tuple[str, int]:
@@ -55,13 +77,18 @@ def is_valid_sha256(value: object) -> bool:
     )
 
 
-def verify_tarball_checksum(tarball: Path, sums_path: Path) -> list[str]:
-    if not sums_path.is_file():
-        return [f"MISSING_SUMS: {sums_path}"]
-    actual_sha, _ = sha256_file(tarball)
-    expected_name = tarball.name
+def verify_tarball_checksum_bytes(
+    actual_sha: str,
+    expected_name: str,
+    sums_bytes: bytes,
+    sums_name: str,
+) -> list[str]:
+    try:
+        text = sums_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        return [f"INVALID_SUMS: {exc}"]
     matched = None
-    for raw_line in sums_path.read_text(encoding="utf-8").splitlines():
+    for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line:
             continue
@@ -73,10 +100,22 @@ def verify_tarball_checksum(tarball: Path, sums_path: Path) -> list[str]:
             matched = digest
             break
     if matched is None:
-        return [f"MISSING_TARBALL_SUM: {expected_name} no figura en {sums_path.name}"]
+        return [f"MISSING_TARBALL_SUM: {expected_name} no figura en {sums_name}"]
     if matched != actual_sha:
         return [f"TARBALL_SUM_MISMATCH: esperado={matched} actual={actual_sha}"]
     return []
+
+
+def verify_tarball_checksum(tarball: Path, sums_path: Path) -> list[str]:
+    if not sums_path.is_file():
+        return [f"MISSING_SUMS: {sums_path}"]
+    actual_sha, _ = sha256_file(tarball)
+    return verify_tarball_checksum_bytes(
+        actual_sha=actual_sha,
+        expected_name=tarball.name,
+        sums_bytes=sums_path.read_bytes(),
+        sums_name=sums_path.name,
+    )
 
 
 def safe_extract_tar(tarball: Path, dest: Path) -> tuple[Path | None, list[str]]:
@@ -94,6 +133,9 @@ def safe_extract_tar(tarball: Path, dest: Path) -> tuple[Path | None, list[str]]
         members = tf.getmembers()
         if not members:
             return None, ["EMPTY_TARBALL"]
+        if len(members) > MAX_TAR_MEMBERS:
+            return None, [f"TOO_MANY_TAR_MEMBERS: {len(members)}"]
+        total_bytes = 0
         for member in members:
             raw_name = member.name
             if "\\" in raw_name or "\x00" in raw_name:
@@ -150,10 +192,17 @@ def safe_extract_tar(tarball: Path, dest: Path) -> tuple[Path | None, list[str]]
                     reasons.append(f"UNREADABLE_MEMBER: {member.name}")
                     return None, reasons
                 with src, target.open("wb") as out:
+                    if member.size < 0:
+                        reasons.append("TAR_SIZE_LIMIT_EXCEEDED")
+                        return None, reasons
                     while True:
                         chunk = src.read(65536)
                         if not chunk:
                             break
+                        total_bytes += len(chunk)
+                        if total_bytes > MAX_TAR_EXTRACT_BYTES:
+                            reasons.append("TAR_SIZE_LIMIT_EXCEEDED")
+                            return None, reasons
                         out.write(chunk)
                 mode = member.mode & 0o755
                 os.chmod(target, mode)
@@ -205,6 +254,37 @@ def verify_sums_signature(
     return []
 
 
+def verify_sums_signature_bytes(
+    sums_bytes: bytes,
+    sig_path: Path | None,
+    pubkey_path: Path | None,
+    work_dir: Path,
+) -> list[str]:
+    tmp_sums = work_dir / ".verify-sums.tmp"
+    try:
+        tmp_sums.write_bytes(sums_bytes)
+        return verify_sums_signature(tmp_sums, sig_path, pubkey_path)
+    except OSError as exc:
+        return [f"SIGNATURE_VERIFY_ERROR: {exc}"]
+    finally:
+        try:
+            tmp_sums.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _copy_tarball_and_sha256(src: Path, dst: Path) -> str:
+    digest = hashlib.sha256()
+    with src.open("rb") as inp, dst.open("wb") as out:
+        while True:
+            chunk = inp.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+            out.write(chunk)
+    return digest.hexdigest()
+
+
 def verify_package(
     tarball: Path,
     profile_path: Path,
@@ -214,6 +294,7 @@ def verify_package(
     sig_path: Path | None = None,
     pubkey_path: Path | None = None,
     require_signature: bool = False,
+    extract_to: Path | None = None,
 ) -> dict:
     reasons: list[str] = []
     if not tarball.is_file():
@@ -227,19 +308,6 @@ def verify_package(
 
     signature_verified = False
     check_signature = require_signature or pubkey_path is not None or sig_path is not None
-    if check_signature:
-        if sums_path is None:
-            reasons.append("MISSING_SUMS: se requiere SHA256SUMS.txt para verificar la firma")
-        else:
-            effective_sig = sig_path if sig_path is not None else Path(f"{sums_path}.sig")
-            sig_reasons = verify_sums_signature(sums_path, effective_sig, pubkey_path)
-            if sig_reasons:
-                reasons.extend(sig_reasons)
-            else:
-                signature_verified = True
-
-    if sums_path is not None:
-        reasons.extend(verify_tarball_checksum(tarball, sums_path))
 
     result: dict = {
         "schema_version": 1,
@@ -253,11 +321,68 @@ def verify_package(
         "provider_ids": None,
         "reasons": reasons,
     }
-    if reasons:
-        return result
 
-    with tempfile.TemporaryDirectory(prefix="wasos-rel03-") as tmp:
-        pkg_dir, extract_reasons = safe_extract_tar(tarball, Path(tmp))
+    tmp_ctx: tempfile.TemporaryDirectory[str] | None = None
+    if extract_to is not None:
+        extract_to.mkdir(parents=True, exist_ok=True)
+        work_dir = extract_to.resolve()
+    else:
+        tmp_ctx = tempfile.TemporaryDirectory(prefix="wasos-rel03-")
+        work_dir = Path(tmp_ctx.name).resolve()
+
+    pkg_dir: Path | None = None
+    private_tarball = work_dir / ".verify-tarball.tmp.tar.gz"
+    try:
+        sums_bytes: bytes | None = None
+        if sums_path is not None:
+            if not sums_path.is_file():
+                reasons.append(f"MISSING_SUMS: {sums_path}")
+            else:
+                try:
+                    sums_bytes = sums_path.read_bytes()
+                except OSError as exc:
+                    reasons.append(f"MISSING_SUMS: {exc}")
+
+        if check_signature:
+            if sums_path is None:
+                reasons.append("MISSING_SUMS: se requiere SHA256SUMS.txt para verificar la firma")
+            elif sums_bytes is not None:
+                effective_sig = sig_path if sig_path is not None else Path(f"{sums_path}.sig")
+                sig_reasons = verify_sums_signature_bytes(
+                    sums_bytes, effective_sig, pubkey_path, work_dir
+                )
+                if sig_reasons:
+                    reasons.extend(sig_reasons)
+                else:
+                    signature_verified = True
+                    result["signature_verified"] = True
+
+        if reasons:
+            return result
+
+        try:
+            actual_sha = _copy_tarball_and_sha256(tarball, private_tarball)
+        except OSError as exc:
+            reasons.append(f"INVALID_TARBALL: {exc}")
+            return result
+
+        if sums_bytes is not None and sums_path is not None:
+            reasons.extend(
+                verify_tarball_checksum_bytes(
+                    actual_sha=actual_sha,
+                    expected_name=tarball.name,
+                    sums_bytes=sums_bytes,
+                    sums_name=sums_path.name,
+                )
+            )
+            if reasons:
+                return result
+
+        pkg_dir, extract_reasons = safe_extract_tar(private_tarball, work_dir)
+        try:
+            private_tarball.unlink(missing_ok=True)
+        except OSError:
+            pass
         reasons.extend(extract_reasons)
         if pkg_dir is None or reasons:
             return result
@@ -277,6 +402,12 @@ def verify_package(
         version = manifest.get("version")
         if not isinstance(version, str) or not version.strip():
             reasons.append("MISSING_MANIFEST_VERSION")
+        elif not is_valid_version(version):
+            reasons.append(f"INVALID_MANIFEST_VERSION: {version!r}")
+        elif pkg_dir.name != f"wasos-{version}-linux-x86_64":
+            reasons.append(
+                f"VERSION_ROOT_MISMATCH: esperado=wasos-{version}-linux-x86_64 actual={pkg_dir.name}"
+            )
         result["version"] = version
 
         profile_id = manifest.get("profile_id")
@@ -333,20 +464,23 @@ def verify_package(
                 reasons.append(f"MISSING_MANIFEST_FILE_ENTRY: {req_file}")
 
         expected_entries = set(binaries.keys()) | set(files.keys()) | {"manifest.json"}
-        actual_entries = set()
         for entry in pkg_dir.iterdir():
             rel = entry.name
             if entry.is_dir():
                 reasons.append(f"UNEXPECTED_DIRECTORY: {rel}")
                 continue
-            actual_entries.add(rel)
             if rel not in expected_entries:
                 mode = entry.stat().st_mode
                 if mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH):
                     reasons.append(f"UNEXPECTED_EXECUTABLE: {rel}")
+                else:
+                    reasons.append(f"UNEXPECTED_FILE: {rel}")
 
         for section_name, section in (("binaries", binaries), ("files", files)):
             for rel, meta in section.items():
+                if not is_safe_manifest_filename(rel):
+                    reasons.append(f"UNSAFE_MANIFEST_ENTRY: {section_name}.{rel}")
+                    continue
                 if not isinstance(meta, dict):
                     reasons.append(f"INVALID_HASH_ENTRY: {section_name}.{rel}")
                     continue
@@ -403,9 +537,21 @@ def verify_package(
                 f"DESKTOP_PROFILE_MISMATCH: esperado={expected_desktop_ids!r} actual={actual_ids!r}"
             )
 
-    if not reasons:
-        result["status"] = "PASS"
-    return result
+        if not reasons:
+            result["status"] = "PASS"
+            if extract_to is not None:
+                result["extracted_dir"] = str(pkg_dir)
+        return result
+    finally:
+        try:
+            private_tarball.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if extract_to is not None and result["status"] != "PASS" and pkg_dir is not None:
+            import shutil
+            shutil.rmtree(pkg_dir, ignore_errors=True)
+        if tmp_ctx is not None:
+            tmp_ctx.cleanup()
 
 
 def main() -> int:

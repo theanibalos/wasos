@@ -1652,6 +1652,247 @@ fn rel08_mixed_binaries_auto_recovery_attack() {
 }
 
 #[test]
+fn rel08_security_hardening_attacks() {
+    let root = repo_root();
+    let tmp = make_temp_dir("rel08-sec-hardening");
+    let bins = tmp.join("bins");
+    let dist_prev = tmp.join("dist-prev");
+    let dist_next = tmp.join("dist-next");
+    let prefix = tmp.join("prefix");
+    std::fs::create_dir_all(&bins).unwrap();
+    prepare_package_bins(&bins);
+
+    let (priv_key, pub_key) = generate_ed25519_keypair(&tmp, "rel08-sec");
+    let prev_tar = package_version_fast(&root, "v0.2.1-prev", &bins, &dist_prev);
+    let next_tar = package_version_fast(&root, "v0.2.2-next", &bins, &dist_next);
+    sign_sums(&priv_key, &dist_prev.join("SHA256SUMS.txt"));
+    sign_sums(&priv_key, &dist_next.join("SHA256SUMS.txt"));
+
+    let verifier = root.join("scripts/verify-release-package.py");
+    let installer = root.join("scripts/install-release.py");
+    let profile = root.join("scripts/release-profile.json");
+
+    // Helper: repacks tarball after running Python snippet against the extracted pkg_dir.
+    let repack = |src_tar: &Path, dst_tar: &Path, py_mut: &str| {
+        let script = r#"
+import pathlib, shutil, sys, tarfile, tempfile
+src, dst, code = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+with tempfile.TemporaryDirectory() as td:
+    td = pathlib.Path(td)
+    with tarfile.open(src, "r:gz") as tf:
+        tf.extractall(td)
+    pkg = next(p for p in td.iterdir() if p.is_dir())
+    exec(code, {"pkg": pkg, "pathlib": pathlib})
+    with tarfile.open(dst, "w:gz") as tf:
+        tf.add(pkg, arcname=pkg.name)
+"#;
+        let st = Command::new("python3")
+            .args(["-c", script])
+            .arg(src_tar)
+            .arg(dst_tar)
+            .arg(py_mut)
+            .status()
+            .expect("repack tarball");
+        assert!(st.success(), "repack falló");
+    };
+
+    // 1. Archivo inesperado sin bit +x en el tarball -> UNEXPECTED_FILE.
+    let extra_tar = tmp.join("wasos-v0.2.2-next-extra.tar.gz");
+    repack(
+        &next_tar,
+        &extra_tar,
+        r#"(pkg / "sneaky.conf").write_text("evil=1\n"); (pkg / "sneaky.conf").chmod(0o644)"#,
+    );
+    let v_extra = Command::new("python3")
+        .arg(&verifier)
+        .arg(&extra_tar)
+        .args(["--no-sums", "--profile"])
+        .arg(&profile)
+        .output()
+        .unwrap();
+    let extra_out = String::from_utf8_lossy(&v_extra.stdout);
+    assert!(
+        !v_extra.status.success() && extra_out.contains("UNEXPECTED_FILE"),
+        "debía rechazar archivo extra no ejecutable: {extra_out}"
+    );
+
+    // 2. Path traversal en manifest.json `version` -> INVALID_MANIFEST_VERSION.
+    let trav_tar = tmp.join("wasos-v0.2.2-next-trav.tar.gz");
+    repack(
+        &next_tar,
+        &trav_tar,
+        r#"
+import json
+mp = pkg / "manifest.json"
+m = json.loads(mp.read_text(encoding="utf-8"))
+m["version"] = "../escape"
+mp.write_text(json.dumps(m), encoding="utf-8")
+"#,
+    );
+    let v_trav = Command::new("python3")
+        .arg(&verifier)
+        .arg(&trav_tar)
+        .args(["--no-sums", "--profile"])
+        .arg(&profile)
+        .output()
+        .unwrap();
+    let trav_out = String::from_utf8_lossy(&v_trav.stdout);
+    assert!(
+        !v_trav.status.success() && trav_out.contains("INVALID_MANIFEST_VERSION"),
+        "debía rechazar version con traversal: {trav_out}"
+    );
+
+    // Instalar v0.2.1-prev y actualizar a v0.2.2-next.
+    for tar in [&prev_tar, &next_tar] {
+        let r = Command::new("python3")
+            .arg(&installer)
+            .args(["install"])
+            .arg(tar)
+            .arg("--prefix")
+            .arg(&prefix)
+            .arg("--profile")
+            .arg(&profile)
+            .arg("--pubkey")
+            .arg(&pub_key)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stdout));
+    }
+
+    // 3. Alterar run-wasos.sh en disco -> FILE_TAMPERED y recuperación automática.
+    let active_run = prefix.join("versions/v0.2.2-next/run-wasos.sh");
+    let orig_run = std::fs::read(&active_run).unwrap();
+    std::fs::write(&active_run, b"#!/bin/sh\necho PWNED\n").unwrap();
+    let v_run = Command::new("python3")
+        .arg(&installer)
+        .args(["verify", "--prefix"])
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .output()
+        .unwrap();
+    let run_out = String::from_utf8_lossy(&v_run.stdout);
+    assert!(
+        !v_run.status.success() && run_out.contains("FILE_TAMPERED"),
+        "debía detectar run-wasos.sh alterado: {run_out}"
+    );
+    let rec_run = Command::new("python3")
+        .arg(&installer)
+        .args(["verify", "--auto-recover", "--prefix"])
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .output()
+        .unwrap();
+    let rec_out = String::from_utf8_lossy(&rec_run.stdout);
+    assert!(rec_run.status.success(), "auto-recover falló: {rec_out}");
+    assert!(
+        rec_out.contains("\"version\": \"v0.2.1-prev\""),
+        "debía volver a v0.2.1-prev: {rec_out}"
+    );
+    // Restaurar run-wasos.sh de v0.2.2-next para probar el resto de escenarios.
+    std::fs::write(&active_run, orig_run).unwrap();
+
+    // 4. Symlink escape en `previous`/`current` fuera de prefix/versions -> INVALID_SYMLINK_TARGET.
+    let outside = tmp.join("outside-dir");
+    std::fs::create_dir_all(&outside).unwrap();
+    let current = prefix.join("current");
+    let previous = prefix.join("previous");
+    let orig_prev = std::fs::read_link(&previous).unwrap();
+    let orig_cur = std::fs::read_link(&current).unwrap();
+    std::fs::remove_file(&previous).unwrap();
+    std::os::unix::fs::symlink(&outside, &previous).unwrap();
+    let rb_esc = Command::new("python3")
+        .arg(&installer)
+        .args(["rollback", "--prefix"])
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .output()
+        .unwrap();
+    let rb_out = String::from_utf8_lossy(&rb_esc.stdout);
+    assert!(
+        !rb_esc.status.success() && rb_out.contains("INVALID_SYMLINK_TARGET"),
+        "rollback debía rechazar symlink externo: {rb_out}"
+    );
+    std::fs::remove_file(&previous).unwrap();
+    std::os::unix::fs::symlink(&orig_prev, &previous).unwrap();
+
+    std::fs::remove_file(&current).unwrap();
+    std::os::unix::fs::symlink(&outside, &current).unwrap();
+    let cur_esc = Command::new("python3")
+        .arg(&installer)
+        .args(["verify", "--prefix"])
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .output()
+        .unwrap();
+    let cur_out = String::from_utf8_lossy(&cur_esc.stdout);
+    assert!(
+        !cur_esc.status.success() && cur_out.contains("INVALID_SYMLINK_TARGET"),
+        "verify debía rechazar current externo: {cur_out}"
+    );
+    std::fs::remove_file(&current).unwrap();
+    std::os::unix::fs::symlink(&orig_cur, &current).unwrap();
+
+    // 5. Ataque de downgrade: v0.2.1-prev firmada sobre v0.2.2-next activa -> DOWNGRADE_BLOCKED.
+    let up_next = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&next_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .arg("--pubkey")
+        .arg(&pub_key)
+        .output()
+        .unwrap();
+    assert!(
+        up_next.status.success(),
+        "{}",
+        String::from_utf8_lossy(&up_next.stdout)
+    );
+    let dg_block = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&prev_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .arg("--pubkey")
+        .arg(&pub_key)
+        .output()
+        .unwrap();
+    let dg_out = String::from_utf8_lossy(&dg_block.stdout);
+    assert!(
+        !dg_block.status.success() && dg_out.contains("DOWNGRADE_BLOCKED"),
+        "debía bloquear downgrade: {dg_out}"
+    );
+    let dg_allow = Command::new("python3")
+        .arg(&installer)
+        .args(["install", "--allow-downgrade"])
+        .arg(&prev_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .arg("--pubkey")
+        .arg(&pub_key)
+        .output()
+        .unwrap();
+    assert!(
+        dg_allow.status.success(),
+        "con --allow-downgrade debía permitir rollback: {}",
+        String::from_utf8_lossy(&dg_allow.stdout)
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn gpu_adapter_list_and_select() {
     let bin = env!("CARGO_BIN_EXE_wasos-app");
     let list = Command::new(bin)
