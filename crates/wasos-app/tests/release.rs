@@ -1417,6 +1417,241 @@ fn release_signature_attack_rejected() {
 }
 
 #[test]
+fn rel08_atomic_upgrade_interrupted_phases() {
+    let root = repo_root();
+    let tmp = make_temp_dir("rel08-phases");
+    let bins = tmp.join("bins");
+    let dist_prev = tmp.join("dist-prev");
+    let dist_next = tmp.join("dist-next");
+    let prefix = tmp.join("install-prefix");
+    let data_dir = tmp.join("user-data");
+    std::fs::create_dir_all(&bins).unwrap();
+    std::fs::create_dir_all(&data_dir).unwrap();
+    prepare_package_bins(&bins);
+
+    let user_file = data_dir.join("prefs.bin");
+    std::fs::write(&user_file, b"datos-usuario-rel08").unwrap();
+
+    let (priv_key, pub_key) = generate_ed25519_keypair(&tmp, "rel08");
+    let prev_tar = package_version_fast(&root, "v0.2.1-prev", &bins, &dist_prev);
+    let next_tar = package_version_fast(&root, "v0.2.2-next", &bins, &dist_next);
+    sign_sums(&priv_key, &dist_prev.join("SHA256SUMS.txt"));
+    sign_sums(&priv_key, &dist_next.join("SHA256SUMS.txt"));
+
+    let installer = root.join("scripts/install-release.py");
+    let profile = root.join("scripts/release-profile.json");
+
+    // 1. Instalar base firmada v0.2.1-prev.
+    let base = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&prev_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .arg("--pubkey")
+        .arg(&pub_key)
+        .output()
+        .unwrap();
+    assert!(
+        base.status.success(),
+        "{}",
+        String::from_utf8_lossy(&base.stdout)
+    );
+
+    // 2. Rechazar reinstalación sobre la versión actualmente activa.
+    let same = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&prev_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .arg("--pubkey")
+        .arg(&pub_key)
+        .output()
+        .unwrap();
+    let same_out = String::from_utf8_lossy(&same.stdout);
+    assert!(
+        !same.status.success() && same_out.contains("VERSION_ALREADY_ACTIVE"),
+        "{same_out}"
+    );
+
+    // 3. Interrumpir cada fase de la actualización y comprobar que el arranque
+    //    resuelve a la versión anterior o la nueva completa, sin mezclar binarios.
+    let phases = [
+        ("verify", 10, "v0.2.1-prev"),
+        ("stage", 11, "v0.2.1-prev"),
+        ("replace_target", 13, "v0.2.1-prev"),
+        ("update_previous", 14, "v0.2.1-prev"),
+        ("post_switch", 12, "v0.2.2-next"),
+    ];
+    for (phase, expected_code, expected_version) in phases {
+        let step = Command::new("python3")
+            .arg(&installer)
+            .args(["install"])
+            .arg(&next_tar)
+            .arg("--prefix")
+            .arg(&prefix)
+            .arg("--profile")
+            .arg(&profile)
+            .arg("--pubkey")
+            .arg(&pub_key)
+            .args(["--fail-after-phase", phase])
+            .output()
+            .unwrap();
+        assert_eq!(
+            step.status.code(),
+            Some(expected_code),
+            "fase {phase}: stdout={} stderr={}",
+            String::from_utf8_lossy(&step.stdout),
+            String::from_utf8_lossy(&step.stderr)
+        );
+
+        let check = Command::new("python3")
+            .arg(&installer)
+            .args(["verify", "--auto-recover", "--prefix"])
+            .arg(&prefix)
+            .arg("--profile")
+            .arg(&profile)
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&check.stdout);
+        assert!(check.status.success(), "fase {phase}: {out}");
+        let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(report["status"], "PASS", "fase {phase}: {out}");
+        assert_eq!(report["version"], expected_version, "fase {phase}: {out}");
+        assert_eq!(
+            std::fs::read(&user_file).unwrap(),
+            b"datos-usuario-rel08",
+            "fase {phase} alteró datos del usuario"
+        );
+    }
+
+    // 4. Siguiente instalación limpia directorios `.staging-*` huérfanos.
+    let stale_stage = prefix.join("versions/.staging-stale-9999");
+    std::fs::create_dir_all(&stale_stage).unwrap();
+    let final_tar = package_version_fast(&root, "v0.2.3-final", &bins, &tmp.join("dist-final"));
+    sign_sums(&priv_key, &tmp.join("dist-final/SHA256SUMS.txt"));
+    let fin = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&final_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .arg("--pubkey")
+        .arg(&pub_key)
+        .output()
+        .unwrap();
+    assert!(
+        fin.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fin.stdout)
+    );
+    assert!(!stale_stage.exists(), "debe limpiar staging huérfano");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn rel08_mixed_binaries_auto_recovery_attack() {
+    let root = repo_root();
+    let tmp = make_temp_dir("rel08-mixed");
+    let bins = tmp.join("bins");
+    let dist_prev = tmp.join("dist-prev");
+    let dist_next = tmp.join("dist-next");
+    let prefix = tmp.join("install-prefix");
+    std::fs::create_dir_all(&bins).unwrap();
+    prepare_package_bins(&bins);
+
+    let (priv_key, pub_key) = generate_ed25519_keypair(&tmp, "rel08-mix");
+    let prev_tar = package_version_fast(&root, "v0.2.1-prev", &bins, &dist_prev);
+    let next_tar = package_version_fast(&root, "v0.2.2-next", &bins, &dist_next);
+    sign_sums(&priv_key, &dist_prev.join("SHA256SUMS.txt"));
+    sign_sums(&priv_key, &dist_next.join("SHA256SUMS.txt"));
+
+    let installer = root.join("scripts/install-release.py");
+    let profile = root.join("scripts/release-profile.json");
+
+    // 1. Instalar v0.2.1-prev y actualizar a v0.2.2-next (ambas firmadas y válidas).
+    for tar in [&prev_tar, &next_tar] {
+        let r = Command::new("python3")
+            .arg(&installer)
+            .args(["install"])
+            .arg(tar)
+            .arg("--prefix")
+            .arg(&prefix)
+            .arg("--profile")
+            .arg(&profile)
+            .arg("--pubkey")
+            .arg(&pub_key)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stdout));
+    }
+
+    // 2. Simular mezcla/alteración de un binario en la versión activa.
+    std::fs::write(
+        prefix.join("versions/v0.2.2-next/wasos-gpu-child"),
+        b"MIXED-BINARY-FROM-ANOTHER-VERSION",
+    )
+    .unwrap();
+
+    // Sin --auto-recover debe rechazar la instalación corrupta/mezclada.
+    let raw_check = Command::new("python3")
+        .arg(&installer)
+        .args(["verify", "--prefix"])
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .output()
+        .unwrap();
+    let raw_out = String::from_utf8_lossy(&raw_check.stdout);
+    assert!(
+        !raw_check.status.success() && raw_out.contains("BINARY_TAMPERED"),
+        "{raw_out}"
+    );
+
+    // Con --auto-recover (arranque), conmuta atómicamente a v0.2.1-prev intacta sin intervención manual.
+    let auto = Command::new("python3")
+        .arg(&installer)
+        .args(["verify", "--auto-recover", "--prefix"])
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .output()
+        .unwrap();
+    let auto_out = String::from_utf8_lossy(&auto.stdout);
+    assert!(auto.status.success(), "auto-recover falló: {auto_out}");
+    let report: serde_json::Value = serde_json::from_str(&auto_out).unwrap();
+    assert_eq!(report["status"], "PASS");
+    assert_eq!(report["version"], "v0.2.1-prev");
+    assert_eq!(report["recovered_from_previous"], true);
+
+    // Comprobar que `current` ahora apunta realmente a `versions/v0.2.1-prev` sin reparación manual.
+    let final_check = Command::new("python3")
+        .arg(&installer)
+        .args(["verify", "--prefix"])
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .output()
+        .unwrap();
+    let final_out = String::from_utf8_lossy(&final_check.stdout);
+    assert!(final_check.status.success(), "{final_out}");
+    assert!(
+        final_out.contains("\"version\": \"v0.2.1-prev\""),
+        "{final_out}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn gpu_adapter_list_and_select() {
     let bin = env!("CARGO_BIN_EXE_wasos-app");
     let list = Command::new(bin)

@@ -15,7 +15,7 @@ La aprobación histórica del perfil se registra por separado en [DECISION_PUBLI
 
 El nuevo flujo requiere una validación real en CI antes de la primera publicación. Estos registros dan trazabilidad, no sustituyen la firma pendiente REL07 ni la validación física del perfil.
 
-La [candidata beta aprobada](evidence/REL06.md) incluye sumas SHA-256 sin firma. La verificación de firma Ed25519 queda implementada en [REL07](evidence/REL07.md); la actualización atómica ampliada sobre paquetes firmados queda pendiente en `REL08`.
+La [candidata beta aprobada](evidence/REL06.md) incluye sumas SHA-256 sin firma. La verificación de firma Ed25519 está implementada en [REL07](evidence/REL07.md) y la actualización atómica sobre paquetes firmados con recuperación automática en [REL08](evidence/REL08.md).
 
 ### Firma e integridad del paquete (REL07)
 

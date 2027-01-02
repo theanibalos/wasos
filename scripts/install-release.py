@@ -130,6 +130,25 @@ def cmd_install(args: argparse.Namespace) -> int:
     version = report["version"]
     versions_dir = prefix / "versions"
     versions_dir.mkdir(parents=True, exist_ok=True)
+    # Limpia directorios staging huérfanos de intentos previos interrumpidos.
+    for old_stage in versions_dir.glob(".staging-*"):
+        if old_stage.is_dir():
+            shutil.rmtree(old_stage, ignore_errors=True)
+    current = prefix / "current"
+    previous = prefix / "previous"
+    if current.is_symlink() and os.readlink(current) == f"versions/{version}":
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "status": "BLOCKED",
+                    "phase": "verify",
+                    "reasons": [f"VERSION_ALREADY_ACTIVE: {version}"],
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+        return 1
     staging = versions_dir / f".staging-{version}-{os.getpid()}"
     if staging.exists():
         shutil.rmtree(staging)
@@ -147,18 +166,54 @@ def cmd_install(args: argparse.Namespace) -> int:
             sys.stdout.write(json.dumps({"status": "INTERRUPTED", "phase": "stage", "staging": str(staging)}, indent=2) + "\n")
             return 11
 
+        # Verificar integridad completa del árbol extraído ANTES de moverlo a versions/.
+        staged_check = verify_installed_dir(pkg_dir, profile)
+        if staged_check["status"] != "PASS":
+            shutil.rmtree(staging, ignore_errors=True)
+            sys.stdout.write(
+                json.dumps(
+                    {
+                        "status": "BLOCKED",
+                        "phase": "stage_verify",
+                        "reasons": staged_check["reasons"],
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
+            return 1
+
         target = versions_dir / version
+        backup_target: Path | None = None
         if target.exists():
-            shutil.rmtree(target)
-        os.replace(pkg_dir, target)
+            backup_target = versions_dir / f".old-{version}-{os.getpid()}"
+            if backup_target.exists():
+                shutil.rmtree(backup_target)
+            os.replace(target, backup_target)
+        try:
+            os.replace(pkg_dir, target)
+        except Exception:
+            if backup_target is not None and backup_target.exists() and not target.exists():
+                os.replace(backup_target, target)
+            raise
+        if backup_target is not None and backup_target.exists():
+            shutil.rmtree(backup_target, ignore_errors=True)
         shutil.rmtree(staging, ignore_errors=True)
 
-        current = prefix / "current"
-        previous = prefix / "previous"
-        if current.is_symlink():
-            old_rel = os.readlink(current)
-            if old_rel != f"versions/{version}":
+        if args.fail_after_phase == "replace_target":
+            sys.stdout.write(json.dumps({"status": "INTERRUPTED", "phase": "replace_target", "version": version}, indent=2) + "\n")
+            return 13
+
+        old_rel: str | None = os.readlink(current) if current.is_symlink() else None
+        if old_rel is not None and old_rel != f"versions/{version}":
+            old_check = verify_installed_dir((prefix / old_rel).resolve(), profile)
+            if old_check["status"] == "PASS":
                 atomic_symlink(old_rel, previous)
+
+        if args.fail_after_phase == "update_previous":
+            sys.stdout.write(json.dumps({"status": "INTERRUPTED", "phase": "update_previous", "version": version}, indent=2) + "\n")
+            return 14
+
         atomic_symlink(f"versions/{version}", current)
 
         if args.fail_after_phase == "post_switch":
@@ -169,6 +224,8 @@ def cmd_install(args: argparse.Namespace) -> int:
         if post["status"] != "PASS":
             if previous.is_symlink():
                 atomic_symlink(os.readlink(previous), current)
+            if target.exists() and (not previous.is_symlink() or os.readlink(previous) != f"versions/{version}"):
+                shutil.rmtree(target, ignore_errors=True)
             sys.stdout.write(json.dumps({"status": "ROLLED_BACK", "phase": "post_verify", "reasons": post["reasons"]}, indent=2) + "\n")
             return 1
 
@@ -208,20 +265,45 @@ def cmd_rollback(args: argparse.Namespace) -> int:
     return 0
 
 
+def _recover_to_previous(prefix: Path, profile: Path, current: Path, previous: Path) -> dict | None:
+    if not previous.is_symlink():
+        return None
+    prev_rel = os.readlink(previous)
+    prev_dir = (prefix / prev_rel).resolve()
+    prev_check = verify_installed_dir(prev_dir, profile)
+    if prev_check["status"] != "PASS":
+        return None
+    atomic_symlink(prev_rel, current)
+    prev_check["recovered_from_previous"] = True
+    return prev_check
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     prefix = args.prefix.resolve()
     profile = args.profile.resolve()
     current = prefix / "current"
+    previous = prefix / "previous"
     if not current.is_symlink():
+        if args.auto_recover:
+            recovered = _recover_to_previous(prefix, profile, current, previous)
+            if recovered is not None:
+                sys.stdout.write(json.dumps(recovered, indent=2) + "\n")
+                return 0
         sys.stdout.write(json.dumps({"status": "BLOCKED", "reasons": ["MISSING_CURRENT"]}, indent=2) + "\n")
         return 1
     check = verify_installed_dir(current.resolve(), profile)
+    if check["status"] != "PASS" and args.auto_recover:
+        recovered = _recover_to_previous(prefix, profile, current, previous)
+        if recovered is not None:
+            recovered["previous_failure"] = check["reasons"]
+            sys.stdout.write(json.dumps(recovered, indent=2) + "\n")
+            return 0
     sys.stdout.write(json.dumps(check, indent=2) + "\n")
     return 0 if check["status"] == "PASS" else 1
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Instalación y recuperación de WasOS (REL05)")
+    parser = argparse.ArgumentParser(description="Instalación y recuperación atómica de WasOS (REL05/REL07/REL08)")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_inst = sub.add_parser("install")
@@ -233,7 +315,11 @@ def main() -> int:
     p_inst.add_argument("--sig", type=Path, default=None)
     p_inst.add_argument("--pubkey", type=Path, default=None)
     p_inst.add_argument("--allow-unsigned", action="store_true")
-    p_inst.add_argument("--fail-after-phase", choices=("verify", "stage", "post_switch"), default=None)
+    p_inst.add_argument(
+        "--fail-after-phase",
+        choices=("verify", "stage", "replace_target", "update_previous", "post_switch"),
+        default=None,
+    )
     p_inst.set_defaults(func=cmd_install)
 
     p_rb = sub.add_parser("rollback")
@@ -244,6 +330,7 @@ def main() -> int:
     p_ver = sub.add_parser("verify")
     p_ver.add_argument("--prefix", type=Path, required=True)
     p_ver.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
+    p_ver.add_argument("--auto-recover", action="store_true")
     p_ver.set_defaults(func=cmd_verify)
 
     args = parser.parse_args()
