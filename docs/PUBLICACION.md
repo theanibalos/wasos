@@ -13,7 +13,7 @@ La aprobación histórica del perfil se registra por separado en [DECISION_PUBLI
 2. Revisar la revisión Git, las evidencias del perfil, las versiones/paquetes fuente realmente usados y cobertura exacta de avisos (incluidas las bibliotecas transitivas). La política Debian 13 offline es una referencia; no sustituye este inventario ni garantiza componentes del sistema de destino. Consultar [SEC05](evidence/SEC05.md).
 3. Solo si la candidata y sus controles pasan, el operador revisa ambos paquetes y ejecuta manualmente `Release publish (approved candidate only)` con el tag, ID de ejecución candidata y SHA-256 completo de `release-candidate.json` revisado. El flujo verifica huellas, revisión y antigüedad, registra `release-approval.json` y publica únicamente los artefactos revisados como prerelease, no como estable. Véase [SEC06](evidence/SEC06.md). No reutilizar la aprobación REL06 para otra candidata.
 
-El nuevo flujo requiere una validación real en CI antes de la primera publicación. Estos registros dan trazabilidad, no sustituyen la firma pendiente REL07 ni la validación física del perfil.
+El nuevo flujo requiere una validación real en CI antes de la primera publicación. Estos registros dan trazabilidad, no sustituyen la firma offline del operador (REL07) ni la validación física del perfil.
 
 La [candidata beta aprobada](evidence/REL06.md) incluye sumas SHA-256 sin firma. La verificación de firma Ed25519 está implementada en [REL07](evidence/REL07.md) y la actualización atómica sobre paquetes firmados con recuperación automática en [REL08](evidence/REL08.md).
 
@@ -40,6 +40,8 @@ python3 scripts/install-release.py install dist/wasos-VERSION-linux-x86_64.tar.g
 ```
 
 Si falta la clave pública (`MISSING_SIGNING_KEY`), falta la firma (`MISSING_SIGNATURE`), tiene tamaño distinto de 64 B (`INVALID_SIGNATURE_SIZE`), proviene de una clave ajena o cambia 1 byte de `SHA256SUMS.txt` (`INVALID_SIGNATURE`) o del tarball (`TARBALL_SUM_MISMATCH`), la verificación y la instalación se bloquean sin modificar la versión activa.
+
+Además, el verificador y el instalador aplican staging anti-TOCTOU en una sola pasada sobre copia privada, validan `version` y el confinamiento de symlinks `current`/`previous` dentro de `prefix/versions`, rechazan archivos extra no declarados (`UNEXPECTED_FILE`), verifican `files` en disco (`run-wasos.sh`, `LICENSE`, reportando `FILE_TAMPERED`), serializan operaciones con `.install.lock` (`INSTALL_LOCKED`) y bloquean downgrades SemVer (`DOWNGRADE_BLOCKED`) salvo que se pase `--allow-downgrade`.
 
 ## 1. Plataforma y versiones
 
@@ -119,5 +121,5 @@ La primera orden imprime los IDs registrados y termina antes de SDL, del almacen
 ## 7. Incidencias, actualización y reversión
 
 - **Canal de incidencias:** `seguridad-wasos` mediante Security Advisories del repositorio público (triage privado en `24 h`, objetivo de parche crítico en `7` días).
-- **Actualización:** distribuir artefactos versionados (`wasos-desktop`, `wasos-abi-child`, `wasos-gpu-child` y `wasos-media-helper` en el mismo directorio) acompañados de manifiesto SHA-256. Verificar integridad antes de instalar y realizar sustitución atómica.
-- **Reversión:** conservar la versión previa verificada. Ante regresión o aviso crítico, revertir atómicamente los binarios hermanos, revocar la versión afectada en el manifiesto y cerrar sesiones activas antes de reiniciar.
+- **Actualización:** distribuir artefactos versionados (`wasos-desktop`, `wasos-abi-child`, `wasos-gpu-child` y `wasos-media-helper` en el mismo directorio) acompañados de `SHA256SUMS.txt` y firma Ed25519 `SHA256SUMS.txt.sig`. Instalar mediante `scripts/install-release.py install <tarball> --prefix <dir> --pubkey release-pub.pem` (exige firma por defecto, verifica integridad en una sola pasada, usa bloqueo `.install.lock`, bloquea downgrades salvo `--allow-downgrade` y realiza sustitución atómica).
+- **Reversión:** conservar la versión previa verificada. Ante regresión o aviso crítico, ejecutar `scripts/install-release.py rollback --prefix <dir>` (o `verify --auto-recover --prefix <dir>` ante corrupción o binarios mezclados), revocar la versión afectada en el manifiesto y cerrar sesiones activas antes de reiniciar.
