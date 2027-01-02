@@ -1,6 +1,6 @@
 # Inferencia LLM local 100% en `.wasm` (M49)
 
-**Objetivo** · El usuario abre una app `.wasm` de chat/inferencia, elige un modelo local (p. ej. `.gguf`) con el selector nativo del host y conversa en modo **`ESTANCO`** (`AIR01`, 0 bytes salientes), sin instalar Python, Ollama ni `llama.cpp`, y sin acoplar WasOS a ningún motor de inferencia. El [checklist M49](../ROADMAP_CHECKLIST.md) mantiene el orden y las pruebas. Este documento conserva la decisión de diseño y el plan histórico anterior a ABI v1; M49 se cerró con CMP01–04 según el checklist vigente. No describe todos los imports actuales; consulta [ABI v1](ABI_V1.md) y el [contrato del SDK](../sdk/FUNCIONES.md#contrato-wasos_v1-del-sdk).
+**Objetivo** · El usuario abre una app `.wasm` de chat/inferencia, elige un modelo local (p. ej. `.gguf`) con el selector nativo del host y conversa en modo **`ESTANCO`** (`AIR01`, 0 bytes salientes), sin instalar Python, Ollama ni `llama.cpp`, y sin acoplar WasOS a ningún motor de inferencia. El [checklist M49](../../ROADMAP_CHECKLIST.md) mantiene el orden y las pruebas. Este documento conserva la decisión de diseño y el plan histórico anterior a ABI v1; M49 se cerró con CMP01–04 según el checklist vigente. No describe todos los imports actuales; consulta [ABI v1](../ABI_V1.md) y el [contrato del SDK](../../sdk/FUNCIONES.md#contrato-wasos_v1-del-sdk).
 
 ## Por qué se descartó el helper nativo (`exp/llm`)
 
@@ -14,7 +14,7 @@ Al llevar el motor completo dentro del `.wasm` sandboxed, WasOS **no sabe qué e
 
 ## Base ya disponible en WasOS (`GP07`)
 
-El subconjunto universal WebGPU ya implementado en [crates/wasos-protocol/src/gpu.rs](../crates/wasos-protocol/src/gpu.rs) y aislado en `wasos-gpu-child` (validado por `naga`) cubre la mayor parte de la ejecución de cómputo:
+El subconjunto universal WebGPU ya implementado en [crates/wasos-protocol/src/gpu.rs](../../crates/wasos-protocol/src/gpu.rs) y aislado en `wasos-gpu-child` (validado por `naga`) cubre la mayor parte de la ejecución de cómputo:
 
 - Buffers de almacenamiento: `GpuBufferUsage::Storage`, `StorageBufferReadOnly` y `StorageBufferReadWrite`.
 - Enlace y compilación: `create_bind_group` y `create_compute_pipeline` validado por `naga`.
@@ -25,10 +25,10 @@ No hace falta adaptar WebGPU desde cero.
 ## Las 3 piezas que faltan sobre `GP07`
 
 1. **`read_buffer` (readback acotado GPU → `.wasm`):** hoy `GpuBridge` tiene `write_buffer`, pero no lectura de vuelta. Sin readback, un compute shader puede calcular pero la app no puede leer el resultado (p. ej. el token generado). Debe añadirse en `GpuBridge`, `wasos-gpu-child` y `wasos_v0` con validación de titularidad, rango y cuotas.
-2. **Perfil de cuotas de VRAM, buffer y compute aprobado por el usuario:** los límites actuales en [gpu.rs](../crates/wasos-protocol/src/gpu.rs) son `16 MiB` por buffer, `32 MiB` de VRAM por sesión, `128 MiB` de VRAM global y hasta `64` dispatches por frame (`GPU_HEAVY_MAX_COMPUTE_DISPATCHES_PER_FRAME`). Para modelos de 1–4 GiB hace falta un perfil de cómputo opt-in con consentimiento del usuario, timeout por dispatch, cancelación y recuperación limpia ante caída de `wasos-gpu-child`.
+2. **Perfil de cuotas de VRAM, buffer y compute aprobado por el usuario:** los límites actuales en [gpu.rs](../../crates/wasos-protocol/src/gpu.rs) son `16 MiB` por buffer, `32 MiB` de VRAM por sesión, `128 MiB` de VRAM global y hasta `64` dispatches por frame (`GPU_HEAVY_MAX_COMPUTE_DISPATCHES_PER_FRAME`). Para modelos de 1–4 GiB hace falta un perfil de cómputo opt-in con consentimiento del usuario, timeout por dispatch, cancelación y recuperación limpia ante caída de `wasos-gpu-child`.
 3. **`gpu_upload_from_file` (`FileHandle` → GPU buffer por rangos):** permite subir bloques `(offset, len)` desde un `FileHandle` read-only (`O_NOFOLLOW`) elegido por el usuario directamente a un buffer GPU sin copiar gigabytes a la RAM lineal de `wasm32`. Debe respetar titularidad, cuotas de VRAM, revocación y liberación al cerrar la pestaña.
 
-Ver garantías generales y amenazas en [Seguridad por componente](../SECURITY.md#registro-por-componente).
+Ver garantías generales y amenazas en [Seguridad por componente](../../SECURITY.md#registro-por-componente).
 
 ## Rendimiento esperado y escenarios
 

@@ -4,7 +4,7 @@ Trabajar en la primera fila abierta. Consultar [AGENTS.md](AGENTS.md) para el fl
 
 **Límites de laboratorio** · Usar módulos y muestras controlados. La prueba de publicación se hace en entornos de prueba autorizados. Mantener la restricción hasta completar la integración y la decisión humana de publicación. Mantener permisos, cuotas, revocación y contención de fallos desde el primer cambio.
 
-[Plan de vídeo local](docs/VIDEO_LOCAL.md) · [Plan de LLM local](docs/LLM_LOCAL.md) · [Portabilidad (Windows y Android)](docs/PORTABILIDAD.md) · [Registro de seguridad](SECURITY.md#registro-por-componente).
+[Plan de vídeo local](docs/VIDEO_LOCAL.md) · [Plan de LLM local (archivado)](docs/archive/LLM_LOCAL.md) · [Portabilidad (Windows y Android)](docs/PORTABILIDAD.md) · [Registro de seguridad](SECURITY.md#registro-por-componente).
 
 P = wasos-protocol, W = wasos-worker, A = wasos-app, D = wasos-display, Q = wasos-gpu, todos bajo `crates/`.
 
@@ -83,7 +83,7 @@ Estas propuestas no son IDs habilitados. Al activarlas, convertir cada paso en u
 
 ### Refactor del host y del ensamblaje
 
-[Revisión y checklist RH01–RH27](docs/REFACTOR_HOST.md) completado en las 3 olas inspiradas en MicroCoreOS Go v3: escudo de fronteras en CI (`RH01`, `RH21`, `RH25` y `RH17` en todo `wiring/`), desacople real de red/media/sockets (`RH02`–`RH10`, `RH24`) y despiece vertical con resiliencia uniforme (`RH11`–`RH20`, `RH22`–`RH23`, `RH26`–`RH27`). Se mantienen `wasos-kernel` síncrono y la composición estática en `wiring/` sin cambiar la ABI ni conceder red al decodificador.
+[Revisión y checklist RH01–RH27 (archivado)](docs/archive/REFACTOR_HOST.md) completado en las 3 olas inspiradas en MicroCoreOS Go v3: escudo de fronteras en CI (`RH01`, `RH21`, `RH25` y `RH17` en todo `wiring/`), desacople real de red/media/sockets (`RH02`–`RH10`, `RH24`) y despiece vertical con resiliencia uniforme (`RH11`–`RH20`, `RH22`–`RH23`, `RH26`–`RH27`). Se mantienen `wasos-kernel` síncrono y la composición estática en `wiring/` sin cambiar la ABI ni conceder red al decodificador.
 
 ### SDK · Fachada opcional WASI Preview 1
 

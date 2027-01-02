@@ -151,7 +151,7 @@ class Documentation(unittest.TestCase):
 
     def test_relative_links(self):
         pages = [
-            *ROOT.glob("*.md"), *DOCS.glob("*.md"),
+            *ROOT.glob("*.md"), *DOCS.glob("*.md"), *(DOCS / "archive").glob("*.md"),
             *(ROOT / "sdk").glob("*.md"), *(ROOT / "sdk").glob("*/README.md"),
             ROOT / "examples/README.md",
         ]
