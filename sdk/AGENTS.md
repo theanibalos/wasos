@@ -1,6 +1,6 @@
 # Instrucciones para crear apps con `wasos-sdk` (`wasos_v1`)
 
-Este archivo es autocontenido: contiene todo lo necesario para que una persona o un agente de IA desarrolle una aplicación `.wasm` válida para WasOS usando únicamente esta carpeta `sdk/` (sin necesitar el código fuente del navegador).
+Este archivo es autocontenido: contiene todo lo necesario para que una persona o un agente de IA desarrolle una aplicación `.wasm` válida para WasOS usando `sdk/` y el contrato puro `crates/wasos-abi/` de la misma revisión (sin necesitar el código fuente del navegador).
 
 ## 1. Contrato mínimo y reglas estrictas
 
@@ -45,24 +45,36 @@ Elige el motor según la aplicación. La [plantilla GPU](template-gpu/src/lib.rs
 - **`Canvas`:** además de `clear`, `set_pixel` y `fill_rect`, dispone de `draw_text(x, y, text, scale, color)` y `Canvas::text_width(text, scale)` (fuente bitmap 3×5 sin heap; soporta `\n`, `A-Z`, `0-9`, `: - + . ! / _ % ?`), `copy_within` (copia interna con soporte de solapamiento vertical y horizontal sin heap), `scroll_y`, `blit_row`, `get_pixel`, `pixels` y `pixels_mut`.
 - **`gpu` (`GP07`):** además de los pipelines gráficos clásicos, dispone de `BufferUsage::Storage`, `TextureFormat::Depth32Float`, `BindEntryKind` / `BindGroupEntry`, `create_render_target`, `create_bind_group`, `create_bind_group_pipeline`, `create_compute_pipeline` y los comandos `CommandBuffer::{begin_render_pass_offscreen, end_render_pass, set_viewport, set_bind_group, begin_compute_pass, set_compute_pipeline, dispatch_workgroups, end_compute_pass}` (con validación Naga y `CompareFunction::LessEqual` para aristas CAD coplanares sin *z-fighting*).
 
-## 3. Mapa completo de la ABI `wasos_v1` (histórico: `wasos_v0` tenía 83 imports)
+## 3. Mapa completo de la ABI `wasos_v1`
 
-La ABI tiene 20 imports estándar y 2 opcionales de hilos, 22 en total. El SDK agrupa las operaciones de la tabla mediante estos imports. Usa `threads::parallel` para el cálculo auxiliar bajo el perfil pesado.
+La ABI vigente tiene **20 imports estándar + 2 opcionales de hilos**. No admite los módulos de la ABI v0 retirada. Usa un host y SDK de la misma revisión v1; los tags publicados hasta `v0.2.12-beta` son v0.
 
-| Módulo `wasos_sdk` | Operaciones (antes `wasos_v0`) | Total | Notas |
-| --- | --- | --- | --- |
-| Raíz | `surface_present`, `time_now_ms`, `random_get`, `log`, `nav_request` | 5 | Helpers: `App`, `export_app!`, `use_default_allocator!`, `Canvas` (`draw_text`, `text_width`, `copy_within`, `scroll_y`, `blit_row`), `rgba`, `heap`; `random_get` CSPRNG (máx. 64 KiB) |
-| `input` | `input_poll`, `input_capture`, `gamepad_state` | 3 | `input::poll() -> Option<Event>`, `input::capture(enable)`, `input::gamepad_state(pad)` |
-| `gpu` | `gpu_create_buffer`, `gpu_write_buffer`, `gpu_read_buffer`, `gpu_upload_from_file`, `gpu_create_texture`, `gpu_write_texture`, `gpu_write_texture_region`, `gpu_copy_buffer`, `gpu_copy_texture`, `gpu_create_texture_pipeline`, `gpu_create_render_target`, `gpu_create_bind_group`, `gpu_create_bind_group_pipeline`, `gpu_create_compute_pipeline`, `gpu_create_shader`, `gpu_create_pipeline`, `gpu_submit`, `gpu_caps`, `gpu_submit_tracked`, `gpu_poll_ticket`, `gpu_read_start`, `gpu_read_texture_start`, `gpu_read_poll`, `gpu_read_take`, `gpu_read_cancel`, `gpu_destroy` | 26 | Vulkan/wgpu + WGSL en `--gpu-child` confinado; batch `0x82`, `Draw`/`DrawIndexed` con instancing `count \| (instances << 24)` (`GW06`), readback acotado `gpu_read_buffer` (`CMP01`, `<= 4 MiB`), carga directa `gpu_upload_from_file` (`CMP02`, `<= 16 MiB`/bloque), `gpu_caps` (`136 B`), tickets/lecturas asíncronas (`GQ01`–`GQ13`) y cómputo WGSL |
-| `resources` | `resource_info`, `resource_read_start`, `resource_read_poll`, `resource_read_cancel` | 4 | Recursos grandes verificados con manifiesto `.wasman` |
-| `audio` | `audio_open`, `audio_write_pcm`, `audio_clock_ms`, `audio_close` | 4 | Salida PCM aislada por sesión |
-| `net` | `fetch_start`, `fetch_poll`, `fetch_cancel`, `ws_open`, `ws_send`, `ws_recv`, `ws_close` | 7 | HTTP/HTTPS y WebSocket autorizados por el host |
-| `fs` (archivos) | `fs_pick_open`, `fs_pick_poll`, `fs_pick_cancel`, `fs_read`, `fs_write`, `fs_close` | 6 | Requieren gesto de usuario |
-| `fs` (directorios) | `fs_dir_pick_open`, `fs_dir_pick_poll`, `fs_dir_pick_cancel`, `fs_dir_list`, `fs_dir_open_file`, `fs_dir_close` | 6 | Tipos: `DirHandle`, `DirPickStatus`; `dir_open_file` devuelve `Result<FileHandle, i64>` |
-| `clipboard` | `clipboard_read`, `clipboard_write` | 2 | UTF-8 acotado (`64 KiB`), con foco y gesto |
-| `media` | `media_open`, `media_open_url`, `media_decode_image`, `media_info`, `media_set_paused`, `media_set_volume`, `media_video_planes`, `media_seek`, `media_poll_frame`, `media_release_frame`, `media_close` | 11 | Decodificación aislada en subproceso (`MP4`, `WebM/Matroska`, `MP3`, `H.264`, `HEVC`, `VP9`, `AV1`, `AAC`, `Opus`, fallback `libswscale` 10-bit), streaming por rangos del mismo origen y decodificación asíncrona de `JPEG`/`WebP` a `RGBA8` |
-| `storage` | `storage_get`, `storage_set`, `storage_delete` | 3 | Clave-valor aislado por origen |
-| `local` | `local_listen`, `local_accept`, `local_recv`, `local_send`, `local_close_conn`, `local_close_listener` | 6 | TCP loopback (`127.0.0.1`) bajo consentimiento del host |
+| Grupo | Imports reales | Total |
+| --- | --- | ---: |
+| Cola de E/S | `io_submit`, `io_poll`, `io_cancel` | 3 |
+| Recursos | `handle_close` | 1 |
+| Núcleo/entrada | `surface_present`, `input_poll`, `input_capture`, `gamepad_state`, `time_now_ms`, `random_get`, `log`, `nav_request` | 8 |
+| GPU | `gpu_caps`, `gpu_create`, `gpu_write`, `gpu_copy`, `gpu_submit` | 5 |
+| Audio | `audio_write_pcm`, `audio_clock_ms` | 2 |
+| Media | `media_ctrl` | 1 |
+| Hilos opcionales | `thread_spawn`, `thread_join` | 2 |
+
+Las firmas se encuentran en [ABI v1](../docs/ABI_V1.md) y [raw.rs](wasos-sdk/src/raw.rs). Archivos, directorios, red, almacenamiento, portapapeles, recursos, apertura de audio/media y servidor local se representan como opcodes `IoOp` en `SqEntry` (64 B LE) y `CqEntry` (32 B LE). Consulta `wasos_abi` para layouts y enums, y `wasos_sdk::io` para construir, enviar, recoger, cancelar y cerrar. El máximo de envío es 32 entradas y la cuota en vuelo 64. Correlaciona `req_id`, mantén los buffers de salida válidos hasta completar/cancelar y verifica `status`. No proceses una CQ como si fuera específica de cada servicio.
+
+**Helpers Rust** (no son imports individuales):
+
+| Módulo SDK | Operaciones disponibles |
+| --- | --- |
+| `fs` | `pick_open/pick_poll/pick_cancel/read/write/close`, familia `dir_*` |
+| `storage`, `clipboard` | `get/set/delete`, `read/write` |
+| `net` | `fetch_start/fetch_poll/fetch_cancel`, `ws_open/ws_send/ws_recv/ws_close` |
+| `resources` | `info/read_start/read_poll/read_cancel` |
+| `audio` | `open/write_pcm/clock_ms/close` (identificador `i64`) |
+| `media` | `open/open_url/decode_image/info/set_paused/set_volume/video_planes/seek/poll_frame/release_frame/close` |
+| `gpu` | `create_*`, `write_*`, `copy_*`, `CommandBuffer`, `submit/submit_tracked/poll_ticket`, `caps`, `read_buffer/upload_from_file`, `destroy` |
+| `local` | `listen/accept/recv/send/close_conn/close_listener` |
+
+Consulta la [referencia del SDK](FUNCIONES.md#contrato-wasos_v1-del-sdk). Los helpers asíncronos registran el buffer de salida en la SQ (`fetch_start`, `resources::read_start`, `gpu::read_start`, `gpu::read_texture_start`) y correlacionan `req_id` mediante un demultiplexor acotado en `wasos_sdk::io::poll_for`. Mantén esos buffers vivos hasta completar o cancelar.
 
 ## 4. Eventos de `input::poll()`, teclas y atajos reservados
 
@@ -105,18 +117,27 @@ No dependas de estos atajos dentro de la app porque el host los intercepta:
 
 ## 5. Códigos de retorno y error frecuentes
 
-Consulta [el resultado específico de cada función](FUNCIONES.md). Los códigos dependen del servicio. Para `resources::info` reserva al menos 16 bytes. En `media::set_volume` usa 0–100.
+La fuente de verdad es `wasos_abi::AbiStatus`, distinto de los códigos históricos de v0:
 
-| Código | Significado habitual |
+| Código | Estado |
 | --- | --- |
-| `0` | En `fs_pick_*` / `fs_dir_pick_*`: operación pendiente (volver a hacer poll en el siguiente frame) |
-| `> 0` | En `pick_*` / `dir_open_file` / `local_listen` / `local_accept`: handle válido listo para usar |
-| `-5` | Operación prohibida / no autorizada por la política del host |
-| `-7` | Generación obsoleta (recurso o handle ya reemplazado/cerrado) |
-| `-8` | Operación cancelada por el usuario o por el host |
-| `-9` | En selectores y portapapeles se requiere `MouseDown` o `KeyDown` |
-| `-12` | Handle o conexión cerrada |
-| `-13` | Consentimiento explícito del host requerido (p. ej. `local::listen`) |
+| `0` | `Ok` en CQ; algunas funciones síncronas devuelven cantidad o contador, no estado. |
+| `-1` | `InvalidArg` |
+| `-2` | `PermissionDenied` |
+| `-3` | `NotFound` |
+| `-4` | `QuotaExceeded` |
+| `-5` | `Busy` |
+| `-6` | `Canceled` |
+| `-7` | `Timeout` |
+| `-8` | `Unavailable` |
+| `-9` | `Unsupported` |
+| `-10` | `MemoryFault` |
+| `-11` | `IoError` |
+| `-12` | `Closed` |
+| `-13` | `StaleGeneration` |
+| `-14` | `ProtocolError` |
+
+No conviertas valores negativos a tipos sin signo; los handles válidos son positivos. Un poll de cola que retorna cero no ha recogido resultados. Los selectores Rust devuelven `Pending`, `Ready`, `Cancelled` o `Error`. Consulta [FUNCIONES.md](FUNCIONES.md) para los retornos específicos; no confundas códigos del host con validaciones locales del SDK.
 
 ## 6. Compilar, verificar y probar
 
@@ -154,13 +175,13 @@ Si tu aplicación carga recursos progresivamente mediante `.wasman`, abre la URL
 
 ## 7. Trampas críticas en apps GPU, navegación y responsive
 
-- En la pestaña enfocada, llama a `nav_request` al leer `MouseDown` o `KeyDown`. Un `MouseUp` aislado no concede activación. Navegación, selectores y portapapeles comparten una activación por frame. Sin ella, `nav_request` devuelve −4.
+- En la pestaña enfocada, llama a `nav_request` al leer `MouseDown` o `KeyDown`. Un `MouseUp` aislado no concede activación. Navegación, selectores y portapapeles comparten una activación por frame. Sin ella, `nav_request` devuelve −2; 0 al aceptar.
 - **Shaders WGSL y Naga:** inicializa siempre variables locales, evita conversiones implícitas y comprueba que todos los handles (`shader`, `buffer`, `bind_group`, `pipeline`) sean `> 0`. `--gpu-child` valida con Naga y no emite error visible en pantalla si falla.
 - **No doble gamma:** en swapchains sRGB evita aplicar `pow(col, 1/2.2)` completo tras tone mapping ACES (lava negros y neón). Usa lineal o `~1.0/1.12`.
 - **Responsive obligatorio:** actualiza tamaño, aspecto de cámara/vídeo y hit-testing en `Event::Resize` (`kind = 8`). Para distinguir clic izquierdo/medio/derecho usa `input::poll_raw()` y lee `c` (`0`/`1`/`2`).
 - **Evitar `.data` llena de ceros (`.bss` vs `.data`):** `export_app!` guarda todo el `struct` de la app en un único `static`. Si mezclas un buffer grande inicializado a `0` (`fb: [0; W * H]`) con cualquier campo no-cero en `const fn new()`, LLVM vuelca **todo** el array en la sección `.data` del `.wasm` (p. ej. `1.2 MiB` de ceros para `640×480` en vez de `~8 KiB`). Inicializa `new()` **todo a cero** y asigna los valores iniciales en `App::init` (o usa `use_default_allocator!()` + `Vec` como en `sdk/template-alloc/`).
 - **Compute + Storage (`GP07` / `CMP01`–`CMP04`):** una grilla `64×48×64` con workgroups `4×4×4` equivale a `3 072` workgroups (cabe en el límite por defecto de `4 096`/frame). En niebla volumétrica dentro de un AABB usa decaimiento radial suave para ocultar los bordes de la caja. Con **`Ctrl+Shift+G`** (o desde el popover `Ctrl+I`) el usuario activa el **Perfil GPU Compute** dinámico (`85%` de la VRAM física detectada, mínimo `512 MiB`/sesión, respaldo estático `16 GiB`/sesión y `24 GiB` global en 64-bit si no se detecta VRAM, `256 MiB`/buffer, `256` dispatches/frame). Mantén cada buffer `storage` en `<= 120 MiB` para respetar `max_storage_buffer_binding_size = 128 MiB` de `wgpu::Limits::default()`.
-- **Carga cooperativa (`< 250 ms/frame`):** nunca reserves decenas de buffers grandes ni compiles 10+ pipelines WGSL dentro de un mismo `wasos_frame` ni en `wasos_init`. Divide la inicialización en una máquina de estados (p. ej. 1 slab/frame, 1 pipeline/frame, subida `gpu_upload_from_file` por bloques de `16 MiB`/frame).
+- **Carga cooperativa (`< 250 ms/frame`):** nunca reserves decenas de buffers grandes ni compiles 10+ pipelines WGSL dentro de un mismo `wasos_frame` ni en `wasos_init`. Divide la inicialización en una máquina de estados (p. ej. 1 slab/frame, 1 pipeline/frame, subida `gpu::upload_from_file` por bloques de `16 MiB`/frame).
 - **Formato GPU `0x82` e instancing (`GW06`):** si empaquetas lotes GPU a mano (sin `wasos_sdk::gpu::CommandBuffer`), usa cabecera `[0x82, payload_len_lo, payload_len_hi]` y codifica `count | (instances << 24)` en `Draw` (`6`) / `DrawIndexed` (`7`).
 - **`fs_pick_open` puede ser síncrono o asíncrono:** si devuelve `> 0`, ya es un `FileHandle` listo para usar; solo si devuelve `0` debes sondear `fs_pick_poll()`.
 - **`Event::Text` usa el campo `c`:** el codepoint Unicode viene en `c` (`bytes[12..16]`), no en `a`. Si usas `wasos_sdk::input::poll()`, el SDK ya lo decodifica correctamente.

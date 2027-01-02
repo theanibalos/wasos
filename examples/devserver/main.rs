@@ -8,7 +8,7 @@ fn panic(_: &PanicInfo) -> ! {
     loop {}
 }
 
-// Imports mínimos de wasos_v0: solo superficie 2D, entrada, log y servicio local 127.0.0.1.
+// Imports mínimos de wasos_v1: solo superficie 2D, entrada, log y servicio local 127.0.0.1.
 // Cero imports de fs_*, storage_*, fetch_*, ws_* o nav_request.
 #[path = "../abi_v1.rs"]
 mod abi_v1;
@@ -36,11 +36,11 @@ const RESP_CAP: usize = 2048;
 const MAX_IDLE_FRAMES: u32 = 120;
 const RETRY_INTERVAL_FRAMES: u32 = 15;
 
-// Códigos de error devueltos por LocalServerBridge (wasos_v0).
-const ERR_FORBIDDEN: i64 = -5;
-const ERR_STALE_GEN: i64 = -7;
+// Códigos de error unificados AbiStatus devueltos por wasos_v1 para LocalServerBridge.
+const ERR_FORBIDDEN: i64 = -2;
+const ERR_STALE_GEN: i64 = -13;
 const ERR_CLOSED: i64 = -12;
-const ERR_CONSENT_REQUIRED: i64 = -13;
+const ERR_CONSENT_REQUIRED: i64 = -2;
 
 #[repr(transparent)]
 struct Cell<T>(UnsafeCell<T>);

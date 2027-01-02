@@ -38,15 +38,130 @@ pub mod heap;
 /// Cola asíncrona unificada de `wasos_v1` (`io_submit` / `io_poll` / `io_cancel` / `handle_close`).
 pub mod io {
     use core::sync::atomic::{AtomicU32, Ordering};
-    use wasos_abi::{AbiStatus, CqEntry, MAX_IO_BATCH, SqEntry};
+    use wasos_abi::{AbiStatus, CqEntry, MAX_IO_BATCH, MAX_IO_IN_FLIGHT, SqEntry};
     #[cfg(target_arch = "wasm32")]
     use wasos_abi::{CQ_ENTRY_BYTES, SQ_ENTRY_BYTES};
 
+    const EMPTY_CQ: CqEntry = CqEntry {
+        req_id: 0,
+        status: 0,
+        flags: 0,
+        value: 0,
+        aux: 0,
+    };
+
+    pub(crate) struct CqDemux {
+        slots: [CqEntry; MAX_IO_IN_FLIGHT],
+    }
+
+    impl CqDemux {
+        pub(crate) const fn new() -> Self {
+            Self {
+                slots: [EMPTY_CQ; MAX_IO_IN_FLIGHT],
+            }
+        }
+
+        #[cfg(any(target_arch = "wasm32", test))]
+        pub(crate) fn free_slots(&self) -> usize {
+            let mut free = 0usize;
+            for s in &self.slots {
+                if s.req_id == 0 {
+                    free += 1;
+                }
+            }
+            free
+        }
+
+        #[cfg(any(target_arch = "wasm32", test))]
+        pub(crate) fn push(&mut self, cq: CqEntry) -> bool {
+            if cq.req_id == 0 {
+                return false;
+            }
+            for s in &mut self.slots {
+                if s.req_id == 0 {
+                    *s = cq;
+                    return true;
+                }
+            }
+            false
+        }
+
+        pub(crate) fn take(&mut self, req_id: u64) -> Option<CqEntry> {
+            if req_id == 0 {
+                return None;
+            }
+            for s in &mut self.slots {
+                if s.req_id == req_id {
+                    let hit = *s;
+                    *s = EMPTY_CQ;
+                    return Some(hit);
+                }
+            }
+            None
+        }
+
+        pub(crate) fn take_any(&mut self) -> Option<CqEntry> {
+            for s in &mut self.slots {
+                if s.req_id != 0 {
+                    let hit = *s;
+                    *s = EMPTY_CQ;
+                    return Some(hit);
+                }
+            }
+            None
+        }
+
+        #[cfg(test)]
+        pub(crate) fn poll_for_with(
+            &mut self,
+            req_id: u64,
+            mut pull: impl FnMut(usize, &mut [CqEntry]) -> Result<usize, i32>,
+        ) -> Result<Option<CqEntry>, i32> {
+            if req_id == 0 {
+                return Err(AbiStatus::InvalidArg.as_i32());
+            }
+            if let Some(hit) = self.take(req_id) {
+                return Ok(Some(hit));
+            }
+            loop {
+                let batch = self.free_slots().min(MAX_IO_BATCH);
+                if batch == 0 {
+                    return Err(AbiStatus::Busy.as_i32());
+                }
+                let mut tmp = [EMPTY_CQ; MAX_IO_BATCH];
+                let n = pull(batch, &mut tmp[..batch])?.min(batch);
+                if n == 0 {
+                    return Ok(None);
+                }
+                let mut found = None;
+                for &cq in &tmp[..n] {
+                    if found.is_none() && cq.req_id == req_id {
+                        found = Some(cq);
+                    } else {
+                        let _ = self.push(cq);
+                    }
+                }
+                if found.is_some() {
+                    return Ok(found);
+                }
+                if n < batch {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
     static NEXT_REQ_ID: AtomicU32 = AtomicU32::new(1);
+    static CQ_DEMUX: super::AppCell<CqDemux> = super::AppCell::new(CqDemux::new());
 
     /// Asigna un identificador de petición `req_id` único (> 0) para una entrada `SqEntry`.
     pub fn next_req_id() -> u64 {
-        NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed) as u64
+        loop {
+            let id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed) as u64;
+            if id != 0 {
+                return id;
+            }
+        }
     }
 
     /// Crea un `SqEntry` con campos no usados inicializados a cero (`reserved = 0`).
@@ -87,75 +202,153 @@ pub mod io {
         }
     }
 
-    /// Recoge hasta `out.len()` resultados de la cola de completación (CQ).
+    /// Recoge hasta `out.len()` resultados de la cola de completación (CQ),
+    /// entregando primero las entradas ya retenidas en el demultiplexor.
     pub fn poll(out: &mut [CqEntry]) -> i32 {
-        let max_count = out.len().min(MAX_IO_BATCH);
-        if max_count == 0 {
+        if out.is_empty() {
             return 0;
+        }
+        let mut written = 0usize;
+        CQ_DEMUX.with_mut(|d| {
+            while written < out.len() {
+                let Some(cq) = d.take_any() else {
+                    break;
+                };
+                out[written] = cq;
+                written += 1;
+            }
+        });
+        let remaining = out.len().saturating_sub(written).min(MAX_IO_BATCH);
+        if remaining == 0 {
+            return written as i32;
         }
         #[cfg(target_arch = "wasm32")]
         {
             let mut buf = [0u8; MAX_IO_BATCH * CQ_ENTRY_BYTES];
-            let got = unsafe { super::raw::io_poll(buf.as_mut_ptr() as i32, max_count as i32) };
-            if got <= 0 {
-                return got;
+            let got = unsafe { super::raw::io_poll(buf.as_mut_ptr() as i32, remaining as i32) };
+            if got < 0 {
+                return if written > 0 { written as i32 } else { got };
             }
-            let n = (got as usize).min(max_count);
+            let n = (got as usize).min(remaining);
             for i in 0..n {
                 let off = i * CQ_ENTRY_BYTES;
                 let Ok(raw_entry) = buf[off..off + CQ_ENTRY_BYTES].try_into() else {
-                    return AbiStatus::ProtocolError.as_i32();
+                    return if written > 0 {
+                        written as i32
+                    } else {
+                        AbiStatus::ProtocolError.as_i32()
+                    };
                 };
                 match CqEntry::from_le_bytes(&raw_entry) {
-                    Ok(cq) => out[i] = cq,
-                    Err(e) => return e.as_i32(),
+                    Ok(cq) => {
+                        out[written] = cq;
+                        written += 1;
+                    }
+                    Err(e) => {
+                        return if written > 0 {
+                            written as i32
+                        } else {
+                            e.as_i32()
+                        };
+                    }
                 }
             }
-            n as i32
+            written as i32
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = out;
-            AbiStatus::Unavailable.as_i32()
+            if written > 0 {
+                written as i32
+            } else {
+                AbiStatus::Unavailable.as_i32()
+            }
         }
     }
 
-    /// Cancela una operación en vuelo identificada por `req_id`.
-    pub fn cancel(req_id: u64) -> i32 {
+    /// Espera de forma no bloqueante la completación exacta de `req_id`.
+    /// Las completaciones de otros `req_id` recibidas en el mismo lote se retienen
+    /// en un demultiplexor acotado (`MAX_IO_IN_FLIGHT`) sin descartarse.
+    pub fn poll_for(req_id: u64) -> Result<Option<CqEntry>, i32> {
+        if req_id == 0 {
+            return Err(AbiStatus::InvalidArg.as_i32());
+        }
+        if let Some(hit) = CQ_DEMUX.with_mut(|d| d.take(req_id)) {
+            return Ok(Some(hit));
+        }
         #[cfg(target_arch = "wasm32")]
         {
+            loop {
+                let free = CQ_DEMUX.with_mut(|d| d.free_slots());
+                let batch = free.min(MAX_IO_BATCH);
+                if batch == 0 {
+                    return Err(AbiStatus::Busy.as_i32());
+                }
+                let mut buf = [0u8; MAX_IO_BATCH * CQ_ENTRY_BYTES];
+                let got = unsafe { super::raw::io_poll(buf.as_mut_ptr() as i32, batch as i32) };
+                if got < 0 {
+                    return Err(got);
+                }
+                if got == 0 {
+                    return Ok(None);
+                }
+                let n = (got as usize).min(batch);
+                let mut found = None;
+                for i in 0..n {
+                    let off = i * CQ_ENTRY_BYTES;
+                    let Ok(raw_entry) = buf[off..off + CQ_ENTRY_BYTES].try_into() else {
+                        return Err(AbiStatus::ProtocolError.as_i32());
+                    };
+                    let cq = CqEntry::from_le_bytes(&raw_entry).map_err(AbiStatus::as_i32)?;
+                    if found.is_none() && cq.req_id == req_id {
+                        found = Some(cq);
+                    } else {
+                        let _ = CQ_DEMUX.with_mut(|d| d.push(cq));
+                    }
+                }
+                if found.is_some() {
+                    return Ok(found);
+                }
+                if n < batch {
+                    return Ok(None);
+                }
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Err(AbiStatus::Unavailable.as_i32())
+        }
+    }
+
+    /// Cancela una operación en vuelo identificada por `req_id` y descarta
+    /// cualquier completación suya pendiente en el demultiplexor local.
+    pub fn cancel(req_id: u64) -> i32 {
+        let had_buffered = CQ_DEMUX.with_mut(|d| d.take(req_id).is_some());
+        #[cfg(target_arch = "wasm32")]
+        {
+            if had_buffered {
+                return AbiStatus::Ok.as_i32();
+            }
             unsafe { super::raw::io_cancel(req_id as i64) }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = req_id;
+            let _ = (req_id, had_buffered);
             AbiStatus::Unavailable.as_i32()
         }
     }
 
-    /// Envía una única operación síncrona y devuelve su `CqEntry` inmediato.
+    /// Envía una única operación síncrona y recoge exclusivamente su `CqEntry` por `req_id`.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn exec_sync(e: SqEntry) -> Result<CqEntry, i32> {
+        let req_id = e.req_id;
         let rc = submit(&[e]);
         if rc < 0 {
             return Err(rc);
         }
-        let mut cq = [CqEntry {
-            req_id: 0,
-            status: 0,
-            flags: 0,
-            value: 0,
-            aux: 0,
-        }; 1];
-        let got = poll(&mut cq);
-        if got <= 0 {
-            return Err(if got == 0 {
-                AbiStatus::Busy.as_i32()
-            } else {
-                got
-            });
+        match poll_for(req_id)? {
+            Some(cq) => Ok(cq),
+            None => Err(AbiStatus::Busy.as_i32()),
         }
-        Ok(cq[0])
     }
 
     /// Cierra cualquier recurso del host identificado por su `Handle(i64)`.
@@ -863,21 +1056,13 @@ pub mod fs {
             if rc < 0 {
                 return PickStatus::Error(rc as i64);
             }
-            let mut cq = [crate::CqEntry {
-                req_id: 0,
-                status: 0,
-                flags: 0,
-                value: 0,
-                aux: 0,
-            }; 1];
-            let got = crate::io::poll(&mut cq);
-            if got == 0 {
-                PENDING_FILE_PICK.store(req as u32, core::sync::atomic::Ordering::Relaxed);
-                PickStatus::Pending
-            } else if got > 0 {
-                decode_pick_cq(cq[0])
-            } else {
-                PickStatus::Error(got as i64)
+            match crate::io::poll_for(req) {
+                Ok(None) => {
+                    PENDING_FILE_PICK.store(req as u32, core::sync::atomic::Ordering::Relaxed);
+                    PickStatus::Pending
+                }
+                Ok(Some(cq)) => decode_pick_cq(cq),
+                Err(err) => PickStatus::Error(err as i64),
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -890,21 +1075,17 @@ pub mod fs {
     pub fn pick_poll() -> PickStatus {
         #[cfg(target_arch = "wasm32")]
         {
-            let mut cq = [crate::CqEntry {
-                req_id: 0,
-                status: 0,
-                flags: 0,
-                value: 0,
-                aux: 0,
-            }; 1];
-            let got = crate::io::poll(&mut cq);
-            if got == 0 {
-                PickStatus::Pending
-            } else if got > 0 {
-                PENDING_FILE_PICK.store(0, core::sync::atomic::Ordering::Relaxed);
-                decode_pick_cq(cq[0])
-            } else {
-                PickStatus::Error(got as i64)
+            let req = PENDING_FILE_PICK.load(core::sync::atomic::Ordering::Relaxed) as u64;
+            if req == 0 {
+                return PickStatus::Error(crate::AbiStatus::InvalidArg.as_i32() as i64);
+            }
+            match crate::io::poll_for(req) {
+                Ok(None) => PickStatus::Pending,
+                Ok(Some(cq)) => {
+                    PENDING_FILE_PICK.store(0, core::sync::atomic::Ordering::Relaxed);
+                    decode_pick_cq(cq)
+                }
+                Err(err) => PickStatus::Error(err as i64),
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1005,21 +1186,13 @@ pub mod fs {
             if rc < 0 {
                 return DirPickStatus::Error(rc as i64);
             }
-            let mut cq = [crate::CqEntry {
-                req_id: 0,
-                status: 0,
-                flags: 0,
-                value: 0,
-                aux: 0,
-            }; 1];
-            let got = crate::io::poll(&mut cq);
-            if got == 0 {
-                PENDING_DIR_PICK.store(req as u32, core::sync::atomic::Ordering::Relaxed);
-                DirPickStatus::Pending
-            } else if got > 0 {
-                decode_dir_pick_cq(cq[0])
-            } else {
-                DirPickStatus::Error(got as i64)
+            match crate::io::poll_for(req) {
+                Ok(None) => {
+                    PENDING_DIR_PICK.store(req as u32, core::sync::atomic::Ordering::Relaxed);
+                    DirPickStatus::Pending
+                }
+                Ok(Some(cq)) => decode_dir_pick_cq(cq),
+                Err(err) => DirPickStatus::Error(err as i64),
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1032,21 +1205,17 @@ pub mod fs {
     pub fn dir_pick_poll() -> DirPickStatus {
         #[cfg(target_arch = "wasm32")]
         {
-            let mut cq = [crate::CqEntry {
-                req_id: 0,
-                status: 0,
-                flags: 0,
-                value: 0,
-                aux: 0,
-            }; 1];
-            let got = crate::io::poll(&mut cq);
-            if got == 0 {
-                DirPickStatus::Pending
-            } else if got > 0 {
-                PENDING_DIR_PICK.store(0, core::sync::atomic::Ordering::Relaxed);
-                decode_dir_pick_cq(cq[0])
-            } else {
-                DirPickStatus::Error(got as i64)
+            let req = PENDING_DIR_PICK.load(core::sync::atomic::Ordering::Relaxed) as u64;
+            if req == 0 {
+                return DirPickStatus::Error(crate::AbiStatus::InvalidArg.as_i32() as i64);
+            }
+            match crate::io::poll_for(req) {
+                Ok(None) => DirPickStatus::Pending,
+                Ok(Some(cq)) => {
+                    PENDING_DIR_PICK.store(0, core::sync::atomic::Ordering::Relaxed);
+                    decode_dir_pick_cq(cq)
+                }
+                Err(err) => DirPickStatus::Error(err as i64),
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1289,15 +1458,38 @@ pub mod audio {
 
 /// Red autorizada por el host (`IoOp::Fetch` y `IoOp::Ws*`).
 pub mod net {
-    pub fn fetch_start(method: i32, url: &str, body: &[u8]) -> i64 {
+    /// Resultado completado de `IoOp::Fetch`. El cuerpo ya fue escrito en el
+    /// buffer `out` registrado al llamar a [`fetch_start`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct FetchResponse {
+        pub http_status: u16,
+        pub len: usize,
+    }
+
+    /// Inicia una petición HTTP/HTTPS. El buffer `out` debe permanecer vivo y
+    /// sin reutilizarse hasta que [`fetch_poll`] complete o se llame a [`fetch_cancel`].
+    pub fn fetch_start(method: i32, url: &str, body: &[u8], out: &mut [u8]) -> i64 {
         let u = url.as_bytes();
-        let _ = body;
+        let (Ok(url_len), Ok(body_len), Ok(out_cap)) = (
+            u32::try_from(u.len()),
+            u32::try_from(body.len()),
+            u32::try_from(out.len()),
+        ) else {
+            return crate::AbiStatus::InvalidArg.as_i32() as i64;
+        };
         #[cfg(target_arch = "wasm32")]
         {
             let mut e = crate::io::entry(crate::IoOp::Fetch);
             e.arg0 = method as u32 as u64;
+            e.arg1 = if body_len == 0 {
+                0
+            } else {
+                (body.as_ptr() as u32 as u64) | ((body_len as u64) << 32)
+            };
             e.ptr = u.as_ptr() as u32;
-            e.len = u.len() as u32;
+            e.len = url_len;
+            e.out_ptr = out.as_mut_ptr() as u32;
+            e.out_cap = out_cap;
             let req_id = e.req_id;
             let rc = crate::io::submit(&[e]);
             if rc < 0 {
@@ -1307,35 +1499,23 @@ pub mod net {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (method, u);
+            let _ = (method, u, url_len, body_len, out_cap);
             -1
         }
     }
 
-    pub fn fetch_poll(req_id: i64, out: &mut [u8]) -> i32 {
-        let _ = (req_id, out);
-        #[cfg(target_arch = "wasm32")]
-        {
-            let mut cq = [crate::CqEntry {
-                req_id: 0,
-                status: 0,
-                flags: 0,
-                value: 0,
-                aux: 0,
-            }; 1];
-            let got = crate::io::poll(&mut cq);
-            if got <= 0 {
-                return got;
-            }
-            if cq[0].status == 0 {
-                cq[0].value as i32
-            } else {
-                cq[0].status
-            }
+    /// Consulta el estado de la petición `req_id` sin consumir resultados ajenos.
+    pub fn fetch_poll(req_id: i64) -> Result<Option<FetchResponse>, i32> {
+        if req_id <= 0 {
+            return Err(crate::AbiStatus::InvalidArg.as_i32());
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            -1
+        match crate::io::poll_for(req_id as u64)? {
+            None => Ok(None),
+            Some(cq) if cq.status == 0 => Ok(Some(FetchResponse {
+                http_status: cq.aux as u16,
+                len: cq.value.max(0) as usize,
+            })),
+            Some(cq) => Err(cq.status),
         }
     }
 
@@ -1433,13 +1613,23 @@ pub mod resources {
         }
     }
 
-    pub fn read_start(res_id: i64, offset: i64, len: i32) -> i64 {
+    /// Inicia una lectura asíncrona del recurso `res_id`. El buffer `out` debe
+    /// permanecer vivo y sin reutilizarse hasta completar o cancelar.
+    pub fn read_start(res_id: i64, offset: i64, out: &mut [u8]) -> i64 {
+        if out.is_empty() {
+            return crate::AbiStatus::InvalidArg.as_i32() as i64;
+        }
+        let Ok(len) = u32::try_from(out.len()) else {
+            return crate::AbiStatus::InvalidArg.as_i32() as i64;
+        };
         #[cfg(target_arch = "wasm32")]
         {
             let mut e = crate::io::entry(crate::IoOp::ResourceRead);
             e.handle = res_id;
             e.offset = offset;
-            e.arg0 = len as u32 as u64;
+            e.arg0 = len as u64;
+            e.out_ptr = out.as_mut_ptr() as u32;
+            e.out_cap = len;
             let req_id = e.req_id;
             let rc = crate::io::submit(&[e]);
             if rc < 0 {
@@ -1454,30 +1644,15 @@ pub mod resources {
         }
     }
 
-    pub fn read_poll(req_id: i64, out: &mut [u8]) -> i32 {
-        let _ = (req_id, out);
-        #[cfg(target_arch = "wasm32")]
-        {
-            let mut cq = [crate::CqEntry {
-                req_id: 0,
-                status: 0,
-                flags: 0,
-                value: 0,
-                aux: 0,
-            }; 1];
-            let got = crate::io::poll(&mut cq);
-            if got <= 0 {
-                return got;
-            }
-            if cq[0].status == 0 {
-                cq[0].value as i32
-            } else {
-                cq[0].status
-            }
+    /// Consulta el estado de la lectura `req_id` correlacionando por ID.
+    pub fn read_poll(req_id: i64) -> Result<Option<usize>, i32> {
+        if req_id <= 0 {
+            return Err(crate::AbiStatus::InvalidArg.as_i32());
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            -1
+        match crate::io::poll_for(req_id as u64)? {
+            None => Ok(None),
+            Some(cq) if cq.status == 0 => Ok(Some(cq.value.max(0) as usize)),
+            Some(cq) => Err(cq.status),
         }
     }
 
@@ -2249,13 +2424,22 @@ pub mod gpu {
         }
     }
 
-    pub fn read_start(handle: i32, offset: i32, len: i32) -> i64 {
+    /// Inicia lectura asíncrona desde un búfer `Storage` hacia `dst`.
+    /// `dst` debe permanecer válido hasta que [`read_poll`] complete o se cancele.
+    pub fn read_start(handle: i32, offset: i32, dst: &mut [u8]) -> i64 {
+        if dst.is_empty() {
+            return crate::AbiStatus::InvalidArg.as_i32() as i64;
+        }
+        let Ok(len) = u32::try_from(dst.len()) else {
+            return crate::AbiStatus::InvalidArg.as_i32() as i64;
+        };
         #[cfg(target_arch = "wasm32")]
         {
             let mut e = crate::io::entry(crate::IoOp::GpuReadBuffer);
             e.handle = handle as i64;
             e.offset = offset as i64;
-            e.out_cap = len as u32;
+            e.out_ptr = dst.as_mut_ptr() as u32;
+            e.out_cap = len;
             let req_id = e.req_id;
             let rc = crate::io::submit(&[e]);
             if rc < 0 {
@@ -2270,13 +2454,30 @@ pub mod gpu {
         }
     }
 
-    pub fn read_texture_start(handle: i32, x: i32, y: i32, width: i32, height: i32) -> i64 {
+    /// Inicia exportación asíncrona de una región de textura hacia `dst`.
+    /// `dst` debe permanecer válido hasta que [`read_poll`] complete o se cancele.
+    pub fn read_texture_start(
+        handle: i32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        dst: &mut [u8],
+    ) -> i64 {
+        if dst.is_empty() {
+            return crate::AbiStatus::InvalidArg.as_i32() as i64;
+        }
+        let Ok(len) = u32::try_from(dst.len()) else {
+            return crate::AbiStatus::InvalidArg.as_i32() as i64;
+        };
         #[cfg(target_arch = "wasm32")]
         {
             let mut e = crate::io::entry(crate::IoOp::GpuReadTexture);
             e.handle = handle as i64;
             e.arg0 = (x as u32 as u64) | ((y as u32 as u64) << 32);
             e.arg1 = (width as u32 as u64) | ((height as u32 as u64) << 32);
+            e.out_ptr = dst.as_mut_ptr() as u32;
+            e.out_cap = len;
             let req_id = e.req_id;
             let rc = crate::io::submit(&[e]);
             if rc < 0 {
@@ -2286,37 +2487,23 @@ pub mod gpu {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (handle, x, y, width, height);
+            let _ = (handle, x, y, width, height, len);
             -1
         }
     }
 
+    /// Consulta el estado de una lectura/exportación GPU por `read_id`.
+    /// Devuelve `0` si sigue pendiente, `> 0` con los bytes escritos en `dst`, o error negativo.
     pub fn read_poll(read_id: i64) -> i32 {
-        let _ = read_id;
-        #[cfg(target_arch = "wasm32")]
-        {
-            let mut cq = [crate::CqEntry {
-                req_id: 0,
-                status: 0,
-                flags: 0,
-                value: 0,
-                aux: 0,
-            }; 1];
-            let got = crate::io::poll(&mut cq);
-            if got <= 0 {
-                return got;
-            }
-            if cq[0].status == 0 { 1 } else { cq[0].status }
+        if read_id <= 0 {
+            return crate::AbiStatus::InvalidArg.as_i32();
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            -1
+        match crate::io::poll_for(read_id as u64) {
+            Ok(None) => 0,
+            Ok(Some(cq)) if cq.status == 0 => cq.value as i32,
+            Ok(Some(cq)) => cq.status,
+            Err(rc) => rc,
         }
-    }
-
-    pub fn read_take(read_id: i64, dst: &mut [u8]) -> i32 {
-        let _ = (read_id, dst);
-        crate::AbiStatus::Unsupported.as_i32()
     }
 
     pub fn read_cancel(read_id: i64) -> i32 {
@@ -2897,5 +3084,65 @@ mod tests {
         unsafe {
             heap.dealloc(pl, large);
         }
+    }
+
+    #[test]
+    fn io_demux_correlates_out_of_order_and_cancels() {
+        use super::CqEntry;
+        use super::io::CqDemux;
+        use wasos_abi::{AbiStatus, MAX_IO_IN_FLIGHT};
+
+        let mut demux = CqDemux::new();
+        let mut batch_ready = true;
+        let cq = |req_id: u64, value: i64| CqEntry {
+            req_id,
+            status: 0,
+            flags: 0,
+            value,
+            aux: 200,
+        };
+
+        // Lote con tres operaciones completadas fuera de orden.
+        let hit2 = demux
+            .poll_for_with(20, |max, out| {
+                assert!(max >= 3);
+                if batch_ready {
+                    batch_ready = false;
+                    out[0] = cq(10, 111);
+                    out[1] = cq(20, 222);
+                    out[2] = cq(30, 333);
+                    Ok(3)
+                } else {
+                    Ok(0)
+                }
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit2.req_id, 20);
+        assert_eq!(hit2.value, 222);
+
+        // Las completaciones de 10 y 30 permanecen retenidas sin volver a consultar al host.
+        let hit3 = demux.poll_for_with(30, |_, _| Ok(0)).unwrap().unwrap();
+        assert_eq!(hit3.req_id, 30);
+        assert_eq!(hit3.value, 333);
+
+        // Cancelar 10 descarta su completación retenida.
+        let _ = demux.take(10);
+        assert_eq!(demux.poll_for_with(10, |_, _| Ok(0)).unwrap(), None);
+
+        // Saturación exacta: nunca descarta ni desborda; devuelve Busy al llenarse.
+        for id in 1..=(MAX_IO_IN_FLIGHT as u64) {
+            assert!(demux.push(cq(id, id as i64)));
+        }
+        assert!(!demux.push(cq(999, 999)));
+        assert_eq!(
+            demux.poll_for_with(999, |_, _| Ok(0)),
+            Err(AbiStatus::Busy.as_i32())
+        );
+        assert_eq!(
+            demux.poll_for_with(0, |_, _| Ok(0)),
+            Err(AbiStatus::InvalidArg.as_i32())
+        );
+        assert_eq!(demux.take(42).unwrap().value, 42);
     }
 }

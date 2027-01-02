@@ -58,6 +58,7 @@ Correcciones prioritarias de hallazgos reproducidos en `41de5a9`. SEC01–SEC04 
 ### Estable · Continuación de las validaciones
 
 - [ ] **STAB01 · Resistencia · En curso (Debian remoto)**. Ejecutar sesiones de 24–72 h con carga normal, cierres y reinicios de auxiliares. Medir progreso de sesiones sanas y registrar bloqueos o caídas. [Evidencia](docs/evidence/STAB01.md).
+- [ ] **SDKV1-01 · Paridad del SDK y alta de aplicaciones v1 · En curso**. [Evidencia](docs/evidence/SDKV1-01.md). Resueltos `wasos-init.py` (vende `wasos-abi`), cuerpo HTTP opcional en `IoOp::Fetch`, demultiplexación de CQ por `req_id` y buffers de salida en los wrappers asíncronos del SDK (`net::fetch_*`, `resources::read_*`, `gpu::read_*`, `fs::*pick_*`), demos recompiladas (`15/15` en `wasos_v1`, `www/sqlite.wasm` retirado) y docs sincronizadas. Pendiente puerta local desde terminal limpia (`m32_lx00::sandbox_filter_inheritance` falló por FDs heredados del runner).
 - [ ] **REL07 · Firma e integridad**. Verificar el paquete firmado antes de instalar. Rechazar firma ausente, clave ajena o contenido alterado sin modificar la instalación.
 - [ ] **REL08 · Actualización atómica**. Ampliar REL05 con paquetes verificados por REL07. Interrumpir cada fase y comprobar que el arranque usa la versión anterior o la nueva completa, sin mezclar binarios ni requerir reparación manual.
 - [ ] **REL09 · Compatibilidad Linux**. Definir distribuciones y versiones soportadas. Repetir REL03–05 y REL07–08 en instalaciones limpias de cada una y verificar el rechazo seguro cuando falta aislamiento.
@@ -87,9 +88,9 @@ Estas propuestas no son IDs habilitados. Al activarlas, convertir cada paso en u
 
 ### SDK · Fachada opcional WASI Preview 1
 
-Proponer `sdk/wasos-wasi` para aplicaciones recompiladas. Inventariar cada función de Preview 1 y documentar su equivalente en `wasos_v0`, las diferencias semánticas y los casos sin soporte. Traducir firmas, estructuras, descriptores y errores dentro del módulo. Devolver el error WASI correspondiente cuando falte soporte. Sin duplicar proveedores ni ampliar el microkernel.
+Proponer `sdk/wasos-wasi` para aplicaciones recompiladas. Inventariar cada función de Preview 1 y documentar su equivalente en `wasos_v1`, las diferencias semánticas y los casos sin soporte. Traducir firmas, estructuras, descriptores y errores dentro del módulo. Devolver el error WASI correspondiente cuando falte soporte. Sin duplicar proveedores ni ampliar el microkernel.
 
-Empezar con una lectura desde un archivo autorizado mediante `fs_read`. Comparar bytes y posición con la API nativa. Comprobar que un descriptor revocado o ajeno no entrega datos. El host conserva la autoridad, las cuotas y la revocación incluso si se omite la fachada. Verificar que el módulo adaptado funciona con WASI-lite apagado y que se puede retirar la biblioteca sin afectar al SDK nativo.
+Empezar con una lectura desde un archivo autorizado mediante `IoOp::FsRead`. Comparar bytes y posición con la API nativa. Comprobar que un descriptor revocado o ajeno no entrega datos. El host conserva la autoridad, las cuotas y la revocación incluso si se omite la fachada. Verificar que el módulo adaptado funciona con WASI-lite apagado y que se puede retirar la biblioteca sin afectar al SDK nativo.
 
 ### WasOS 10× · Consumo por aplicación
 
@@ -131,7 +132,7 @@ Usar los resultados de C06 y MED06 antes de elegir presupuestos. No reservar 1 G
 
 WebM (VP9 + Opus) y MP3 ya se añadieron de forma inicial al contrato (`wasos-protocol/src/media.rs`) y al auxiliar `wasos-media-helper` (pendiente ampliar pruebas de sincronización/corrupción/límites y su aislamiento en `BR08` / `FZ01`). Cada nueva combinación debe demostrar apertura, sincronización, rechazo de datos corruptos, límites y mantenimiento de dependencias.
 
-Ya implementado como capacidad de plataforma: `media_video_planes` en `wasos_v0` expone handles GPU opacos de solo lectura `(y, u, v)` para que cualquier app componga uno o varios vídeos dentro de su propio `gpu_submit` (verificado con `multi_video_gpu_planes_independent_layout` y `media_video_planes_readonly_and_ownership_attack`).
+Ya implementado como capacidad de plataforma: `media_ctrl` (operación `VideoPlanes`) en `wasos_v1` expone handles GPU opacos de solo lectura `(y, u, v)` para que cualquier app componga uno o varios vídeos dentro de su propio `gpu_submit` (verificado con `multi_video_gpu_planes_independent_layout` y `media_video_planes_readonly_and_ownership_attack`).
 
 ### Experimentos independientes
 
@@ -150,7 +151,7 @@ Estas tres piezas se activarán cuando exista un caso pesado real que permita me
 | Pieza | Señal para activarla | Qué evaluar |
 |---|---|---|
 | Cuotas ampliables para apps/juegos pesados | Aparece una app o juego que supera los defaults actuales (`8 MiB` de RAM lineal en `wasos-protocol/src/abi.rs`, `32 MiB`/`128 MiB` de VRAM en `wasos-protocol/src/gpu.rs`, `8 MiB` de caché de bloques por origen en `wasos-protocol/src/blocks.rs`). | Perfiles de cuota aprobados por el usuario, caché LRU en disco y medición real de RAM, VRAM y FPS/p99 antes de subir los defaults. |
-| Carga continua (*streaming*) por rangos y sectores | Activos pesados (> decenas de MiB) servidos fuera del `.wasm`. | Streaming por rangos con `resource_read_start`/`resource_read_poll`/`resource_read_cancel`, subida a GPU liberando RAM lineal del guest, cancelación al cambiar de sector y pruebas de rendimiento (tiempo de arranque, latencia de frame y liberación al cerrar). |
+| Carga continua (*streaming*) por rangos y sectores | Activos pesados (> decenas de MiB) servidos fuera del `.wasm`. | Streaming por rangos con `IoOp::ResourceRead`, `io_poll` y `io_cancel`, subida a GPU liberando RAM lineal del guest, cancelación al cambiar de sector y pruebas de rendimiento (tiempo de arranque, latencia de frame y liberación al cerrar). |
 | Rebobinado y bifurcación determinista (*Time-Travel*) | Se activa la capacidad explorada en [IDEAS.md](IDEAS.md) (ideas 2, 6, 7 y 8). | Canonicalización de `NaN`, snapshots periódicos o incrementales (páginas sucias para apps con mucha RAM) + log acotado de `(dt_ms, AbiEvent)` y rehidratación explícita de GPU/audio/red, garantizando que ningún snapshot transporte permisos ni `VerifiedOrigin`. |
 
 ## Plantilla para activar una pieza

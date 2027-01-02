@@ -1,19 +1,19 @@
-# WasOS SDK 0.2.7-beta (`wasos-sdk`)
+# WasOS SDK (`wasos-sdk`, ABI v1)
 
 **[Crear una app paso a paso](GUIA.md)** · **[Buscar una función del SDK](FUNCIONES.md)** · [Eventos del host](GUIA.md#eventos) · [Usar la GPU](GUIA.md#gpu)
 
 Workspace independiente del navegador para crear y publicar aplicaciones `.wasm` para WasOS **sin `extern "C"`, sin `unsafe` y sin WASI**.
 
 > [!NOTE]
-> Este directorio tiene su propio `Cargo.toml` y **no depende del host ni modifica el binario del navegador**. Para usarlo fuera de este repositorio, copia `wasos-sdk/` y la plantilla elegida como carpetas hermanas junto a las licencias. Si copias el [Cargo.toml del workspace](Cargo.toml), conserva en `members` solo las carpetas que hayas copiado.
+> Este directorio tiene su propio `Cargo.toml` y **no depende del host ni modifica el binario del navegador**. Para usarlo fuera de este repositorio, conserva `sdk/wasos-sdk/`, `sdk/<plantilla>/`, `crates/wasos-abi/` y las licencias del SDK de la misma revisión. El contrato `wasos-abi` es puro y sin dependencias externas; no es el host. Si copias el [Cargo.toml del workspace](Cargo.toml), conserva en `members` solo las carpetas que hayas copiado.
 
-**Empieza por [Tu primera aplicación publicada](../docs/GUIA_APPS.md#tu-primera-aplicación-publicada).** El paquete con manual incluye esta guía en `docs/GUIA_APPS.md`. Ejecuta los comandos desde la carpeta que contiene `sdk/` y `docs/`.
+**Empieza por [Tu primera aplicación publicada](../docs/GUIA_APPS.md#tu-primera-aplicación-publicada).** La guía está en `docs/GUIA_APPS.md` de la misma revisión. Ejecuta los comandos desde la carpeta que contiene `sdk/` y `docs/`.
 
 La [plantilla multihilo opcional](template-threads/README.md) habilita un cálculo auxiliar en Rust con autorización del perfil pesado.
 
-## Compatibilidad con WasOS v0.2.7-beta
+## Compatibilidad con WasOS ABI v1
 
-Esta entrega de `wasos-sdk`, sus tres plantillas estándar y [`wgpu-wasos`](wgpu-wasos/) usa la versión de Cargo `0.2.7-beta`. La ABI es `wasos_v1` (20 imports estándar + 2 opcionales de hilos). El protocolo GPU es `0x82`. Recompila las aplicaciones GPU anteriores y actualiza juntos el escritorio y sus auxiliares.
+La versión de paquete Cargo del SDK sigue siendo `0.2.7-beta`, pero ese número no identifica la ABI del host. El código vigente usa `wasos_v1` (20 imports estándar + 2 opcionales), incompatible con los binarios anteriores hasta `v0.2.12-beta`. El protocolo GPU es `0x82`. Recompila las apps con la misma revisión que host y auxiliares; consulta el [contrato v1 del SDK](FUNCIONES.md#contrato-wasos_v1-del-sdk).
 
 Para comprobar ambos espacios de trabajo desde la carpeta que contiene `sdk/`, instala el destino `wasm32-unknown-unknown` y ejecuta
 
@@ -58,7 +58,7 @@ Recompila las aplicaciones GPU anteriores a GW02. Reserva tres bytes adicionales
 
 ## Contenido
 
-- **`wasos-sdk/`** — Crate `#![no_std]` con cero dependencias externas que envuelve los **20 imports estándar de `wasos_v1`** (el validador admite además `thread_spawn`/`thread_join` bajo perfil pesado `THR01`, total **22**):
+- **`wasos-sdk/`** — Crate `#![no_std]` dependiente solo del contrato puro `wasos-abi`, sin dependencias externas, que envuelve los **20 imports estándar de `wasos_v1`** (el validador admite además `thread_spawn`/`thread_join` bajo perfil pesado `THR01`, total **22**):
   - Núcleo: `App`, `export_app!`, `use_default_allocator!`, `heap::{FreeListHeap, WasmLinearAllocator}`, `Canvas` (`copy_within`, `scroll_y`, `blit_row`, `get_pixel`, `pixels`, `pixels_mut`), `rgba`, `surface_present`, `time_now_ms`, `random_get`, `log`, `nav_request`
   - Entrada: `input::Event`, `input::poll`, `input::capture`, `input::gamepad_state`
   - Archivos y carpetas: `fs::{pick_open, pick_poll, pick_cancel, read, write, close, dir_pick_open, dir_pick_poll, dir_pick_cancel, dir_list, dir_open_file, dir_close}`
@@ -68,7 +68,7 @@ Recompila las aplicaciones GPU anteriores a GW02. Reserva tres bytes adicionales
   - Red: `net::{fetch_start, fetch_poll, fetch_cancel, ws_open, ws_send, ws_recv, ws_close}`
   - Recursos `.wasman`: `resources::{info, read_start, read_poll, read_cancel}`
   - Media: `media::{open, open_url, decode_image, info, set_paused, set_volume, video_planes, seek, poll_frame, release_frame, close}`
-  - Transporte interno GPU: `gpu::{CommandBuffer, VertexLayout, BufferUsage, TextureFormat, BindEntryKind, BindGroupEntry, PIPELINE_*, create_buffer, write_buffer, read_buffer, upload_from_file, write_f32, create_texture, write_texture, write_texture_region, copy_buffer, copy_texture, create_render_target, create_bind_group, create_bind_group_pipeline, create_compute_pipeline, create_shader, create_pipeline, create_texture_pipeline, submit, submit_tracked, poll_ticket, caps, read_start, read_texture_start, read_poll, read_take, read_cancel, destroy}`
+  - Transporte interno GPU: `gpu::{CommandBuffer, VertexLayout, BufferUsage, TextureFormat, BindEntryKind, BindGroupEntry, PIPELINE_*, create_buffer, write_buffer, read_buffer, upload_from_file, write_f32, create_texture, write_texture, write_texture_region, copy_buffer, copy_texture, create_render_target, create_bind_group, create_bind_group_pipeline, create_compute_pipeline, create_shader, create_pipeline, create_texture_pipeline, submit, submit_tracked, poll_ticket, caps, read_start, read_texture_start, read_poll, read_cancel, destroy}`
   - Servidor local loopback (`127.0.0.1`): `local::{listen, accept, recv, send, close_conn, close_listener}`
 - **[`wgpu-wasos/`](wgpu-wasos/)** — Adaptador recomendado para Rust. Implementa un subconjunto de WebGPU. Consulta el [ejemplo del triángulo](wgpu-wasos/triangle/src/lib.rs).
 - **`template/`** — Plantilla mínima interactiva en Rust `#![no_std]` sin heap, lista para clonar y editar.

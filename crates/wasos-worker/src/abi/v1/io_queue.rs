@@ -12,11 +12,11 @@ use wasos_abi::{
     SqEntry, validate_batch_count,
 };
 use wasos_protocol::{
-    AbiError, AudioFormat, AudioSampleFormat, ByteRange, DirPickPoll, FetchMethod, FetchPoll,
-    FetchRequest, FetchRequestId, FilePickPoll, FileRights, GpuCompletionStatus, GpuReadId,
-    GpuReadStatus, GpuTextureRegion, GpuTicket, LocalServerAcceptPoll, LocalServerRecvPoll,
-    MAX_CLIPBOARD_BYTES, ReadPoll, ReadRequestId, ResourceId, WsMessage, WsMessageKind, WsPoll,
-    encode_dir_entries, validate_clipboard_text,
+    AbiError, AudioFormat, AudioSampleFormat, ByteRange, DirPickPoll, FETCH_MAX_BODY_BYTES,
+    FetchMethod, FetchPoll, FetchRequest, FetchRequestId, FilePickPoll, FileRights,
+    GpuCompletionStatus, GpuReadId, GpuReadStatus, GpuTextureRegion, GpuTicket,
+    LocalServerAcceptPoll, LocalServerRecvPoll, MAX_CLIPBOARD_BYTES, ReadPoll, ReadRequestId,
+    ResourceId, WsMessage, WsMessageKind, WsPoll, encode_dir_entries, validate_clipboard_text,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -695,11 +695,37 @@ fn dispatch_entry(caller: &mut Caller<'_, AbiHostState>, entry: SqEntry) {
                     return;
                 }
             };
+            let body = if entry.arg1 == 0 {
+                Vec::new()
+            } else {
+                let body_ptr = entry.arg1 as u32;
+                let body_len = (entry.arg1 >> 32) as usize;
+                if body_len == 0 {
+                    Vec::new()
+                } else if body_len > FETCH_MAX_BODY_BYTES {
+                    caller
+                        .data_mut()
+                        .v1_io
+                        .complete(entry.req_id, AbiStatus::QuotaExceeded, 0, 0);
+                    return;
+                } else {
+                    let Some(bytes) = guest_read_vec(caller, body_ptr as i32, body_len) else {
+                        caller.data_mut().v1_io.complete(
+                            entry.req_id,
+                            AbiStatus::MemoryFault,
+                            0,
+                            0,
+                        );
+                        return;
+                    };
+                    bytes
+                }
+            };
             let req = FetchRequest {
                 method,
                 url,
                 headers: Vec::new(),
-                body: Vec::new(),
+                body,
             };
             // SAFETY: `HostBridgeScope` mantiene válido `fetch_bridge`.
             match unsafe { (&mut *bridge_ptr).start_fetch(session, req) } {

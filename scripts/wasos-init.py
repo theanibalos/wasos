@@ -30,12 +30,13 @@ def main() -> int:
 
     repo_root = Path(__file__).resolve().parent.parent
     sdk_dir = repo_root / "sdk" / "wasos-sdk"
+    abi_dir = repo_root / "crates" / "wasos-abi"
     template_name = "template-gpu" if args.gpu else "template"
     template_src = repo_root / "sdk" / template_name / "src" / "lib.rs"
     agents_src = repo_root / "sdk" / "AGENTS.md"
 
-    if not sdk_dir.is_dir() or not template_src.is_file():
-        print(f"error: no se encontró el SDK en {sdk_dir}", file=sys.stderr)
+    if not sdk_dir.is_dir() or not abi_dir.is_dir() or not template_src.is_file():
+        print(f"error: no se encontró el SDK/ABI en {sdk_dir} / {abi_dir}", file=sys.stderr)
         return 1
 
     dest = args.dest.resolve()
@@ -49,10 +50,16 @@ def main() -> int:
     lib_rs = dest / "src" / "lib.rs"
     agents_md = dest / "AGENTS.md"
     vendored_sdk = dest / "wasos-sdk"
-    if dest.is_relative_to(sdk_dir) or vendored_sdk == sdk_dir:
-        parser.error("el destino se solapa con el SDK original")
+    vendored_abi = dest / "wasos-abi"
+    if (
+        dest.is_relative_to(sdk_dir)
+        or dest.is_relative_to(abi_dir)
+        or vendored_sdk == sdk_dir
+        or vendored_abi == abi_dir
+    ):
+        parser.error("el destino se solapa con el SDK o ABI original")
     licenses = [dest / name for name in ("LICENSE-MIT", "LICENSE-APACHE")]
-    targets = [cargo_toml, lib_rs, agents_md, vendored_sdk, *licenses]
+    targets = [cargo_toml, lib_rs, agents_md, vendored_sdk, vendored_abi, *licenses]
     if any(p.is_symlink() for p in [dest / "src", *targets]):
         parser.error("el destino contiene enlaces simbólicos")
 
@@ -64,13 +71,26 @@ def main() -> int:
 
     (dest / "src").mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest) as stage:
-        fresh = Path(stage) / "wasos-sdk"
-        shutil.copytree(sdk_dir, fresh, ignore=shutil.ignore_patterns("target", ".git"))
-        if vendored_sdk.exists():
-            backup = Path(tempfile.mkdtemp(prefix="sdk-backup-", dir=dest))
-            vendored_sdk.rename(backup / "wasos-sdk")
-            print(f"SDK anterior guardado en {backup}")
-        fresh.rename(vendored_sdk)
+        fresh_sdk = Path(stage) / "wasos-sdk"
+        fresh_abi = Path(stage) / "wasos-abi"
+        shutil.copytree(sdk_dir, fresh_sdk, ignore=shutil.ignore_patterns("target", ".git"))
+        shutil.copytree(abi_dir, fresh_abi, ignore=shutil.ignore_patterns("target", ".git"))
+        sdk_manifest = fresh_sdk / "Cargo.toml"
+        sdk_toml = sdk_manifest.read_text(encoding="utf-8")
+        rewritten = sdk_toml.replace('path = "../../crates/wasos-abi"', 'path = "../wasos-abi"')
+        if rewritten == sdk_toml:
+            print("error: no se pudo ajustar la ruta de wasos-abi en wasos-sdk/Cargo.toml", file=sys.stderr)
+            return 1
+        sdk_manifest.write_text(rewritten, encoding="utf-8")
+        for target_dir, fresh_dir, label in (
+            (vendored_sdk, fresh_sdk, "SDK"),
+            (vendored_abi, fresh_abi, "ABI"),
+        ):
+            if target_dir.exists():
+                backup = Path(tempfile.mkdtemp(prefix=f"{label.lower()}-backup-", dir=dest))
+                target_dir.rename(backup / target_dir.name)
+                print(f"{label} anterior guardado en {backup}")
+            fresh_dir.rename(target_dir)
     for lic in ("LICENSE-MIT", "LICENSE-APACHE"):
         lic_src = repo_root / "sdk" / lic
         if lic_src.is_file():

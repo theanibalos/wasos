@@ -86,10 +86,10 @@ const ARTICLES: [Article; 3] = [
         paragraphs: &[
             "WasOS separa un nucleo minimo e intercambiable de todos los servicios de plataforma. Cada modulo externo (red TLS, superficies graficas, entrada, cache por contenido y ejecucion Wasm) entra unicamente por composicion opcional en wiring.rs.",
             "Cuando abres esta pagina, tu binario .wasm corre dentro de una sandbox Wasmtime sin acceso a archivos locales, sin red directa y con presupuesto estricto de memoria lineal y combustible por frame.",
-            "Toda la comunicacion grafica ocurre mediante nuestro ABI wasos_v0 de solo 4 funciones importadas y eventos binarios de 16 bytes little-endian: teclado, puntero, texto, rueda del raton y cambio de resolucion.",
+            "Toda la comunicacion grafica ocurre mediante la ABI wasos_v1 de 20 imports estandar y eventos binarios de 16 bytes little-endian: teclado, puntero, texto, rueda del raton y cambio de resolucion.",
         ],
         code: &[
-            "#[link(wasm_import_module = \"wasos_v0\")]",
+            "#[link(wasm_import_module = \"wasos_v1\")]",
             "unsafe extern \"C\" {",
             "  fn surface_present(ptr: i32, w: i32, h: i32) -> i32;",
             "  fn input_poll(out_ptr: i32) -> i32;",
@@ -688,7 +688,7 @@ fn layout_and_draw(st: &mut State, fb: &mut [u32]) {
             h,
             16,
             h - 20,
-            "wasos_v0 TLS #![no_std]",
+            "wasos_v1 TLS #![no_std]",
             1,
             COL_MUTED,
             SIDEBAR_W - 10,

@@ -1,9 +1,9 @@
 # Especificación de `wasos_v1`
 
-Diseño de la nueva ABI `wasos_v1` para sustituir a `wasos_v0` (83 imports estándar + 2 opcionales de hilos) antes de la versión estable (`REL10`).
+Contrato implementado de `wasos_v1`: 20 imports estándar y 2 opcionales de hilos. Sustituye a la ABI histórica `wasos_v0` (83 imports estándar + 2 de hilos). La migración del código no implica aprobación de la versión estable (`REL10`); los tags hasta `v0.2.12-beta` usan v0.
 
 - **Fuente única de verdad:** [crates/wasos-abi](../crates/wasos-abi/src/lib.rs) (`#![no_std]`, `#![forbid(unsafe_code)]`, 0 dependencias).
-- **Sin compatibilidad heredada:** una vez migrados el host, `wasos-sdk`, `wgpu-wasos` y las apps/fixtures, se retira `wasos_v0` por completo.
+- **Sin compatibilidad heredada:** el host vigente rechaza `wasos_v0`; recompila aplicaciones y actualiza host y auxiliares juntos.
 - **Microkernel síncrono:** `wasos-kernel` sigue siendo síncrono y la composición de proveedores sigue siendo estática en `wiring/`.
 
 ## Superficie `wasos_v1` (20 imports estándar + 2 hilos)
@@ -14,7 +14,7 @@ Diseño de la nueva ABI `wasos_v1` para sustituir a `wasos_v0` (83 imports está
 | **Handles uniformes** | 1 | `handle_close(handle: i64)` (sustituye 8 cierres distintos) |
 | **Núcleo síncrono rápido** | 8 | `surface_present`, `input_poll`, `input_capture`, `gamepad_state`, `time_now_ms`, `random_get`, `log`, `nav_request` |
 | **GPU** | 5 | `gpu_caps`, `gpu_create`, `gpu_write`, `gpu_copy`, `gpu_submit` |
-| **Audio RT** | 2 | `audio_write_pcm`, `audio_clock_ms` (`audio_open` vía `io_submit`) |
+| **Audio RT** | 2 | `audio_write_pcm`, `audio_clock_ms` (`IoOp::AudioOpen` vía `io_submit`) |
 | **Media (ruta caliente)** | 1 | `media_ctrl` (`Info`, `SetPaused`, `SetVolume`, `VideoPlanes`, `PollFrame`, `ReleaseFrame`) |
 | **Hilos opcionales** | 2 | `thread_spawn`, `thread_join` (solo bajo perfil con hilos) |
 
@@ -40,14 +40,26 @@ Diseño de la nueva ABI `wasos_v1` para sustituir a `wasos_v0` (83 imports está
 | `70–71` | Portapapeles | `ClipboardRead`, `ClipboardWrite` |
 | `80–83` | Servidor local | `LocalListen`, `LocalAccept`, `LocalRecv`, `LocalSend` |
 
+## Uso de la cola y buffers
+
+El host despacha `io_submit(sq_ptr, count)` y devuelve la cantidad de entradas aceptadas o un estado negativo. El éxito del envío no garantiza el éxito de una operación: recoge la CQ con `io_poll(cq_ptr, max_count)`, que devuelve el número de resultados escritos (cero si ninguno está listo) o un estado negativo. Asigna un `req_id` distinto a cada operación, inicializa los campos no usados a cero, procesa resultados por identificador y comprueba `status` antes de `value` y `aux`. Una petición puede completar inmediatamente o en un frame posterior. `io_cancel(req_id)` cancela por identificador; `handle_close(handle)` revoca el recurso.
+
+En las operaciones con transferencia hacia el guest, `out_ptr` es un desplazamiento en la memoria lineal y `out_cap` es la capacidad en bytes. El buffer debe estar reservado y no reutilizarse hasta recibir la finalización o cancelar la petición. El host conserva la autoridad y limita la transferencia a ese buffer; no entrega punteros nativos. Los campos `ptr` y `len` describen la entrada. Para el significado exacto de cada operación consulta el [dispatcher v1](../crates/wasos-worker/src/abi/v1/io_queue.rs), los [wrappers en Rust](../sdk/wasos-sdk/src/lib.rs) y las [firmas documentadas](GUIA_APPS.md#2-imports-permitidos-wasos_v1).
+
+Por ejemplo, los descriptores de lectura `FsRead` usan `handle` (archivo autorizado), `offset`, `out_ptr` y `out_cap`; `FsWrite` usa `handle`, `ptr` y `len`. `ResourceRead` usa `handle`, `offset`, `arg0` (longitud), `out_ptr` y `out_cap`. `Fetch` usa `arg0` (método), `arg1` (opcional: `(body_ptr as u64) | ((body_len as u64) << 32)`), `ptr`/`len` (URL UTF-8) y `out_ptr`/`out_cap` (cuerpo crudo de respuesta; el estado HTTP vuelve en `CqEntry::aux`). `GpuReadBuffer` usa `handle`, `offset` y el buffer de salida; `GpuReadTexture` empaqueta `x/y` en `arg0` y `width/height` en `arg1` (dos u32 LE por palabra), más el buffer de salida.
+
+La ABI directa tiene handles `i64`, el protocolo GPU se describe en [wasos_v1_gpu.json](abi/wasos_v1_gpu.json) y `media_ctrl` usa `MediaCtrlOp`. Los wrappers del SDK correlacionan `req_id` mediante un demultiplexor acotado (`MAX_IO_IN_FLIGHT = 64`) en `wasos_sdk::io::poll_for`; consulta la [referencia del SDK](../sdk/FUNCIONES.md#contrato-wasos_v1-del-sdk).
+
 ## Invariantes de seguridad (anti-TOCTOU y aislamiento)
 
-1. El host **nunca** opera sobre punteros vivos del guest: hace una copia *snapshot* acotada de cada `SqEntry` antes de validar.
+1. El host copia los descriptores `SqEntry` a un *snapshot* acotado antes de validar y despachar. Las operaciones que entregan datos conservan los punteros y capacidades de salida y verifican las escrituras sobre la memoria lineal; la app debe mantener esos buffers válidos hasta completar o cancelar.
 2. `reserved != 0`, opcodes desconocidos o `count` fuera de `1..=MAX_IO_BATCH` se rechazan sin efectos parciales.
 3. Permisos, cuotas, `EgressMode` y `NavGeneration` se validan **síncronamente** al drenar la SQ; cualquier resultado tardío tras navegación o cierre se descarta con `StaleGeneration` o `Canceled`.
 4. Ningún handle nativo sale del host.
 
-## Checklist de migración (4 fases)
+## Checklist histórico de migración (4 fases)
+
+Estas casillas recogen el cierre de la migración inicial; no sustituyen las pruebas funcionales de cada helper ni la aprobación de REL10. La [referencia del SDK](../sdk/FUNCIONES.md#contrato-wasos_v1-del-sdk) describe los wrappers v1 vigentes.
 
 ### Fase 1 · Contrato y especificación
 - [x] **ABI1-01 · Crate `crates/wasos-abi` y `docs/ABI_V1.md`**. Contrato `#![no_std]` compartido (0 deps, 0 `unsafe`), `SqEntry`/`CqEntry`, `IoOp`, `Handle`, `AbiStatus`, validación de lote y pruebas válidas/adversariales.

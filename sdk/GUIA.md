@@ -6,7 +6,7 @@
 
 ## Un botón que funciona
 
-Descarga el [SDK con plantillas](https://github.com/theanibalos/wasos/releases/download/v0.2.7-beta/wasos-sdk-v0.2.7-beta-docs.tar.gz) o usa el repositorio. En una copia de trabajo, reemplaza el contenido de [sdk/template/src/lib.rs](template/src/lib.rs) por este programa completo. El rectángulo cambia de azul a naranja al pulsarlo con el botón izquierdo o al presionar Espacio.
+Usa el SDK del repositorio de la misma revisión que tu host v1 (incluido `crates/wasos-abi/`). Las descargas de tags v0 anteriores son incompatibles. En una copia de trabajo, reemplaza el contenido de [sdk/template/src/lib.rs](template/src/lib.rs) por este programa completo. El rectángulo cambia de azul a naranja al pulsarlo con el botón izquierdo o al presionar Espacio.
 
 ```rust
 #![no_std]
@@ -102,7 +102,7 @@ Ignora variantes desconocidas. Para controles con texto y formularios, consulta 
 
 En la pestaña enfocada, leer un `MouseDown` o `KeyDown` permite solicitar **una** acción protegida en ese frame. Navegar, abrir un selector y usar el portapapeles comparten esa oportunidad. Un `MouseUp` aislado, un temporizador o mover el ratón no la conceden. Solicita la acción al procesar el evento. El usuario y el host conservan la decisión final.
 
-Por ejemplo, dentro de la rama del botón puedes sustituir el cambio de color por `self.activo = wasos_sdk::clipboard::write("Hola") == 4;`. Para navegar usa en su lugar `wasos_sdk::nav_request("https://example.org/app.wasm", 0)`. Un retorno de 1 indica solicitud registrada, no que la página ya esté cargada.
+Por ejemplo, dentro de la rama del botón puedes sustituir el cambio de color por `self.activo = wasos_sdk::clipboard::write("Hola") == 4;`. Para navegar usa en su lugar `wasos_sdk::nav_request("https://example.org/app.wasm", 0)`. Un retorno de 0 indica solicitud registrada, no que la página ya esté cargada.
 
 ## GPU
 
@@ -165,7 +165,7 @@ begin_compute_pass() → set_compute_pipeline(pipeline) → set_bind_group(0, gr
 → dispatch_workgroups(x, y, z) → end_compute_pass() → gpu::submit(...)
 ```
 
-Lee el resultado con `gpu::read_buffer`. Un envío exclusivo de cómputo no presenta una imagen. Si necesitas dibujar, añade una pasada gráfica o presenta un Canvas. Libera tus identificadores con `gpu::destroy` al sustituirlos, incluso si la inicialización falla a medias. Consulta [cuotas](AGENTS.md) y [formato de comandos](FUNCIONES.md#grabar-comandos).
+Lee el resultado mediante `IoOp::GpuReadBuffer` con destino registrado y recogida de CQ; el wrapper `gpu::read_buffer` puede devolver Busy antes de que finalice. Un envío exclusivo de cómputo no presenta una imagen. Si necesitas dibujar, añade una pasada gráfica o presenta un Canvas. Libera tus identificadores con `gpu::destroy` al sustituirlos, incluso si la inicialización falla a medias. Consulta [cuotas](AGENTS.md) y [formato de comandos](FUNCIONES.md#grabar-comandos).
 
 ## Archivos
 
@@ -205,9 +205,9 @@ El ejemplo usa solo el primer byte. Para archivos grandes, procesa los primeros 
 
 Importa los módulos que uses con `use wasos_sdk::{net, resources, local};`. Guarda el identificador de cada operación en tu estructura. Inicia una sola vez, consulta en frames posteriores y vuelve al host mientras esperas. Evita un bucle que espere a que la red responda.
 
-- **HTTP**. Para GET usa `net::fetch_start(1, url, &[])`. Si el identificador es positivo, llama después a `net::fetch_poll(id, &mut datos)`. Con 0 espera, con un negativo finaliza con error y con un positivo analiza la [cabecera WFN1](FUNCIONES.md#red). Comprueba el estado HTTP antes de interpretar el cuerpo. Si cambias de página en tu app, cancela la petición anterior.
+- **HTTP**. Usa `net::fetch_start(method, url, body, &mut out)` y sondea con `net::fetch_poll(req_id)` (o `IoOp::Fetch` directamente con `wasos_sdk::io`). Mantén `out` vivo y sin reutilizar hasta que `fetch_poll` devuelva `Ok(Some(FetchResponse { http_status, len }))`, `Err(_)` o se llame a `net::fetch_cancel(req_id)`. El host escribe el cuerpo crudo en `out`.
 - **WebSocket**. Abre con `net::ws_open`, envía texto con `net::ws_send(id, 1, b"hola")`, lee con `net::ws_recv` y cierra con `net::ws_close`. El primer byte recibido identifica el tipo. Los destinos están sujetos a la política del host.
-- **Recursos de la aplicación**. Para datos publicados con un manifiesto `.wasman`, usa `let mut info = [0u8; 16];` y `resources::info(0, &mut info)`. Si devuelve 1, decodifica identificador y tamaño como dos `u64` little-endian. Pide solo el rango necesario, consulta y cancela las lecturas obsoletas. [Ejemplo progresivo](../examples/progressive/main.rs).
+- **Recursos de la aplicación**. Para datos publicados con un manifiesto `.wasman`, usa `let mut info = [0u8; 16];` y `resources::info(0, &mut info)`. Si devuelve 1, decodifica identificador y tamaño como dos `u64` little-endian. Pide solo el rango necesario mediante `resources::read_start(res_id, offset, &mut buf)` y sondea con `resources::read_poll(req_id)`; cancela las lecturas obsoletas con `resources::read_cancel(req_id)`. [Ejemplo progresivo](../examples/progressive/main.rs).
 - **Servidor local**. `local::listen("127.0.0.1", puerto)` requiere consentimiento. Acepta conexiones, lee y envía por partes. Cierra cada conexión y luego el listener. [Ejemplo HTTP](../examples/README.md#un-servidor-en-una-pestaña).
 
 ### Carga progresiva de un juego
@@ -216,7 +216,7 @@ Organiza el paquete para poder dibujar el menú con el módulo y un índice pequ
 
 - Empieza por el rango que permite jugar. Agrupa datos contiguos hasta 1 MiB por lectura. El límite es un máximo, pedir un MiB para una cabecera pequeña retrasa el primer dibujo.
 - Por defecto hay cuatro lecturas simultáneas por sesión. Conserva un hueco para la interacción si anticipas la escena siguiente. El presupuesto de bytes entregados es de 64 MiB por sesión y 256 MiB globales. También cuenta una lectura desde la caché.
-- Consulta cada solicitud con `read_poll` en los cuadros siguientes. Con `0`, sigue dibujando. Con un valor positivo, procesa solo los bytes recibidos. Con `-4`, revisa las cuotas antes de volver a pedir datos. Al cambiar de escena, cancela solicitudes obsoletas con `read_cancel`.
+- Consulta la CQ en los frames siguientes con `resources::read_poll(req_id)` (el demultiplexor interno correlaciona `req_id`). Si no hay resultado, sigue dibujando. Con estado 0, procesa únicamente los bytes entregados. Con `-4`, revisa las cuotas. Al cambiar de escena, cancela las solicitudes obsoletas mediante `io::cancel`. Consulta la [referencia v1 del SDK](FUNCIONES.md#contrato-wasos_v1-del-sdk).
 - Mide por separado el tiempo hasta el menú y hasta la primera acción jugable, con caché fría y caliente. No dependas de que los datos persistan entre sesiones.
 
 ## Audio y vídeo
@@ -225,7 +225,7 @@ Los ejemplos usan los módulos de `wasos_sdk`. Importa `use wasos_sdk::{audio, m
 
 Para sonido estéreo abre una vez con `audio::open(48_000, 2, 1, 19_200)`. Envía muestras PCM i16 little-endian intercaladas izquierda/derecha con `write_pcm`. Cada frame de audio ocupa cuatro bytes. Si se aceptan 100 frames, avanza 400 bytes. Ante búfer lleno espera al siguiente turno. Usa `clock_ms` para sincronizar y `close` al terminar. [Ejemplo de audio](../examples/audio/main.rs).
 
-Para vídeo abre un origen autorizado mediante `media::open`. Consulta `info` y después `poll_frame`. Aquí **0 significa listo, 1 pendiente y 2 fin**. Al recibir un frame listo, utiliza sus datos y devuelve el préstamo con `release_frame` incluso si el renderizado falla. Conserva la generación y el identificador del mismo frame. Tras un salto temporal descarta estado anterior. Cierra con `media::close`. [Formatos de salida](FUNCIONES.md#medios) · [Reproductor](../examples/player/main.rs).
+Para vídeo abre un origen autorizado mediante `media::open`. Consulta `info` y después `poll_frame`. Aquí **1 significa listo, 0 pendiente y 2 fin**; `media::info` devuelve los bytes escritos (48), no 0 al éxito. Al recibir un frame listo, utiliza sus datos y devuelve el préstamo con `release_frame` incluso si el renderizado falla. Conserva la generación y el identificador del mismo frame. Tras un salto temporal descarta estado anterior. Cierra con `media::close`. [Formatos de salida](FUNCIONES.md#medios) · [Reproductor](../examples/player/main.rs).
 
 ## Antes de compartir
 

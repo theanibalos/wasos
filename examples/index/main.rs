@@ -80,7 +80,7 @@ struct AppCard {
     kind: CardKind,
 }
 
-const CARDS: [AppCard; 16] = [
+const CARDS: [AppCard; 15] = [
     AppCard {
         title: "Blog WasOS",
         desc: "Lectura responsive #![no_std] con scroll y enlaces",
@@ -104,7 +104,7 @@ const CARDS: [AppCard; 16] = [
     },
     AppCard {
         title: "Mini Cursor ABI",
-        desc: "Demo ligera (5.5 KiB) de eventos wasos_v0",
+        desc: "Demo ligera (5.5 KiB) de eventos wasos_v1",
         target: "/cursor.wasm",
         tag: "MISMO ORIGEN",
         kind: CardKind::SameOrigin,
@@ -184,13 +184,6 @@ const CARDS: [AppCard; 16] = [
         desc: "Almacen KV HTTP efimero 127.0.0.1:7788 (M36)",
         target: "/devserver.wasm",
         tag: "DEV LOCAL",
-        kind: CardKind::SameOrigin,
-    },
-    AppCard {
-        title: "SQLite",
-        desc: "Base de datos SQLite en WebAssembly (no_std)",
-        target: "/sqlite.wasm",
-        tag: "DATOS",
         kind: CardKind::SameOrigin,
     },
 ];
@@ -492,7 +485,7 @@ fn draw_ui(st: &mut State, fb: &mut [u32]) {
         st.h,
         24,
         38,
-        "Hipervinculos wasos_v0 · Clic para abrir .wasm",
+        "Hipervinculos wasos_v1 · Clic para abrir .wasm",
         1,
         COL_ACCENT,
         st.w - 20,

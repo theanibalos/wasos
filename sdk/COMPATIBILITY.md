@@ -19,7 +19,7 @@ Para Rust, empieza por una función que puedas probar sin abrir ventanas, leer a
 |---|---|
 | Leer una ruta con `std::fs` | Pide al usuario un archivo con `fs::pick_open`. Entrega a la biblioteca los bytes leídos con `fs::read`. |
 | Guardar preferencias | Usa `storage::get` y `storage::set` por origen. Para exportar un documento utiliza el selector de archivos. |
-| Esperar una petición HTTP | Conserva el identificador de `net::fetch_start`, consulta `net::fetch_poll` en frames posteriores y cancela con `net::fetch_cancel`. |
+| Esperar una petición HTTP | Usa `net::fetch_start(method, url, body, &mut out)` y `net::fetch_poll(req_id)` (con `out` vivo hasta completar o cancelar). |
 | Dormir o ejecutar un bucle bloqueante | Usa `dt_ms` o `time_now_ms()` y reparte el trabajo entre frames. |
 | Leer teclado y ratón | Consume cada evento una vez con `input::poll()` o `input::poll_raw()` si necesitas scancode, modificadores o botón físico. |
 | Dibujar una interfaz | Empieza con `Canvas` para píxeles RGBA o usa `gpu` para comandos y shaders WGSL. |

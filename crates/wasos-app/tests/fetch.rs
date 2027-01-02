@@ -188,7 +188,7 @@ fn fetch_driver_wasm(url_a: &str, url_b: &str, body: &str) -> Vec<u8> {
             (global $id_b (mut i64) (i64.const 0))
             (global $id_c (mut i64) (i64.const 0))
             (global $next_req (mut i64) (i64.const 1))
-            (func $fetch_start (param $method i32) (param $url_ptr i32) (param $url_len i32) (param $out_ptr i32) (param $out_cap i32) (result i64)
+            (func $fetch_start (param $method i32) (param $url_ptr i32) (param $url_len i32) (param $body_ptr i32) (param $body_len i32) (param $out_ptr i32) (param $out_cap i32) (result i64)
                 (local $req i64)
                 (local.set $req (global.get $next_req))
                 (global.set $next_req (i64.add (local.get $req) (i64.const 1)))
@@ -196,6 +196,12 @@ fn fetch_driver_wasm(url_a: &str, url_b: &str, body: &str) -> Vec<u8> {
                 (i64.store (i32.const 16384) (local.get $req))
                 (i32.store16 (i32.const 16392) (i32.const 20))
                 (i64.store (i32.const 16416) (i64.extend_i32_u (local.get $method)))
+                (i64.store (i32.const 16424)
+                    (i64.or
+                        (i64.extend_i32_u (local.get $body_ptr))
+                        (i64.shl (i64.extend_i32_u (local.get $body_len)) (i64.const 32))
+                    )
+                )
                 (i32.store (i32.const 16432) (local.get $url_ptr))
                 (i32.store (i32.const 16436) (local.get $url_len))
                 (i32.store (i32.const 16440) (local.get $out_ptr))
@@ -260,12 +266,12 @@ fn fetch_driver_wasm(url_a: &str, url_b: &str, body: &str) -> Vec<u8> {
             (func (export "wasos_frame") (param $cmd i32)
                 (local $r i32)
                 (if (i32.eq (local.get $cmd) (i32.const 1)) (then
-                    (global.set $id_a (call $fetch_start (i32.const 1) (i32.const 0) (i32.const {la}) (i32.const 2048) (i32.const 2048)))
+                    (global.set $id_a (call $fetch_start (i32.const 1) (i32.const 0) (i32.const {la}) (i32.const 0) (i32.const 0) (i32.const 2048) (i32.const 2048)))
                     (call $emit_i64 (global.get $id_a))
                     (return)
                 ))
                 (if (i32.eq (local.get $cmd) (i32.const 2)) (then
-                    (global.set $id_b (call $fetch_start (i32.const 3) (i32.const 512) (i32.const {lb}) (i32.const 2048) (i32.const 2048)))
+                    (global.set $id_b (call $fetch_start (i32.const 3) (i32.const 512) (i32.const {lb}) (i32.const 1024) (i32.const {lbody}) (i32.const 2048) (i32.const 2048)))
                     (call $emit_i64 (global.get $id_b))
                     (return)
                 ))
@@ -292,15 +298,15 @@ fn fetch_driver_wasm(url_a: &str, url_b: &str, body: &str) -> Vec<u8> {
                     (return)
                 ))
                 (if (i32.eq (local.get $cmd) (i32.const 6)) (then
-                    (call $emit_i64 (call $fetch_start (i32.const 99) (i32.const 0) (i32.const {la}) (i32.const 2048) (i32.const 2048)))
+                    (call $emit_i64 (call $fetch_start (i32.const 99) (i32.const 0) (i32.const {la}) (i32.const 0) (i32.const 0) (i32.const 2048) (i32.const 2048)))
                     (return)
                 ))
                 (if (i32.eq (local.get $cmd) (i32.const 7)) (then
-                    (call $emit_i64 (call $fetch_start (i32.const 1) (i32.const -1) (i32.const 10) (i32.const 2048) (i32.const 2048)))
+                    (call $emit_i64 (call $fetch_start (i32.const 1) (i32.const -1) (i32.const 10) (i32.const 0) (i32.const 0) (i32.const 2048) (i32.const 2048)))
                     (return)
                 ))
                 (if (i32.eq (local.get $cmd) (i32.const 8)) (then
-                    (global.set $id_c (call $fetch_start (i32.const 1) (i32.const 512) (i32.const {lb}) (i32.const 2048) (i32.const 8)))
+                    (global.set $id_c (call $fetch_start (i32.const 1) (i32.const 512) (i32.const {lb}) (i32.const 0) (i32.const 0) (i32.const 2048) (i32.const 8)))
                     (call $emit_i64 (global.get $id_c))
                     (return)
                 ))
@@ -320,8 +326,8 @@ fn fetch_driver_wasm(url_a: &str, url_b: &str, body: &str) -> Vec<u8> {
         )"#,
         la = url_a.len(),
         lb = url_b.len(),
+        lbody = body.len(),
     );
-    let _ = body;
     wat::parse_str(&src).expect("compile driver wat")
 }
 
@@ -380,8 +386,8 @@ fn wasm_fetch_same_origin_and_granted() {
     assert!(id2 > id1);
 
     let logs2 = poll_until_ready(&host, sid, inst, 4);
-    // `wasos_v1` `IoOp::Fetch` sends an empty request body (`Vec::new()`).
-    assert_eq!(logs2[1], "echo:");
+    // `wasos_v1` `IoOp::Fetch` transmits the request body packed in `arg1`.
+    assert_eq!(logs2[1], "echo:ping");
     assert_eq!(host.fetch_stats().unwrap().inflight_requests, 0);
     assert_eq!(host.fetch_stats().unwrap().reserved_bytes, 0);
     assert_eq!(host.fetch_stats().unwrap().total_completed, 2);
