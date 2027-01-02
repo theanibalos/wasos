@@ -844,3 +844,5 @@ El ensayo físico de UX01 se cerró en [M30](docs/evidence/UX01.md).
 - [x] **SEC03 · Revocación ESTANCO**. Cerrar los transportes en curso al retirar autoridad; comprobar cierre, rechazo de nuevas solicitudes y liberación real. [Evidencia](docs/evidence/SEC03.md).
 - [x] **SEC04 · Identidad de archivo elegido**. Fijar el descriptor writable/export antes de escribir; no reabrir por ruta. [Evidencia](docs/evidence/SEC04.md).
 - [x] **STAB02 · Liberación de recursos**. Comparar RAM, VRAM, procesos y descriptores con la línea base tras ciclos de apertura, cierre y caída. Fijar tolerancias antes de medir y descartar crecimiento sostenido o procesos huérfanos. [Evidencia](docs/evidence/STAB02.md).
+
+- [x] **SDKV1-01 · Paridad del SDK y alta de aplicaciones v1** (Estable · Validaciones tras REL06, [Evidencia](docs/evidence/SDKV1-01.md)). Generador `wasos-init.py` independiente (vende `wasos-abi`), cuerpo HTTP opcional en `IoOp::Fetch`, demultiplexación CQ por `req_id` y buffers de salida en los wrappers asíncronos de `wasos-sdk`, `15/15` demos recompiladas en `wasos_v1` (`www/sqlite.wasm` retirado) y puerta local completa (`536` OK, `0` fallos, `1` ignorada manual).

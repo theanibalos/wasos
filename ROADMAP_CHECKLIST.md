@@ -58,7 +58,6 @@ Correcciones prioritarias de hallazgos reproducidos en `41de5a9`. SEC01–SEC04 
 ### Estable · Continuación de las validaciones
 
 - [ ] **STAB01 · Resistencia · En curso (Debian remoto)**. Ejecutar sesiones de 24–72 h con carga normal, cierres y reinicios de auxiliares. Medir progreso de sesiones sanas y registrar bloqueos o caídas. [Evidencia](docs/evidence/STAB01.md).
-- [ ] **SDKV1-01 · Paridad del SDK y alta de aplicaciones v1 · En curso**. [Evidencia](docs/evidence/SDKV1-01.md). Resueltos `wasos-init.py` (vende `wasos-abi`), cuerpo HTTP opcional en `IoOp::Fetch`, demultiplexación de CQ por `req_id` y buffers de salida en los wrappers asíncronos del SDK (`net::fetch_*`, `resources::read_*`, `gpu::read_*`, `fs::*pick_*`), demos recompiladas (`15/15` en `wasos_v1`, `www/sqlite.wasm` retirado) y docs sincronizadas. Pendiente puerta local desde terminal limpia (`m32_lx00::sandbox_filter_inheritance` falló por FDs heredados del runner).
 - [ ] **REL07 · Firma e integridad**. Verificar el paquete firmado antes de instalar. Rechazar firma ausente, clave ajena o contenido alterado sin modificar la instalación.
 - [ ] **REL08 · Actualización atómica**. Ampliar REL05 con paquetes verificados por REL07. Interrumpir cada fase y comprobar que el arranque usa la versión anterior o la nueva completa, sin mezclar binarios ni requerir reparación manual.
 - [ ] **REL09 · Compatibilidad Linux**. Definir distribuciones y versiones soportadas. Repetir REL03–05 y REL07–08 en instalaciones limpias de cada una y verificar el rechazo seguro cuando falta aislamiento.

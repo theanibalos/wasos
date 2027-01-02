@@ -1,6 +1,6 @@
 # SDKV1-01 · Paridad del SDK y alta de aplicaciones `wasos_v1`
 
-**En curso** (`2027-01-02`, rama `fix/security-audit`, base `a19a7b4`). No cierra ni autoriza publicación todavía.
+**Cerrado** (`2027-01-02`, rama `fix/security-audit`, commits `7785b89` y `11a6eb8`). No autoriza publicación (`REL10`).
 
 ## Propiedad y alcance
 
@@ -38,10 +38,8 @@ Entorno local Linux x86_64 (Debian remoto ocupado con la campaña de 24 h `STAB0
 - `./dev --local browser` · **13/13 OK** (con `www/blog.wasm` y `www/index.wasm` recompilados).
 - `./dev --local case wasos-app ephemeral_dev_server --test net --all-features` · **2/2 OK** (con `www/devserver.wasm` recompilado).
 - Suites locales con `WASOS_STAB_GPU_ADAPTER=id:1002:1636`: `security_network` **11/11 OK**, `nav` **3/3 OK**, `media` **42/42 OK**, `stability` **2/2 OK** (`stab01_headless_soak` ignorada como previsto).
-- `WASOS_STAB_GPU_ADAPTER=id:1002:1636 ./dev --local gate`: `abi_process` **62/63 OK**; falló únicamente `m32_lx00::sandbox_filter_inheritance` (`NoNewPrivs != 1`) porque el entorno del runner dejó abiertos los FDs `4`, `7` y `32` sin `O_CLOEXEC` (el sandbox *fail-closed* de `wasos-worker` los rechaza; con `close_fds=True`, `--worker-child` devuelve `rc=0`, `WorkerReply(Ok(42))`).
+- `WASOS_STAB_GPU_ADAPTER=id:1002:1636 ./dev --local gate` con FDs limpios (`close_fds=True`, sin FDs `4/7/32` heredados del runner): **exit 0, 536 pruebas Rust aprobadas, 0 fallos, 1 ignorada** (`stab01_headless_soak` manual de 24 h). Incluye `browser` **13/13**, `abi_process` **63/63** (incluida `m32_lx00::sandbox_filter_inheritance`), `security_network` **11/11**, `nav` **3/3**, `release` **13/13**, `media` **42/42**, `stability` **2/2**, `removal` **20/20**, `wasos-worker` **38/38**, `wasos-sdk` **10/10** y controles Python/docs/`AI_CONTEXT`.
 
-## Pendiente para cerrar `SDKV1-01`
+## Cierre y relevo
 
-1. Ejecutar `WASOS_STAB_GPU_ADAPTER=id:1002:1636 ./dev --local gate` desde una terminal limpia (sin FDs heredados `4/7/32`) para confirmar `m32_lx00::sandbox_filter_inheritance` y el gate completo en verde.
-2. Si se desea cobertura adicional antes de publicar, ejecutar una app `wasos-sdk` real contra el host probando `net::fetch_start/poll`, `resources::read_start/poll` y `gpu::read_start/read_texture_start/read_poll` en ejecución concurrente (ahora validados mediante unit test de `CqDemux` y pruebas directas `IoOp` del host).
-3. Separar y commitear los cambios locales (documentación previa vs `SDKV1-01`).
+Cerrado tras puerta local completa en verde (`536` aprobadas, `0` fallos). Como cobertura adicional opcional antes de publicar, puede añadirse una app `wasos-sdk` real que ejercite `net::fetch_start/poll`, `resources::read_start/poll` y `gpu::read_start/read_texture_start/read_poll` de forma concurrente contra el host (hoy cubiertos por `io_demux_correlates_out_of_order_and_cancels` y las pruebas directas `IoOp` del host). `www/sqlite.wasm` (`wasos_v0`, sin fuentes) fue eliminado y su tarjeta retirada de `examples/index/main.rs`.
