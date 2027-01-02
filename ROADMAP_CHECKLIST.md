@@ -58,8 +58,6 @@ Correcciones prioritarias de hallazgos reproducidos en `41de5a9`. SEC01–SEC04 
 ### Estable · Continuación de las validaciones
 
 - [ ] **STAB01 · Resistencia · En curso (Debian remoto)**. Ejecutar sesiones de 24–72 h con carga normal, cierres y reinicios de auxiliares. Medir progreso de sesiones sanas y registrar bloqueos o caídas. [Evidencia](docs/evidence/STAB01.md).
-- [ ] **REL07 · Firma e integridad · En curso**. [Evidencia](docs/evidence/REL07.md). Verificación Ed25519 *fail-closed* con `openssl` implementada en `verify-release-package.py` e `install-release.py` (`15/15` en `release.rs`, docs y controles Python OK). Pendiente `gate` completo para cierre formal y clave real offline del operador al publicar.
-- [ ] **REL08 · Actualización atómica · En curso**. [Evidencia](docs/evidence/REL08.md). `install-release.py` ampliado sobre paquetes firmados (`REL07`): limpieza `.staging-*`, verificación previa al cambio, rechazo `VERSION_ALREADY_ACTIVE`, respaldo `.old`, 5 puntos de interrupción y `verify --auto-recover` ante binarios mezclados (`17/17` en `release.rs` OK). Pendiente `gate` completo para cierre formal junto con `REL07`.
 - [ ] **REL09 · Compatibilidad Linux**. Definir distribuciones y versiones soportadas. Repetir REL03–05 y REL07–08 en instalaciones limpias de cada una y verificar el rechazo seguro cuando falta aislamiento.
 - [ ] **STAB03 · Respuesta a vulnerabilidades**. Documentar canal privado, responsables, clasificación, corrección y aviso. Ensayar el procedimiento con un informe simulado hasta la entrega corregida.
 - [ ] **STAB04 · Auditoría independiente**. Revisar aislamiento del host, permisos, IPC y auxiliares. Registrar alcance, hallazgos, correcciones verificadas y riesgos residuales con responsable.

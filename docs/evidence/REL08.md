@@ -1,6 +1,6 @@
 # REL08 · Actualización atómica con paquetes firmados
 
-**Implementado y verificado localmente en la suite `release`** (`2027-01-02`, rama `fix/security-audit`). Pendiente `gate` completo antes de mover a `ROADMAP_DONE.md`.
+**Cerrado** (`2027-01-02`, rama `fix/security-audit`, commit `cd5e8e2`). No autoriza publicación (`REL10`).
 
 ## Propiedad y alcance
 
@@ -32,6 +32,8 @@ Entorno local Linux x86_64 (Debian remoto ocupado con la campaña de 24 h `STAB0
   - `rel08_atomic_upgrade_interrupted_phases`: rechazo `VERSION_ALREADY_ACTIVE`, interrupción en `verify` (10), `stage` (11), `replace_target` (13), `update_previous` (14) y `post_switch` (12) con `verify --auto-recover` devolviendo siempre versión anterior o nueva completa sin tocar datos del usuario, y limpieza de `.staging-*` huérfanos en la siguiente instalación.
   - `rel08_mixed_binaries_auto_recovery_attack`: un binario mezclado/alterado en la versión activa se rechaza sin `--auto-recover` (`BINARY_TAMPERED`) y con `--auto-recover` conmuta atómicamente de vuelta a `v0.2.1-prev` intacta sin reparación manual.
 
+- `WASOS_STAB_GPU_ADAPTER=id:1002:1636 ./dev --local gate` con FDs limpios (`close_fds=True`): **exit 0, 540 pruebas Rust aprobadas, 0 fallos, 1 ignorada** (`stab01_headless_soak` manual de 24 h).
+
 ## Relevo
 
-Solo se modificó `scripts/install-release.py`, `crates/wasos-app/tests/release.rs` y documentación (cero cambios en crates de runtime ni `Cargo.lock`). Pendiente `./dev --local gate` para cerrar formalmente `REL07` y `REL08`.
+Solo se modificó `scripts/install-release.py`, `crates/wasos-app/tests/release.rs` y documentación (cero cambios en crates de runtime ni `Cargo.lock`). Cerrado; siguiente validación `REL09`.

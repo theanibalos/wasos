@@ -1,6 +1,6 @@
 # REL07 · Firma e integridad del paquete
 
-**Implementado y verificado localmente en la suite `release`** (`2027-01-02`, rama `fix/security-audit`). Pendiente `gate` completo antes de mover a `ROADMAP_DONE.md`.
+**Cerrado** (`2027-01-02`, rama `fix/security-audit`, commit `cfbc230`). No autoriza publicación (`REL10`).
 
 ## Propiedad y alcance
 
@@ -25,6 +25,8 @@ Entorno local Linux x86_64 (Debian remoto ocupado con la campaña de 24 h `STAB0
 - `WASOS_STAB_GPU_ADAPTER=id:1002:1636 ./dev --local case wasos-app release_signature --test release --all-features` · **2/2 OK** (`release_signature_verified_install`, `release_signature_attack_rejected`: `MISSING_SIGNING_KEY`, `MISSING_SIGNATURE`, `INVALID_SIGNATURE` por clave ajena, `INVALID_SIGNATURE_SIZE`, `INVALID_SIGNATURE` por `SHA256SUMS.txt` alterado y `TARBALL_SUM_MISMATCH` por tarball alterado; instalación base intacta en todos los rechazos).
 - `cargo test --locked -p wasos-app --all-features --test release` · **15/15 OK** (incluye `release_clean_upgrade` y `release_interrupted_recovery` ya firmados con par Ed25519 efímero).
 
+- `WASOS_STAB_GPU_ADAPTER=id:1002:1636 ./dev --local gate` con FDs limpios (`close_fds=True`): **exit 0, 540 pruebas Rust aprobadas, 0 fallos, 1 ignorada** (`stab01_headless_soak` manual de 24 h).
+
 ## Relevo
 
-Solo se tocaron scripts de verificación/instalación, tests de `release.rs` y documentación (cero cambios en crates de runtime ni `Cargo.lock`). Pendiente ejecutar `./dev --local gate` (para cierre formal según `AGENTS.md`) y que el operador genere su clave privada real offline/USB cuando decida firmar una release estable (`REL08`/`REL10`).
+Solo se tocaron scripts de verificación/instalación, tests de `release.rs` y documentación (cero cambios en crates de runtime ni `Cargo.lock`). Cerrado; pendiente únicamente que el operador genere su clave privada real offline/USB/hardware al publicar una release estable (`REL10`).
