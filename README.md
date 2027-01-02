@@ -4,7 +4,9 @@
 
 WasOS es un navegador nativo para aplicaciones WebAssembly. Abres una URL o arrastras un archivo compatible, decides qué permisos darle y usas la aplicación sin instalarla.
 
-**[Descargar WasOS para Linux x86_64 ↓](https://github.com/theanibalos/wasos/releases/download/v0.2.7-beta/WasOS-v0.2.7-beta-x86_64.AppImage)** · [Descargar la demo ↓](https://raw.githubusercontent.com/theanibalos/wasos/v0.2.7-beta/www/devserver.wasm) · [Paquete tar.gz y sumas SHA-256](https://github.com/theanibalos/wasos/releases/tag/v0.2.7-beta)
+**[Demo histórica: WasOS Linux x86_64 v0.2.7-beta (ABI v0) ↓](https://github.com/theanibalos/wasos/releases/download/v0.2.7-beta/WasOS-v0.2.7-beta-x86_64.AppImage)** · [Descargar la demo ↓](https://raw.githubusercontent.com/theanibalos/wasos/v0.2.7-beta/www/devserver.wasm) · [Paquete tar.gz y sumas SHA-256](https://github.com/theanibalos/wasos/releases/tag/v0.2.7-beta)
+
+> **Estado de compatibilidad:** el código vigente utiliza `wasos_v1` (20 imports estándar + 2 de hilos opcionales), sin compatibilidad binaria con `wasos_v0`. Los tags publicados hasta `v0.2.12-beta` usan v0. Para desarrollar con v1, usa el SDK y un host compilado de la misma revisión. No mezcles las descargas históricas con módulos v1. Consulta la [especificación](docs/ABI_V1.md).
 
 ### Prueba el servidor en una pestaña
 
@@ -24,19 +26,19 @@ La demo guarda los datos en memoria y los descarta al cerrar. Otros procesos loc
 
 [![Aurora, una lente sobre ondas de luz generadas por la GPU](sdk/template-gpu/aurora.png)](sdk/README.md#aurora-en-dos-pasadas)
 
-[Aurora](sdk/README.md#aurora-en-dos-pasadas) ocupa **5 589 bytes**. Mueve la lente sobre las ondas de luz y haz clic para congelar el fondo. La lente sigue respondiendo. La plantilla incluye el código y las instrucciones de compilación.
+[Aurora](sdk/README.md#aurora-en-dos-pasadas) ocupaba **5 589 bytes en la demo anterior a la migración ABI v1**. Mueve la lente sobre las ondas de luz y haz clic para congelar el fondo. La lente sigue respondiendo. La plantilla incluye el código y las instrucciones de compilación.
 
 ## Cómo está organizado WasOS
 
 En este repositorio conviven **dos mundos separados**:
 
 1. **El Navegador WasOS (Host / Runtime)** — el motor nativo, el aislamiento en subprocesos y los controles de seguridad.
-2. **Herramientas para crear y publicar apps `.wasm` (Guest / Ecosistema)** — independientes del navegador; un autor de apps no necesita compilar el host ni depender de sus crates.
+2. **Herramientas para crear y publicar apps `.wasm` (Guest / Ecosistema)** — independientes del navegador; un autor de apps no necesita compilar el host; el SDK comparte únicamente el pequeño contrato puro `crates/wasos-abi`.
 
 ## 1. El Navegador WasOS (Host / Runtime)
 
 - **Rutas:** `crates/` (runtime, ABI, sandbox, red, display, GPU, media), `scripts/` (auditoría, fuzzing, puerta de publicación) e `infra/` (laboratorio Nginx y VM de compilación).
-- **Medios e imágenes (aislados en `wasos-media-helper` con `seccomp-bpf`):** `MP4/MOV`, `WebM/Matroska`, `MP3`, `H.264`, `HEVC`, `VP9`, `AV1`, `AAC` y `Opus` (con conversión `libswscale` para 10-bit/4:2:2/4:4:4 → `YUV420P`), streaming por rangos del mismo origen con `media_open_url` y decodificación asíncrona de JPEG/WebP a RGBA8 con `media_decode_image`. HLS está desactivado.
+- **Medios e imágenes (aislados en `wasos-media-helper` con `seccomp-bpf`):** `MP4/MOV`, `WebM/Matroska`, `MP3`, `H.264`, `HEVC`, `VP9`, `AV1`, `AAC` y `Opus` (con conversión `libswscale` para 10-bit/4:2:2/4:4:4 → `YUV420P`), streaming por rangos del mismo origen con `IoOp::MediaOpenUrl` y decodificación asíncrona de JPEG/WebP a RGBA8 con `IoOp::MediaDecodeImage`. HLS está desactivado.
 - **Documentación:** [Manual de desarrollo](docs/DESARROLLO.md) · [Publicación del navegador](docs/PUBLICACION.md) · [Decisión humana](docs/DECISION_PUBLICACION.md) · [Arquitectura](ARCHITECTURE.md) · [Seguridad](SECURITY.md)
 
 - **Distribución (Linux `x86_64`):** `./scripts/package-appimage.sh` genera un AppImage portable (`dist/WasOS-<ver>-x86_64.AppImage`) y `./scripts/package-release.sh` genera el tarball (`dist/wasos-<ver>-linux-x86_64.tar.gz`) con `SHA256SUMS.txt` (el workflow `.github/workflows/release.yml` genera una candidata; la publicación exige la revisión y aprobación exactas descritas en el [manual](docs/PUBLICACION.md#flujo-de-candidata-y-aprobación-por-artefacto-sec05sec06)).
@@ -48,31 +50,26 @@ En este repositorio conviven **dos mundos separados**:
 
 El [SDK de Rust](sdk/README.md) permite crear aplicaciones sin compilar el navegador. Elige la [plantilla mínima](sdk/template/src/lib.rs) para buffers fijos, la [plantilla con memoria dinámica](sdk/template-alloc/src/lib.rs) para `Vec`, `String` y `Box` o [Aurora](sdk/template-gpu/src/lib.rs) para shaders WGSL.
 
-**¿Ya tienes una aplicación?** La [guía de compatibilidad](sdk/COMPATIBILITY.md) explica qué lógica puedes conservar, cómo adaptar archivos, red e interfaz y qué límites tienen WASI y los hilos. Para otros lenguajes, comprueba que el módulo generado cumple el contrato `wasos_v0`.
+**¿Ya tienes una aplicación?** La [guía de compatibilidad](sdk/COMPATIBILITY.md) explica qué lógica puedes conservar, cómo adaptar archivos, red e interfaz y qué límites tienen WASI y los hilos. Para otros lenguajes, comprueba que el módulo generado cumple el contrato [`wasos_v1`](docs/ABI_V1.md).
 
 [Crear una app](sdk/GUIA.md) · [Funciones del SDK](sdk/FUNCIONES.md) · [Guía de publicación](docs/GUIA_APPS.md) · [Instrucciones para agentes](sdk/AGENTS.md) · [Ejemplos](examples/README.md)
 
 ### Crear y probar una aplicación
 
-Si ya tienes Rust y el target `wasm32-unknown-unknown` (`rustup target add wasm32-unknown-unknown`), puedes crear una app desde **cualquier carpeta vacía** sin copiar el repositorio:
+Instala Rust y el destino `wasm32-unknown-unknown`. Desde una copia de la revisión v1, compila la plantilla del SDK sin compilar el host:
 
 ```sh
-# 1. Crear proyecto 2D (añade --gpu para plantilla con compute WGSL + storage + fallback CPU)
-python3 scripts/wasos-init.py mi-app
-
-# 2. Compilar a un único .wasm (~2–7 KiB, sin node_modules ni instalador)
-cargo build --manifest-path mi-app/Cargo.toml --target wasm32-unknown-unknown --release
-
-# 3. Validar sin abrir ventana (headless)
-./target/wasos-desktop --check mi-app/target/wasm32-unknown-unknown/release/mi_app.wasm --frames 5
-
-# 4. Abrir en WasOS (o arrastra el .wasm a la ventana)
-./target/wasos-desktop --desktop mi-app/target/wasm32-unknown-unknown/release/mi_app.wasm
+rustup target add wasm32-unknown-unknown
+cargo build --manifest-path sdk/Cargo.toml --locked --release \
+  --target wasm32-unknown-unknown --target-dir sdk/target -p wasos-template
+# Alternativas: -p wasos-template-alloc o -p wasos-template-gpu
+# Con un host v1 de la misma revisión ya compilado:
+./target/wasos-desktop --check sdk/target/wasm32-unknown-unknown/release/wasos_template.wasm --frames 5
 ```
 
-El proyecto generado incluye `Cargo.toml` optimizado (`opt-level = "z"`, `lto = true`), `src/lib.rs` (con `Event::Resize`, `Canvas::draw_text` / `Canvas::text_width`, `storage` y framebuffer en `.bss`) y un `AGENTS.md` listo para trabajar con IA.
+Arrastra el módulo al escritorio v1. Para un proyecto independiente conserva las rutas del SDK y su dependencia `crates/wasos-abi` tal como indica el siguiente prompt; el generador antiguo `scripts/wasos-init.py` todavía no incluye esta dependencia y no es una ruta independiente verificada.
 
-> **Para compartir tu app:** solo envía el archivo `.wasm` (o súbelo a cualquier servidor HTTPS). Quien tenga WasOS lo abre o lo arrastra sin instalar nada. Revisa el modo de red de la pestaña antes de abrirla.
+> **Para compartir tu app:** envía el archivo `.wasm` o súbelo a un servidor HTTPS. Quien tenga un host compatible con v1 puede abrirlo sin instalar la app. Revisa el modo de red de la pestaña.
 
 ### Getting Started con IA (copiar y pegar)
 
@@ -83,23 +80,23 @@ Lleva esta aplicación a WasOS. Si la carpeta está vacía, crea la aplicación 
 
 1. Inspecciona el proyecto y sus instrucciones. En una aplicación existente, conserva la lógica y el funcionamiento original. Identifica qué depende del sistema operativo, del navegador o del motor gráfico y adapta esas partes para WasOS.
 
-2. Descarga solo los archivos necesarios del repositorio público https://github.com/theanibalos/wasos. No clones el repositorio ni uses una dependencia Git. Usa https://raw.githubusercontent.com/theanibalos/wasos/main/ como base para las rutas siguientes. Si puedes, sustituye main por el mismo SHA de commit en todas las descargas. Comprueba que cada descarga tuvo éxito.
-   - Lee primero sdk/AGENTS.md. Es la guía del contrato wasos_v0, las cuotas y las pruebas. Si adaptas código existente, consulta sdk/COMPATIBILITY.md y verifica las dependencias para el destino Wasm.
-   - Para Rust, consulta sdk/Cargo.toml para el perfil release y copia estos archivos al proyecto conservando sus rutas relativas dentro de sdk/:
+2. Obtén todos los archivos de una misma revisión que implemente wasos_v1 del repositorio https://github.com/theanibalos/wasos, preferiblemente fijada por SHA. Lee sdk/AGENTS.md, sdk/COMPATIBILITY.md, docs/ABI_V1.md y sdk/FUNCIONES.md. No uses un SDK de los tags v0 anteriores. Para Rust conserva estos archivos:
+     crates/wasos-abi/Cargo.toml
+     crates/wasos-abi/src/lib.rs
      sdk/wasos-sdk/Cargo.toml
      sdk/wasos-sdk/src/lib.rs
      sdk/wasos-sdk/src/raw.rs
      sdk/wasos-sdk/src/heap.rs
+     sdk/wasos-sdk/src/threads.rs
      sdk/LICENSE-MIT
      sdk/LICENSE-APACHE
-   - Elige una plantilla de partida y descarga solo Cargo.toml y src/lib.rs de esa carpeta. Usa sdk/template/ para buffers fijos, sdk/template-alloc/ para Vec, String o Box y sdk/template-gpu/ para WGSL en dos pasadas. Consulta examples/README.md y descarga únicamente los ejemplos que necesites como referencia.
-   - Si el proyecto usa otro lenguaje compatible con WebAssembly, consulta docs/GUIA_APPS.md y adapta el código directamente al contrato wasos_v0 cuando sea viable.
+   - Elige sdk/template/, sdk/template-alloc/ o sdk/template-gpu/ (Cargo.toml y src/lib.rs). Para otros lenguajes, usa la tabla de imports reales y el contrato SQ/CQ de docs/ABI_V1.md, no las funciones de la ABI v0 retirada.
 
-3. Para Rust, crea un destino WasOS separado en una carpeta libre, por ejemplo wasos/. Coloca allí los archivos del SDK y la plantilla elegida como carpetas hermanas wasos-sdk/ y app/. Así la dependencia local { path = "../wasos-sdk" } funciona sin descargar más código. Crea un Cargo.toml de workspace con esos dos miembros y copia el perfil release de sdk/Cargo.toml. Respeta el workspace existente y evita sobrescribir archivos. Reemplaza la lógica de la plantilla por la aplicación real.
+3. En una carpeta libre wasos/, conserva crates/wasos-abi/ y sdk/wasos-sdk/ exactamente en esas rutas; coloca la plantilla elegida en sdk/app/. Así la dependencia ../../crates/wasos-abi del SDK y ../wasos-sdk de la app se resuelven sin Git ni el host. Crea wasos/sdk/Cargo.toml con [workspace], members = ["wasos-sdk", "app"], resolver = "2", y el perfil release de sdk/Cargo.toml. Respeta el workspace existente; no sobrescribas archivos.
 
-4. Implementa la función principal descrita al final. En Rust usa #![no_std], cdylib, wasos_sdk::App y export_app! sin unsafe ni extern "C" en la app. Usa solo imports wasos_v0, sin WASI. Gestiona permisos, espera y cancelación durante los frames. Respeta los límites de sdk/AGENTS.md.
+4. Implementa la función principal descrita al final. En Rust usa #![no_std], cdylib, wasos_sdk::App y export_app! sin unsafe ni extern "C" en la app. Importa exclusivamente wasos_v1, sin WASI. El SDK expone helpers de alto nivel; no todos son imports individuales. Gestiona permisos, espera, errores y cancelación durante los frames. Consulta las limitaciones vigentes de las operaciones asíncronas.
 
-5. Instala el target Rust si falta con rustup target add wasm32-unknown-unknown. Para la estructura anterior ejecuta cargo build --manifest-path wasos/Cargo.toml --target wasm32-unknown-unknown --release. Comprueba el tamaño y, si dispones de herramientas de inspección Wasm, verifica imports y exports. Si WasOS está instalado, abre el módulo y prueba la función principal. Si hay un bloqueo, identifica la dependencia y la operación que impiden completar el port.
+5. Instala el target Rust si falta con rustup target add wasm32-unknown-unknown. Ejecuta cargo build --manifest-path wasos/sdk/Cargo.toml --target wasm32-unknown-unknown --release. Comprueba los imports/exports con wasm-objdump -x si lo tienes. Usa un host v1 de la misma revisión para probar la función principal; si falta, comunica la limitación en vez de afirmar que la app funciona.
 
 6. Entrega la ruta absoluta del .wasm, las pruebas realizadas y lo que quede pendiente. Para una app autocontenida, indica cómo arrastrar el archivo a la ventana de WasOS. Si requiere carga progresiva, entrega también el manifiesto .wasman y sus recursos con las instrucciones para servirlos y abrir la URL.
 
@@ -108,7 +105,7 @@ Objetivo de la aplicación o función que quiero portar: [DESCRIBE AQUÍ EL OBJE
 
 ### Crea y publica tu primera aplicación
 
-[Descarga el SDK con manual](https://github.com/theanibalos/wasos/releases/download/v0.2.7-beta/wasos-sdk-v0.2.7-beta-docs.tar.gz) y [su suma SHA-256](https://github.com/theanibalos/wasos/releases/download/v0.2.7-beta/SDK-DOCS-SHA256SUMS.txt). El [tutorial de Cuadrado](docs/GUIA_APPS.md#tu-primera-aplicación-publicada) te guía para personalizar una plantilla, compilar el archivo `.wasm`, probarlo en WasOS y compartirlo desde un servidor HTTPS. También puedes leerlo en `docs/GUIA_APPS.md` dentro del paquete.
+El [tutorial de Cuadrado](docs/GUIA_APPS.md#tu-primera-aplicación-publicada) usa el SDK v1 de la misma revisión que el host. Los paquetes SDK de releases históricas v0 no son compatibles; la distribución v1 se validará con su propia candidata.
 
 ## Laboratorio local
 

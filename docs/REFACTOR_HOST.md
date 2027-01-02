@@ -2,7 +2,7 @@
 
 31 de diciembre de 2026 · [Piezas en espera](../ROADMAP_CHECKLIST.md#piezas-en-espera) · [Fronteras](../ARCHITECTURE.md#fronteras) · [Pruebas anteriores de streaming](evidence/MEDURL01.md)
 
-**Estado.** **27/27 pasos completados (`RH01`–`RH27`)** en las **3 olas** del modelo **MicroCoreOS Go v3** adaptado a Rust/WasOS, verificados con `./dev --remote gate` (y re-ejecución paralela de `media_images_rh11` tras corregir carrera en `OnceLock`). No se realizaron cambios en `wasos-kernel` ni en la ABI pública `wasos_v0`.
+**Estado.** **27/27 pasos completados (`RH01`–`RH27`)** en las **3 olas** del modelo **MicroCoreOS Go v3** adaptado a Rust/WasOS, verificados con `./dev --remote gate` (y re-ejecución paralela de `media_images_rh11` tras corregir carrera en `OnceLock`). No se realizaron cambios en `wasos-kernel` ni en la ABI pública de entonces (`wasos_v0`); posteriormente migrada a [`wasos_v1`](ABI_V1.md).
 
 ## Qué encontramos
 

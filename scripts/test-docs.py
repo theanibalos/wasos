@@ -124,8 +124,38 @@ class Documentation(unittest.TestCase):
         }
         self.assertEqual(documented, commands)
 
+    def test_abi_v1_documented_signatures(self):
+        context = (ROOT / "AI_CONTEXT.md").read_text()
+        section = _markdown_section(context, "Contrato guest `wasos_v1`")
+        self.assertIsNotNone(section, "AI_CONTEXT.md debe contener el contrato generado v1")
+        expected = re.findall(r"^  - `(\w+)` `(\([^`]*\) -> i\d+)`$", section, re.M)
+        self.assertEqual(len(expected), 22, expected)
+        manual = (DOCS / "GUIA_APPS.md").read_text()
+        imports = _markdown_section(manual, "2. Imports permitidos")
+        self.assertIsNotNone(imports)
+        documented = re.findall(
+            r"^\| [^|]+ \| `(\w+)` \| `(\([^`]*\) -> i\d+)` \|$", imports, re.M,
+        )
+        self.assertCountEqual(documented, expected)
+        # Los nombres del segundo campo en FUNCIONES son imports reales, con
+        # mecanismo de cola u operación media opcional; Unsupported no es un import.
+        sdk = (ROOT / "sdk/FUNCIONES.md").read_text()
+        valid = {name for name, _ in expected}
+        for line in sdk.splitlines():
+            match = re.match(r"^\| `[^`]+` \| `([^`]+)` \|", line)
+            if match:
+                mechanism = match[1]
+                if mechanism == "Sin import (Unsupported)":
+                    continue
+                self.assertIn(mechanism.split(" / ")[0], valid, line)
+
     def test_relative_links(self):
-        for page in [*ROOT.glob("*.md"), *DOCS.glob("*.md")]:
+        pages = [
+            *ROOT.glob("*.md"), *DOCS.glob("*.md"),
+            *(ROOT / "sdk").glob("*.md"), *(ROOT / "sdk").glob("*/README.md"),
+            ROOT / "examples/README.md",
+        ]
+        for page in pages:
             if page.name == "ROADMAP_DONE.md":
                 continue
             for number, line in _iter_prose_lines(page.read_text()):

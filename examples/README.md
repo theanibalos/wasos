@@ -3,7 +3,7 @@
 Este directorio contiene **aplicaciones WebAssembly independientes** que se ejecutan *dentro* de WasOS.
 
 > [!NOTE]
-> **Separación clara:** aquí no va código del navegador ni dependencias del host (`crates/`). Cada carpeta compila a un único archivo `.wasm` (`wasm32-unknown-unknown`, sin WASI) que solo usa los imports de la ABI `wasos_v0`.
+> **Separación clara:** aquí no va código del navegador ni dependencias del host, salvo el contrato puro compartido `crates/wasos-abi`. Cada carpeta compila a un único archivo `.wasm` (`wasm32-unknown-unknown`, sin WASI) que solo usa los imports de la ABI `wasos_v1`.
 >
 > - Para el contrato completo y cómo **publicar tu propia app `.wasm`**, lee [docs/GUIA_APPS.md](../docs/GUIA_APPS.md).
 > - Para compilar o probar el **navegador WasOS**, lee [docs/DESARROLLO.md](../docs/DESARROLLO.md).
@@ -15,8 +15,8 @@ Este directorio contiene **aplicaciones WebAssembly independientes** que se ejec
 | Catálogo y páginas | `index/`, `blog/`, `progressive/` | Menú principal, navegación y carga progresiva con `.wasman` |
 | UI y texto | `canvas/`, `cursor/`, `texto/`, `egui_demo/` | Dibujo 2D, entrada de ratón/IME/portapapeles y adaptador `egui_wasos.rs` (`SDK01`) |
 | Juegos | `paddle/`, `cyberrun/`, `pacman3d/` | Bucle de juego, entrada continua y 3D |
-| Audio y vídeo | `audio/`, `player/` | Salida PCM por sesión y reproducción multimedia (`media_*`) |
-| GPU / shaders | `scene3d/` | Shaders WGSL, buffers, texturas y `gpu_submit` |
+| Audio y vídeo | `audio/`, `player/` | Salida PCM por sesión y reproducción multimedia (`media_ctrl` / `IoOp::Media*`) |
+| GPU / shaders / cómputo | `scene3d/`, `chat/` | Shaders WGSL, buffers, texturas y `gpu_submit`; inferencia local sandboxed en `ESTANCO` (`CMP03`) |
 | Servicios locales (M36) | `devserver/` | Almacén KV HTTP efímero en `127.0.0.1:7788` con inspector en vivo y cero disco |
 
 ## Compilar los ejemplos
@@ -55,5 +55,5 @@ También puedes compilar tu propia app **fuera de este repositorio** usando `rus
 
 ## SDK disponible
 
-- El [SDK independiente](../sdk/README.md) ofrece funciones seguras sobre los [imports estándar](../sdk/AGENTS.md#3-mapa-completo-de-los-67-imports-estándar-de-wasos_v0). Compara [Aurora](../sdk/template-gpu/src/lib.rs) con [scene3d](scene3d/main.rs) para ver dos formas de enviar comandos GPU. Aurora se compila con Cargo desde el SDK.
+- El [SDK independiente](../sdk/README.md) ofrece funciones seguras sobre los [imports estándar](../docs/ABI_V1.md). Compara [Aurora](../sdk/template-gpu/src/lib.rs) con [scene3d](scene3d/main.rs) para ver dos formas de enviar comandos GPU. Aurora se compila con Cargo desde el SDK.
 - **Adaptador `egui` (`SDK01`):** `examples/egui_demo/egui_wasos.rs` sirve como referencia adicional de UI.

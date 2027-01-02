@@ -89,7 +89,7 @@ Contrato mínimo de las demos estándar según la [ABI wasos_v1](ABI_V1.md)
 
 [egui_wasos.rs](../examples/egui_demo/egui_wasos.rs) implementa controles propios en `#![no_std]` sobre `wasos_v1`. Es un ejemplo independiente del SDK. No integra las bibliotecas `egui` ni `eframe`.
 
-- Traduce `input_poll`, `time_now_ms`, `gpu_*` (incluyendo *alpha blending*, `SetScissorRect` y `LineList` de `GPU04`) y el selector no bloqueante `fs_pick_open`/`fs_pick_poll`/`fs_read`/`fs_close`.
+- Traduce `input_poll`, `time_now_ms`, `gpu_*` (incluyendo *alpha blending*, `SetScissorRect` y `LineList` de `GPU04`) y el selector no bloqueante (helpers `fs::pick_open`/`fs::pick_poll`/`fs::read`/`fs::close`; ABI v1: `IoOp::FsPickFile`, `IoOp::FsRead`, `io_poll`, `handle_close`).
 - `examples/egui_demo/main.rs` lo demuestra renderizando un panel inmediato interactivo sobre un viewport 3D con aristas wireframe en la misma pestaña (`www/egui_demo.wasm`).
 - Pulsa **FPS** debajo del botón azul de la demo para iniciar o detener la medición. Cada medio segundo se actualizan los fotogramas por segundo, el intervalo medio (**MS**) y el más largo (**MAX**) en milisegundos. La demo mide el tiempo entre llamadas a `wasos_frame`. Un valor superior a 999 aparece como `>999`.
 - **Dependencias de pruebas**. Las pruebas de [GPU](../crates/wasos-app/tests/gpu.rs) y [reproducción](../crates/wasos-app/tests/player/mp4_playback.rs) incluyen `www/egui_demo.wasm` en la compilación. Para retirar la demo hay que sustituir primero esa muestra en ambas suites.

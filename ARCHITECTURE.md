@@ -38,7 +38,7 @@ crates/wasos-<proveedor>/          proveedores independientes (sin acoplamiento 
 | `wasos-app` (`wiring/`) | Selección por *features*, adaptación de tipos y arranque con rollback inverso | Decisiones de autoridad o lógica de dominio |
 | Proveedor | Validar y ejecutar operaciones de su dominio con lectores/handles opacos | Implementaciones y tipos de otros proveedores |
 
-El contrato interno del host y la ABI pública `wasos_v0` evolucionan por separado. Las invariantes estáticas se verifican en CI mediante `python3 scripts/gen-ai-context.py --check` (`WAS-ARCH001`–`WAS-ARCH005`):
+El contrato interno del host y la ABI pública `wasos_v1` evolucionan por separado. Las invariantes estáticas se verifican en CI mediante `python3 scripts/gen-ai-context.py --check` (`WAS-ARCH001`–`WAS-ARCH005`):
 
 - `WAS-ARCH001`: sin acoplamiento lateral entre crates proveedores.
 - `WAS-ARCH002`: sin `std::net`, DNS ni sockets directos en `host/media` y `host/https`.

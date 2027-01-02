@@ -51,7 +51,7 @@ Reformula el plan antiguo sobre la arquitectura `host/` + `wiring/` (`RH01`–`R
 ### Bloque C · Benchmark automatizado y fricción IA/comunidad (`TEN07`–`TEN08`)
 
 - [ ] **TEN07 · Benchmark automatizado WasOS vs Chrome**. Automatizar cargas equivalentes (vacío, blog, editor, UI 60 FPS, 3D 60 FPS, vídeo y multi-pestaña) con 5 pares alternados base/candidata, 10 s de calentamiento y 60 s de medición por ejecución (arranque en frío aparte). Publicar `RssAnon`, PSS, RSS, VRAM, CPU, arranque, FPS, p50/p95/p99 y FDs, marcando explícitamente métricas inaccesibles.
-- [ ] **TEN08 · Fricción IA/comunidad y modo cerrado**. Medir pasos manuales, tokens y tiempo para crear, compilar y publicar una app nueva con IA usando [wasos-sdk](../sdk/wasos-sdk) (**83 funciones estándar `wasos_v0`** en un único `.wasm` autocontenido) frente a Vite/TypeScript o Electron/Tauri. Validar permisos explícitos por operación y el modo cerrado `LOCAL`/`ESTANCO` (`wasos-app --serve`).
+- [ ] **TEN08 · Fricción IA/comunidad y modo cerrado**. Medir pasos manuales, tokens y tiempo para crear, compilar y publicar una app nueva con IA usando [wasos-sdk](../sdk/wasos-sdk) (**20 imports estándar `wasos_v1`** en un único `.wasm` autocontenido) frente a Vite/TypeScript o Electron/Tauri. Validar permisos explícitos por operación y el modo cerrado `LOCAL`/`ESTANCO` (`wasos-app --serve`).
 
 ## Requisitos para cada cambio
 

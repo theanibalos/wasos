@@ -69,7 +69,7 @@ Un paquete con `(hash BLAKE3 del .wasm, hash del estado inicial, log de inputs/d
 
 Casi todas las ideas anteriores (2, 3, 4, 6, 7, 8, 9 y 11) convergen en una única pieza pequeña y bien acotada que podría evaluarse como hito futuro tras `M23` (siempre respetando el aislamiento por proceso de `M26` para contenido no confiable):
 
-> **Determinismo + Snapshot/Restore entre frames en `wasos_v0`**
+> **Determinismo + Snapshot/Restore entre frames (propuesta histórica para ABI v0; adaptar a `wasos_v1`)**
 > 1. Canonicalización de NaN y modo determinista opcional en el motor Wasm.
 > 2. Captura y restauración de memoria lineal + globals entre llamadas `wasos_frame`.
 > 3. Log acotado de `(dt_ms, AbiEvent)` y política explícita de rehidratación de recursos externos del host (GPU, audio, bloques/red).

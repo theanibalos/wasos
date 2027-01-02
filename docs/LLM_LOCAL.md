@@ -1,6 +1,6 @@
 # Inferencia LLM local 100% en `.wasm` (M49)
 
-**Objetivo** · El usuario abre una app `.wasm` de chat/inferencia, elige un modelo local (p. ej. `.gguf`) con el selector nativo del host y conversa en modo **`ESTANCO`** (`AIR01`, 0 bytes salientes), sin instalar Python, Ollama ni `llama.cpp`, y sin acoplar WasOS a ningún motor de inferencia. El [checklist M49](../ROADMAP_CHECKLIST.md) mantiene el orden y las pruebas. Este documento recoge la decisión de diseño y el plan; no cierra IDs.
+**Objetivo** · El usuario abre una app `.wasm` de chat/inferencia, elige un modelo local (p. ej. `.gguf`) con el selector nativo del host y conversa en modo **`ESTANCO`** (`AIR01`, 0 bytes salientes), sin instalar Python, Ollama ni `llama.cpp`, y sin acoplar WasOS a ningún motor de inferencia. El [checklist M49](../ROADMAP_CHECKLIST.md) mantiene el orden y las pruebas. Este documento conserva la decisión de diseño y el plan histórico anterior a ABI v1; M49 se cerró con CMP01–04 según el checklist vigente. No describe todos los imports actuales; consulta [ABI v1](ABI_V1.md) y el [contrato del SDK](../sdk/FUNCIONES.md#contrato-wasos_v1-del-sdk).
 
 ## Por qué se descartó el helper nativo (`exp/llm`)
 

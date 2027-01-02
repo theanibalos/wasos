@@ -33,7 +33,7 @@ La [candidata beta aprobada](evidence/REL06.md) incluye sumas SHA-256 sin firma.
 
 ## 2. Mitigaciones JIT, kernel y canal lateral
 
-- **Sin WASI ambiental por defecto (`WASI01`):** lista blanca estricta de imports `wasos_v0` (`69` imports en `validate.rs`: `67` estándar + `thread_spawn`/`thread_join` de `THR01`). El shim `wasi-lite` (`wasi_snapshot_preview1`, 8 funciones sin disco ni red) está desactivado por defecto (`AbiLimits::wasi_lite == false`) y solo se habilita por pestaña desde el host (`Ctrl+Shift+U`).
+- **Sin WASI ambiental por defecto (`WASI01`):** lista blanca estricta de imports `wasos_v1` (`20` estándar + `2` opcionales de hilos en `crates/wasos-worker/src/abi/v1/mod.rs`; [especificación](ABI_V1.md)). El shim `wasi-lite` (`wasi_snapshot_preview1`, 8 funciones sin disco ni red) está desactivado por defecto (`AbiLimits::wasi_lite == false`) y solo se habilita por pestaña desde el host (`Ctrl+Shift+U`).
 - **Aislamiento de proceso por pestaña/origen (`M31`):** proveedor `wasos-abi-process (20)` por defecto en escritorio (`UI02`), sin fallback local al motor en proceso.
 - **Confinamiento Linux (`M32`, `GP08`):**
   - `wasos-abi-child`: `seccomp-bpf` estricto con incremento exacto `parent + 1` (`LX00`), lista blanca de descriptores (`0,1,2` + `memfd` sellados `3,4` + `memfd` AOT `5` en `AOT02`), capacidades en cero, `PR_SET_NO_NEW_PRIVS`, `PR_SET_DUMPABLE=0`, `RLIMIT_CORE=0` (`LX01`), namespaces `user`/`net`/`mnt`/`pid` vía `clone3` + `pivot_root` en `tmpfs` solo lectura sin degradación (`LX02`), y presupuestos agregados (`LX03`).
