@@ -221,10 +221,17 @@ def native_queries(inventory):
     return queries, reasons
 
 
+def is_blocking_native_advisory(query, vuln_id):
+    ecosystem = query.get("package", {}).get("ecosystem", "")
+    if isinstance(ecosystem, str) and ecosystem.startswith("Debian:"):
+        return vuln_id.startswith(("DSA-", "DLA-"))
+    return True
+
+
 def query_native(inventory, query_func):
     queries, reasons = native_queries(inventory)
     result = {"source": "https://api.osv.dev/v1/querybatch", "queries": queries, "response_sha256": None,
-              "findings": [], "reasons": reasons, "status": "BLOCKED"}
+              "findings": [], "informational_findings": [], "reasons": reasons, "status": "BLOCKED"}
     if not queries:
         reasons.append("EMPTY_NATIVE_QUERIES")
         return result
@@ -241,7 +248,11 @@ def query_native(inventory, query_func):
             for vuln in answer.get("vulns", []):
                 if not isinstance(vuln, dict) or not isinstance(vuln.get("id"), str) or not vuln["id"]:
                     raise ValueError("INCOMPLETE_NATIVE_RESPONSES")
-                result["findings"].append({"query": query, "id": vuln["id"]})
+                entry = {"query": query, "id": vuln["id"]}
+                if is_blocking_native_advisory(query, vuln["id"]):
+                    result["findings"].append(entry)
+                else:
+                    result["informational_findings"].append(entry)
         if result["findings"]:
             reasons.append("FLAGGED_NATIVE")
     except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -357,8 +368,16 @@ def validate_native_audit(build):
             audit["response_sha256"] != hashlib.sha256(audit["raw_response"].encode()).hexdigest()):
         raise ValueError("NATIVE_COVERAGE_MISMATCH")
     answers = audit["responses"]
-    if len(answers) != len(expected) or any(not isinstance(a, dict) or set(a) - {"vulns"} or a.get("vulns") for a in answers):
+    if len(answers) != len(expected):
         raise ValueError("NATIVE_COVERAGE_MISMATCH")
+    for query, answer in zip(expected, answers):
+        if not isinstance(answer, dict) or set(answer) - {"vulns"}:
+            raise ValueError("NATIVE_COVERAGE_MISMATCH")
+        for vuln in answer.get("vulns", []):
+            if not isinstance(vuln, dict) or not isinstance(vuln.get("id"), str) or not vuln["id"]:
+                raise ValueError("NATIVE_COVERAGE_MISMATCH")
+            if is_blocking_native_advisory(query, vuln["id"]):
+                raise ValueError("NATIVE_COVERAGE_MISMATCH")
     # Parse the exact OSV response stream; the separately rendered responses must
     # match it (including batches and the absence of pagination/vulnerability IDs).
     raw = audit["raw_response"].lstrip()

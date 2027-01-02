@@ -45,12 +45,13 @@ jobs:
             if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
               SUDO="sudo"
             fi
+            $SUDO apt-get update
+            $SUDO apt-get upgrade -y --no-install-recommends
             missing=()
             for pkg in patchelf pkg-config python3 openssl file binutils libvulkan1 libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libswscale-dev libjpeg-dev libwebp-dev libasound2-dev; do
               dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
             done
             if [ "${#missing[@]}" -gt 0 ]; then
-              $SUDO apt-get update
               $SUDO apt-get install -y --no-install-recommends "${missing[@]}"
             fi
             if ! ldconfig -p 2>/dev/null | grep -q 'libSDL3\.so'; then

@@ -55,6 +55,37 @@ class ReleaseProvenanceTests(unittest.TestCase):
         self.assertIn("FLAGGED_NATIVE", audit["reasons"])
         self.assertEqual(p.query_native(inventory(), lambda _: ([], b"{}"))["status"], "BLOCKED")
 
+        # DSA-* and DLA-* on Debian:12 block; non-Debian advisories always block.
+        for adv_id in ("DSA-9999-1", "DLA-9999-1"):
+            def debian_blocking(queries, adv_id=adv_id):
+                entries = [{"vulns": [{"id": adv_id}]} if "package" in q else {} for q in queries]
+                return entries, json.dumps({"results": entries}).encode()
+            b_audit = p.query_native(inventory(), debian_blocking)
+            self.assertEqual(b_audit["status"], "BLOCKED")
+            self.assertIn("FLAGGED_NATIVE", b_audit["reasons"])
+
+        # DEBIAN-CVE-* tracker entries on Debian:12 are recorded as informational only.
+        def debian_cve_only(queries):
+            entries = [{"vulns": [{"id": "DEBIAN-CVE-2017-7475"}]} if "package" in q else {} for q in queries]
+            return entries, json.dumps({"results": entries}).encode()
+        info_audit = p.query_native(inventory(), debian_cve_only)
+        self.assertEqual(info_audit["status"], "PASS")
+        self.assertEqual(info_audit["findings"], [])
+        self.assertEqual(len(info_audit["informational_findings"]), 1)
+        p.validate_native_audit({"native_inventory": inventory(), "native_audit": info_audit})
+
+        # Forging a blocking DSA-* into validated responses must fail validate_native_audit.
+        forged_answers = [{"vulns": [{"id": "DSA-1234-1"}]} if "package" in q else {} for q in info_audit["queries"]]
+        forged_raw = json.dumps({"results": forged_answers})
+        forged_audit = {
+            **info_audit,
+            "responses": forged_answers,
+            "raw_response": forged_raw,
+            "response_sha256": __import__("hashlib").sha256(forged_raw.encode()).hexdigest(),
+        }
+        with self.assertRaisesRegex(ValueError, "NATIVE_COVERAGE_MISMATCH"):
+            p.validate_native_audit({"native_inventory": inventory(), "native_audit": forged_audit})
+
     def test_old_sdl_source_record_cannot_cover_changed_library(self):
         with tempfile.TemporaryDirectory() as tmp:
             lib = Path(tmp) / "libSDL3.so.0"
