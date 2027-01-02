@@ -15,6 +15,7 @@ import tempfile
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_PROFILE = REPO / "scripts" / "release-profile.json"
 _FALLBACK_BINARIES = ("wasos-desktop", "wasos-abi-child", "wasos-gpu-child", "wasos-media-helper")
+ED25519_SIG_BYTES = 64
 
 
 def _load_required_binaries(profile_path: Path) -> tuple[str, ...]:
@@ -160,12 +161,59 @@ def safe_extract_tar(tarball: Path, dest: Path) -> tuple[Path | None, list[str]]
     return dest_resolved / pkg_root_name, reasons
 
 
+def verify_sums_signature(
+    sums_path: Path,
+    sig_path: Path | None,
+    pubkey_path: Path | None,
+) -> list[str]:
+    if pubkey_path is None or not pubkey_path.is_file():
+        return [f"MISSING_SIGNING_KEY: {pubkey_path}"]
+    if sig_path is None or not sig_path.is_file():
+        return [f"MISSING_SIGNATURE: {sig_path}"]
+    try:
+        sig_size = sig_path.stat().st_size
+    except OSError as exc:
+        return [f"INVALID_SIGNATURE: {exc}"]
+    if sig_size != ED25519_SIG_BYTES:
+        return [
+            f"INVALID_SIGNATURE_SIZE: esperado={ED25519_SIG_BYTES} actual={sig_size}"
+        ]
+    try:
+        proc = subprocess.run(
+            [
+                "openssl",
+                "pkeyutl",
+                "-verify",
+                "-pubin",
+                "-inkey",
+                str(pubkey_path),
+                "-rawin",
+                "-in",
+                str(sums_path),
+                "-sigfile",
+                str(sig_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [f"SIGNATURE_VERIFY_ERROR: {exc}"]
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        return [f"INVALID_SIGNATURE: {detail or f'openssl exit={proc.returncode}'}"]
+    return []
+
+
 def verify_package(
     tarball: Path,
     profile_path: Path,
     sums_path: Path | None,
     expected_abi_ipc: int,
     expected_media_helper: int,
+    sig_path: Path | None = None,
+    pubkey_path: Path | None = None,
+    require_signature: bool = False,
 ) -> dict:
     reasons: list[str] = []
     if not tarball.is_file():
@@ -177,6 +225,19 @@ def verify_package(
     expected_profile_id = profile.get("profile_id")
     expected_desktop_ids = profile.get("providers", {}).get("desktop_ids")
 
+    signature_verified = False
+    check_signature = require_signature or pubkey_path is not None or sig_path is not None
+    if check_signature:
+        if sums_path is None:
+            reasons.append("MISSING_SUMS: se requiere SHA256SUMS.txt para verificar la firma")
+        else:
+            effective_sig = sig_path if sig_path is not None else Path(f"{sums_path}.sig")
+            sig_reasons = verify_sums_signature(sums_path, effective_sig, pubkey_path)
+            if sig_reasons:
+                reasons.extend(sig_reasons)
+            else:
+                signature_verified = True
+
     if sums_path is not None:
         reasons.extend(verify_tarball_checksum(tarball, sums_path))
 
@@ -187,10 +248,13 @@ def verify_package(
         "profile_id": None,
         "version": None,
         "protocol_versions": None,
+        "signature_verified": signature_verified,
         "binaries": {},
         "provider_ids": None,
         "reasons": reasons,
     }
+    if reasons:
+        return result
 
     with tempfile.TemporaryDirectory(prefix="wasos-rel03-") as tmp:
         pkg_dir, extract_reasons = safe_extract_tar(tarball, Path(tmp))
@@ -350,6 +414,9 @@ def main() -> int:
     parser.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
     parser.add_argument("--sums", type=Path, default=None)
     parser.add_argument("--no-sums", action="store_true")
+    parser.add_argument("--sig", type=Path, default=None)
+    parser.add_argument("--pubkey", type=Path, default=None)
+    parser.add_argument("--require-signature", action="store_true")
     parser.add_argument("--expected-abi-ipc", type=int, default=2)
     parser.add_argument("--expected-media-helper", type=int, default=1)
     args = parser.parse_args()
@@ -363,12 +430,21 @@ def main() -> int:
             if candidate.is_file():
                 sums_path = candidate
 
+    sig_path: Path | None = args.sig
+    if sig_path is None and sums_path is not None and (args.require_signature or args.pubkey is not None):
+        sig_candidate = Path(f"{sums_path}.sig")
+        if sig_candidate.is_file():
+            sig_path = sig_candidate
+
     report = verify_package(
         tarball=args.tarball.resolve(),
         profile_path=args.profile.resolve(),
         sums_path=sums_path.resolve() if sums_path else None,
         expected_abi_ipc=args.expected_abi_ipc,
         expected_media_helper=args.expected_media_helper,
+        sig_path=sig_path.resolve() if sig_path else None,
+        pubkey_path=args.pubkey.resolve() if args.pubkey else None,
+        require_signature=args.require_signature,
     )
     sys.stdout.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
     return 0 if report["status"] == "PASS" else 1

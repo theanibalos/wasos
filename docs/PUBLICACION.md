@@ -15,7 +15,31 @@ La aprobación histórica del perfil se registra por separado en [DECISION_PUBLI
 
 El nuevo flujo requiere una validación real en CI antes de la primera publicación. Estos registros dan trazabilidad, no sustituyen la firma pendiente REL07 ni la validación física del perfil.
 
-La [candidata beta aprobada](evidence/REL06.md) incluye sumas SHA-256 sin firma. La verificación de firma y la actualización atómica del paquete firmado quedan pendientes en REL07 y REL08.
+La [candidata beta aprobada](evidence/REL06.md) incluye sumas SHA-256 sin firma. La verificación de firma Ed25519 queda implementada en [REL07](evidence/REL07.md); la actualización atómica ampliada sobre paquetes firmados queda pendiente en `REL08`.
+
+### Firma e integridad del paquete (REL07)
+
+`scripts/verify-release-package.py` y `scripts/install-release.py` verifican firmas Ed25519 raw (`64 B`) sobre `SHA256SUMS.txt` mediante `openssl pkeyutl -verify -rawin` antes de extraer el tarball o modificar `prefix/`. **Nunca** guardes la clave privada en git ni en secretos del builder de CI; mantenla cifrada fuera del equipo de desarrollo (p. ej. USB offline o token físico).
+
+```sh
+# 1. Crear el par una sola vez fuera del repo (cifrado con contraseña):
+mkdir -p ~/.config/wasos-signing && chmod 700 ~/.config/wasos-signing
+openssl genpkey -algorithm ED25519 -aes-256-cbc -out ~/.config/wasos-signing/release-priv.pem
+chmod 600 ~/.config/wasos-signing/release-priv.pem
+openssl pkey -in ~/.config/wasos-signing/release-priv.pem -pubout -out release-pub.pem
+
+# 2. Firmar SHA256SUMS.txt tras revisar la candidata:
+openssl pkeyutl -sign -inkey ~/.config/wasos-signing/release-priv.pem \
+  -rawin -in dist/SHA256SUMS.txt -out dist/SHA256SUMS.txt.sig
+
+# 3. Verificar e instalar (fail-closed: exige firma válida por defecto):
+python3 scripts/verify-release-package.py dist/wasos-VERSION-linux-x86_64.tar.gz \
+  --sums dist/SHA256SUMS.txt --sig dist/SHA256SUMS.txt.sig --pubkey release-pub.pem --require-signature
+python3 scripts/install-release.py install dist/wasos-VERSION-linux-x86_64.tar.gz \
+  --prefix /ruta/instalacion --pubkey release-pub.pem
+```
+
+Si falta la clave pública (`MISSING_SIGNING_KEY`), falta la firma (`MISSING_SIGNATURE`), tiene tamaño distinto de 64 B (`INVALID_SIGNATURE_SIZE`), proviene de una clave ajena o cambia 1 byte de `SHA256SUMS.txt` (`INVALID_SIGNATURE`) o del tarball (`TARBALL_SUM_MISMATCH`), la verificación y la instalación se bloquean sin modificar la versión activa.
 
 ## 1. Plataforma y versiones
 

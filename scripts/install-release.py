@@ -102,12 +102,23 @@ def cmd_install(args: argparse.Namespace) -> int:
         if cand.is_file():
             sums = cand
 
+    require_sig = not args.allow_unsigned
+    sig = args.sig.resolve() if args.sig else None
+    if sig is None and sums is not None and require_sig:
+        cand_sig = Path(f"{sums}.sig")
+        if cand_sig.is_file():
+            sig = cand_sig
+    pubkey = args.pubkey.resolve() if args.pubkey else None
+
     report = verifier.verify_package(
         tarball=tarball,
         profile_path=profile,
         sums_path=sums,
         expected_abi_ipc=2,
         expected_media_helper=1,
+        sig_path=sig,
+        pubkey_path=pubkey,
+        require_signature=require_sig,
     )
     if report["status"] != "PASS":
         sys.stdout.write(json.dumps({"status": "BLOCKED", "phase": "verify", "reasons": report["reasons"]}, indent=2) + "\n")
@@ -219,6 +230,9 @@ def main() -> int:
     p_inst.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
     p_inst.add_argument("--sums", type=Path, default=None)
     p_inst.add_argument("--no-sums", action="store_true")
+    p_inst.add_argument("--sig", type=Path, default=None)
+    p_inst.add_argument("--pubkey", type=Path, default=None)
+    p_inst.add_argument("--allow-unsigned", action="store_true")
     p_inst.add_argument("--fail-after-phase", choices=("verify", "stage", "post_switch"), default=None)
     p_inst.set_defaults(func=cmd_install)
 

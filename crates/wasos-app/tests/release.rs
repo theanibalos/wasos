@@ -898,6 +898,53 @@ fn package_version_fast(root: &Path, version: &str, bins: &Path, out_dir: &Path)
     out_dir.join(format!("wasos-{version}-linux-x86_64.tar.gz"))
 }
 
+fn generate_ed25519_keypair(dir: &Path, name: &str) -> (PathBuf, PathBuf) {
+    let priv_key = dir.join(format!("{name}-priv.pem"));
+    let pub_key = dir.join(format!("{name}-pub.pem"));
+    let keygen = Command::new("openssl")
+        .args(["genpkey", "-algorithm", "ED25519", "-out"])
+        .arg(&priv_key)
+        .output()
+        .expect("ejecutar openssl genpkey");
+    assert!(
+        keygen.status.success(),
+        "openssl genpkey falló: {}",
+        String::from_utf8_lossy(&keygen.stderr)
+    );
+    let pub_out = Command::new("openssl")
+        .args(["pkey", "-in"])
+        .arg(&priv_key)
+        .args(["-pubout", "-out"])
+        .arg(&pub_key)
+        .output()
+        .expect("ejecutar openssl pkey");
+    assert!(
+        pub_out.status.success(),
+        "openssl pkey falló: {}",
+        String::from_utf8_lossy(&pub_out.stderr)
+    );
+    (priv_key, pub_key)
+}
+
+fn sign_sums(priv_key: &Path, sums_path: &Path) -> PathBuf {
+    let sig_path = PathBuf::from(format!("{}.sig", sums_path.display()));
+    let sign = Command::new("openssl")
+        .args(["pkeyutl", "-sign", "-inkey"])
+        .arg(priv_key)
+        .args(["-rawin", "-in"])
+        .arg(sums_path)
+        .args(["-out"])
+        .arg(&sig_path)
+        .output()
+        .expect("ejecutar openssl pkeyutl -sign");
+    assert!(
+        sign.status.success(),
+        "openssl pkeyutl -sign falló: {}",
+        String::from_utf8_lossy(&sign.stderr)
+    );
+    sig_path
+}
+
 #[test]
 fn release_clean_upgrade() {
     let root = repo_root();
@@ -911,11 +958,14 @@ fn release_clean_upgrade() {
     std::fs::create_dir_all(&data_dir).unwrap();
     prepare_package_bins(&bins);
 
+    let (priv_key, pub_key) = generate_ed25519_keypair(&tmp, "rel05");
     let user_file = data_dir.join("origin-state.bin");
     std::fs::write(&user_file, b"datos-usuario-persistentes-rel05").unwrap();
 
     let prev_tar = package_version_fast(&root, "v0.2.1-prev", &bins, &dist_prev);
     let next_tar = package_version_fast(&root, "v0.2.2-beta", &bins, &dist_next);
+    sign_sums(&priv_key, &dist_prev.join("SHA256SUMS.txt"));
+    sign_sums(&priv_key, &dist_next.join("SHA256SUMS.txt"));
     let installer = root.join("scripts/install-release.py");
     let profile = root.join("scripts/release-profile.json");
 
@@ -928,6 +978,8 @@ fn release_clean_upgrade() {
         .arg(&prefix)
         .arg("--profile")
         .arg(&profile)
+        .arg("--pubkey")
+        .arg(&pub_key)
         .output()
         .unwrap();
     let out1 = String::from_utf8_lossy(&ins1.stdout);
@@ -943,6 +995,8 @@ fn release_clean_upgrade() {
         .arg(&prefix)
         .arg("--profile")
         .arg(&profile)
+        .arg("--pubkey")
+        .arg(&pub_key)
         .output()
         .unwrap();
     let out2 = String::from_utf8_lossy(&ins2.stdout);
@@ -987,11 +1041,14 @@ fn release_interrupted_recovery() {
     std::fs::create_dir_all(&data_dir).unwrap();
     prepare_package_bins(&bins);
 
+    let (priv_key, pub_key) = generate_ed25519_keypair(&tmp, "rel05-rec");
     let user_file = data_dir.join("origin-state.bin");
     std::fs::write(&user_file, b"datos-usuario-tras-interrupcion").unwrap();
 
     let prev_tar = package_version_fast(&root, "v0.2.1-prev", &bins, &dist_prev);
     let next_tar = package_version_fast(&root, "v0.2.2-beta", &bins, &dist_next);
+    sign_sums(&priv_key, &dist_prev.join("SHA256SUMS.txt"));
+    sign_sums(&priv_key, &dist_next.join("SHA256SUMS.txt"));
     let installer = root.join("scripts/install-release.py");
     let profile = root.join("scripts/release-profile.json");
 
@@ -1004,6 +1061,8 @@ fn release_interrupted_recovery() {
         .arg(&prefix)
         .arg("--profile")
         .arg(&profile)
+        .arg("--pubkey")
+        .arg(&pub_key)
         .output()
         .unwrap();
     assert!(
@@ -1021,6 +1080,8 @@ fn release_interrupted_recovery() {
         .arg(&prefix)
         .arg("--profile")
         .arg(&profile)
+        .arg("--pubkey")
+        .arg(&pub_key)
         .args(["--fail-after-phase", "stage"])
         .output()
         .unwrap();
@@ -1048,6 +1109,8 @@ fn release_interrupted_recovery() {
         .arg(&prefix)
         .arg("--profile")
         .arg(&profile)
+        .arg("--pubkey")
+        .arg(&pub_key)
         .args(["--fail-after-phase", "post_switch"])
         .output()
         .unwrap();
@@ -1098,6 +1161,258 @@ fn release_interrupted_recovery() {
         b"datos-usuario-tras-interrupcion"
     );
 
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn release_signature_verified_install() {
+    let root = repo_root();
+    let tmp = make_temp_dir("rel07-valid");
+    let bins = tmp.join("bins");
+    let dist = tmp.join("dist");
+    let prefix = tmp.join("install-prefix");
+    std::fs::create_dir_all(&bins).unwrap();
+    prepare_package_bins(&bins);
+
+    let (priv_key, pub_key) = generate_ed25519_keypair(&tmp, "trusted");
+    let tar = package_version_fast(&root, "v0.2.7-signed", &bins, &dist);
+    let sums = dist.join("SHA256SUMS.txt");
+    let sig = sign_sums(&priv_key, &sums);
+    assert_eq!(std::fs::metadata(&sig).unwrap().len(), 64);
+
+    let profile = root.join("scripts/release-profile.json");
+    let verifier = root.join("scripts/verify-release-package.py");
+    let ver = Command::new("python3")
+        .arg(&verifier)
+        .arg(&tar)
+        .arg("--profile")
+        .arg(&profile)
+        .arg("--sums")
+        .arg(&sums)
+        .arg("--pubkey")
+        .arg(&pub_key)
+        .arg("--require-signature")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(ver.stdout).unwrap();
+    assert!(ver.status.success(), "verify firmado falló: {stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["status"], "PASS");
+    assert_eq!(report["signature_verified"], true);
+
+    let installer = root.join("scripts/install-release.py");
+    let ins = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .arg("--pubkey")
+        .arg(&pub_key)
+        .output()
+        .unwrap();
+    let ins_out = String::from_utf8_lossy(&ins.stdout);
+    assert!(ins.status.success(), "install firmado falló: {ins_out}");
+    assert!(ins_out.contains("\"status\": \"INSTALLED\""), "{ins_out}");
+    assert!(
+        ins_out.contains("\"version\": \"v0.2.7-signed\""),
+        "{ins_out}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn release_signature_attack_rejected() {
+    let root = repo_root();
+    let tmp = make_temp_dir("rel07-attack");
+    let bins = tmp.join("bins");
+    let dist_base = tmp.join("dist-base");
+    let dist_bad = tmp.join("dist-bad");
+    let prefix = tmp.join("install-prefix");
+    std::fs::create_dir_all(&bins).unwrap();
+    prepare_package_bins(&bins);
+
+    let (trusted_priv, trusted_pub) = generate_ed25519_keypair(&tmp, "trusted");
+    let (rogue_priv, _rogue_pub) = generate_ed25519_keypair(&tmp, "rogue");
+    let profile = root.join("scripts/release-profile.json");
+    let installer = root.join("scripts/install-release.py");
+
+    // 1. Instalar una base sana firmada por la clave de confianza.
+    let base_tar = package_version_fast(&root, "v0.2.1-base", &bins, &dist_base);
+    sign_sums(&trusted_priv, &dist_base.join("SHA256SUMS.txt"));
+    let base_ins = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&base_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .arg("--pubkey")
+        .arg(&trusted_pub)
+        .output()
+        .unwrap();
+    assert!(base_ins.status.success());
+
+    let assert_base_intact = |label: &str| {
+        let check = Command::new("python3")
+            .arg(&installer)
+            .args(["verify", "--prefix"])
+            .arg(&prefix)
+            .arg("--profile")
+            .arg(&profile)
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&check.stdout);
+        assert!(check.status.success(), "{label}: base dañada: {out}");
+        assert!(
+            out.contains("\"version\": \"v0.2.1-base\""),
+            "{label}: versión inesperada: {out}"
+        );
+    };
+
+    let bad_tar = package_version_fast(&root, "v0.2.9-evil", &bins, &dist_bad);
+    let bad_sums = dist_bad.join("SHA256SUMS.txt");
+    let bad_sig = PathBuf::from(format!("{}.sig", bad_sums.display()));
+    let orig_sums = std::fs::read(&bad_sums).unwrap();
+    let orig_tar = std::fs::read(&bad_tar).unwrap();
+
+    // (a) Sin --pubkey -> MISSING_SIGNING_KEY.
+    sign_sums(&trusted_priv, &bad_sums);
+    let r = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&bad_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&r.stdout);
+    assert!(
+        !r.status.success() && out.contains("MISSING_SIGNING_KEY"),
+        "{out}"
+    );
+    assert_base_intact("no-pubkey");
+
+    // (b) Firma ausente -> MISSING_SIGNATURE.
+    std::fs::remove_file(&bad_sig).unwrap();
+    let r = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&bad_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .arg("--pubkey")
+        .arg(&trusted_pub)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&r.stdout);
+    assert!(
+        !r.status.success() && out.contains("MISSING_SIGNATURE"),
+        "{out}"
+    );
+    assert_base_intact("missing-sig");
+
+    // (c) Firma con clave ajena -> INVALID_SIGNATURE.
+    sign_sums(&rogue_priv, &bad_sums);
+    let r = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&bad_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .arg("--pubkey")
+        .arg(&trusted_pub)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&r.stdout);
+    assert!(
+        !r.status.success() && out.contains("INVALID_SIGNATURE"),
+        "{out}"
+    );
+    assert_base_intact("rogue-key");
+
+    // (d) Firma truncada -> INVALID_SIGNATURE_SIZE.
+    std::fs::write(&bad_sig, b"short").unwrap();
+    let r = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&bad_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .arg("--pubkey")
+        .arg(&trusted_pub)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&r.stdout);
+    assert!(
+        !r.status.success() && out.contains("INVALID_SIGNATURE_SIZE"),
+        "{out}"
+    );
+    assert_base_intact("short-sig");
+
+    // (e) SHA256SUMS.txt alterado tras firmar -> INVALID_SIGNATURE.
+    sign_sums(&trusted_priv, &bad_sums);
+    let mut altered_sums = orig_sums.clone();
+    altered_sums.push(b' ');
+    std::fs::write(&bad_sums, &altered_sums).unwrap();
+    let r = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&bad_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .arg("--pubkey")
+        .arg(&trusted_pub)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&r.stdout);
+    assert!(
+        !r.status.success() && out.contains("INVALID_SIGNATURE"),
+        "{out}"
+    );
+    assert_base_intact("tampered-sums");
+
+    // (f) Tarball alterado con SHA256SUMS.txt y firma válidos -> TARBALL_SUM_MISMATCH.
+    std::fs::write(&bad_sums, &orig_sums).unwrap();
+    sign_sums(&trusted_priv, &bad_sums);
+    let mut altered_tar = orig_tar.clone();
+    let last = altered_tar.len() - 1;
+    altered_tar[last] ^= 0x01;
+    std::fs::write(&bad_tar, &altered_tar).unwrap();
+    let r = Command::new("python3")
+        .arg(&installer)
+        .args(["install"])
+        .arg(&bad_tar)
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--profile")
+        .arg(&profile)
+        .arg("--pubkey")
+        .arg(&trusted_pub)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&r.stdout);
+    assert!(
+        !r.status.success() && out.contains("TARBALL_SUM_MISMATCH"),
+        "{out}"
+    );
+    assert_base_intact("tampered-tar");
+
+    assert!(!prefix.join("versions/v0.2.9-evil").exists());
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
